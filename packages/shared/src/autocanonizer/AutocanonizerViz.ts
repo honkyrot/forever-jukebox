@@ -7,6 +7,14 @@ export type CanonizerBeat = QuantumBase & {
   pinkGain?: number;
   gold?: CanonizerBeat;
   goldGain?: number;
+  violet?: CanonizerBeat;
+  violetGain?: number;
+  aqua?: CanonizerBeat;
+  aquaGain?: number;
+  red?: CanonizerBeat;
+  redGain?: number;
+  lime?: CanonizerBeat;
+  limeGain?: number;
   section: number;
   volume: number;
   median_volume: number;
@@ -41,8 +49,99 @@ const CONNECTION_LINE_WIDTH = 3;
 
 export const AUTOCANONIZER_MAIN_COLOR = "#4F8FFF";
 export const AUTOCANONIZER_OTHER_COLOR = "#10DF00";
-export const AUTOCANONIZER_PINK_COLOR = "#FF4FA3";
-export const AUTOCANONIZER_GOLD_COLOR = "#FFB800";
+export const AUTOCANONIZER_PINK_COLOR = "#FF4FE7";
+export const AUTOCANONIZER_GOLD_COLOR = "#FFBF4F";
+export const AUTOCANONIZER_VIOLET_COLOR = "#934FFF";
+export const AUTOCANONIZER_AQUA_COLOR = "#4FFFEB";
+export const AUTOCANONIZER_RED_COLOR = "#FF4F63";
+export const AUTOCANONIZER_LIME_COLOR = "#BBFF4F";
+
+export type OctupleBranchKey = "violet" | "aqua" | "red" | "lime";
+
+type OctupleBranchState = {
+  key: OctupleBranchKey;
+  color: string;
+  fillRgba: string;
+  arcRgba: string;
+  lane: "main" | "other";
+  singleMinVoices: 5 | 6 | 7 | 8;
+  pickTarget: (beat: CanonizerBeat) => CanonizerBeat | undefined;
+  pickGain: (beat: CanonizerBeat) => number;
+  connections: Array<ConnectionPath | null>;
+  anim: {
+    path: ConnectionPath;
+    start: number;
+    duration: number;
+  } | null;
+  forcedIndex: number | null;
+  lastCursor: { x: number; y: number } | null;
+  animEndedAt: number | null;
+};
+
+function createOctupleBranches(): OctupleBranchState[] {
+  return [
+    {
+      key: "violet",
+      color: AUTOCANONIZER_VIOLET_COLOR,
+      fillRgba: "rgba(147, 79, 255, 0.45)",
+      arcRgba: "rgba(147, 79, 255, 0.5)",
+      lane: "main",
+      singleMinVoices: 5,
+      pickTarget: (beat) => beat.violet,
+      pickGain: (beat) => beat.violetGain ?? 0,
+      connections: [],
+      anim: null,
+      forcedIndex: null,
+      lastCursor: null,
+      animEndedAt: null,
+    },
+    {
+      key: "aqua",
+      color: AUTOCANONIZER_AQUA_COLOR,
+      fillRgba: "rgba(79, 255, 235, 0.45)",
+      arcRgba: "rgba(79, 255, 235, 0.5)",
+      lane: "main",
+      singleMinVoices: 8,
+      pickTarget: (beat) => beat.aqua,
+      pickGain: (beat) => beat.aquaGain ?? 0,
+      connections: [],
+      anim: null,
+      forcedIndex: null,
+      lastCursor: null,
+      animEndedAt: null,
+    },
+    {
+      key: "red",
+      color: AUTOCANONIZER_RED_COLOR,
+      fillRgba: "rgba(255, 79, 99, 0.45)",
+      arcRgba: "rgba(255, 79, 99, 0.5)",
+      lane: "other",
+      singleMinVoices: 6,
+      pickTarget: (beat) => beat.red,
+      pickGain: (beat) => beat.redGain ?? 0,
+      connections: [],
+      anim: null,
+      forcedIndex: null,
+      lastCursor: null,
+      animEndedAt: null,
+    },
+    {
+      key: "lime",
+      color: AUTOCANONIZER_LIME_COLOR,
+      fillRgba: "rgba(187, 255, 79, 0.45)",
+      arcRgba: "rgba(187, 255, 79, 0.5)",
+      lane: "other",
+      singleMinVoices: 7,
+      pickTarget: (beat) => beat.lime,
+      pickGain: (beat) => beat.limeGain ?? 0,
+      connections: [],
+      anim: null,
+      forcedIndex: null,
+      lastCursor: null,
+      animEndedAt: null,
+    },
+  ];
+}
 
 export class AutocanonizerViz {
   private readonly container: HTMLElement;
@@ -59,7 +158,8 @@ export class AutocanonizerViz {
   private otherDuration = 0;
   private otherLayouts: BeatLayout[] = [];
   private quadMode = false;
-  private singleVoiceCount: 2 | 3 | 4 = 2;
+  private dualVoiceCount: 2 | 4 | 8 = 2;
+  private singleVoiceCount: 2 | 3 | 4 | 5 | 6 | 7 | 8 = 2;
   private visible = false;
   private currentIndex = -1;
   private maxDelta = 1;
@@ -67,6 +167,7 @@ export class AutocanonizerViz {
   private connections: Array<ConnectionPath | null> = [];
   private goldConnections: Array<ConnectionPath | null> = [];
   private pinkConnections: Array<ConnectionPath | null> = [];
+  private readonly octupleBranches = createOctupleBranches();
   private readonly tileColorOverrides = new Map<number, string>();
   private readonly otherTileColorOverrides = new Map<number, string>();
   private otherAnim: {
@@ -149,9 +250,9 @@ export class AutocanonizerViz {
     beats: CanonizerBeat[],
     trackDuration: number,
     sections: CanonizerSections,
-    voiceCountOrTrio: boolean | 2 | 3 | 4 = 2,
+    voiceCountOrTrio: boolean | 2 | 3 | 4 | 5 | 6 | 7 | 8 = 2,
   ) {
-    const resolvedVoiceCount: 2 | 3 | 4 =
+    const resolvedVoiceCount: 2 | 3 | 4 | 5 | 6 | 7 | 8 =
       typeof voiceCountOrTrio === "boolean"
         ? voiceCountOrTrio
           ? 3
@@ -165,9 +266,11 @@ export class AutocanonizerViz {
     this.otherDuration = 0;
     this.otherLayouts = [];
     this.quadMode = false;
+    this.dualVoiceCount = 2;
     this.singleVoiceCount = resolvedVoiceCount;
     this.goldConnections = [];
     this.pinkConnections = [];
+    this.clearOctupleBranches(true);
     this.tileColorOverrides.clear();
     this.otherTileColorOverrides.clear();
     this.otherAnim = null;
@@ -202,17 +305,25 @@ export class AutocanonizerViz {
     otherBeats: CanonizerBeat[],
     otherDuration: number,
     otherSections: CanonizerSections,
-    quadMode = false,
+    quadModeOrVoiceCount: boolean | 2 | 4 | 8 = false,
   ) {
+    const resolvedDualVoiceCount: 2 | 4 | 8 =
+      typeof quadModeOrVoiceCount === "boolean"
+        ? quadModeOrVoiceCount
+          ? 4
+          : 2
+        : quadModeOrVoiceCount;
     this.beats = mainBeats;
     this.trackDuration = mainDuration;
     this.sections = mainSections;
     this.otherBeats = otherBeats;
     this.otherDuration = otherDuration;
     this.otherSections = otherSections;
-    this.quadMode = quadMode;
+    this.dualVoiceCount = resolvedDualVoiceCount;
+    this.quadMode = resolvedDualVoiceCount >= 4;
     this.singleVoiceCount = 2;
     this.pinkConnections = [];
+    this.clearOctupleBranches(true);
     this.tileColorOverrides.clear();
     this.otherTileColorOverrides.clear();
     this.otherAnim = null;
@@ -248,6 +359,7 @@ export class AutocanonizerViz {
     this.otherAnimEndedAt = null;
     this.goldAnimEndedAt = null;
     this.pinkAnimEndedAt = null;
+    this.clearOctupleBranches(false);
     this.tileColorOverrides.clear();
     this.otherTileColorOverrides.clear();
     this.clearCanvas(this.overlayCtx);
@@ -290,7 +402,9 @@ export class AutocanonizerViz {
     this.otherLayouts = [];
     this.goldConnections = [];
     this.pinkConnections = [];
+    this.clearOctupleBranches(true);
     this.quadMode = false;
+    this.dualVoiceCount = 2;
     this.singleVoiceCount = 2;
     this.inFinishOut = false;
     this.forcedOtherIndex = null;
@@ -342,9 +456,9 @@ export class AutocanonizerViz {
         120,
         availableHeight - vPad * 2 - SECTION_HEIGHT * 2,
       );
-      const laneHeight = Math.floor(
-        contentHeight * (this.quadMode ? 0.34 : 0.38),
-      );
+      const laneRatio =
+        this.dualVoiceCount === 8 ? 0.3 : this.quadMode ? 0.34 : 0.38;
+      const laneHeight = Math.floor(contentHeight * laneRatio);
       const arcBandHeight = Math.max(36, contentHeight - laneHeight * 2);
       const mainSectionY = topPad + vPad + laneHeight;
       const otherSectionY = mainSectionY + SECTION_HEIGHT + arcBandHeight;
@@ -404,6 +518,16 @@ export class AutocanonizerViz {
       this.connections = this.computeConnections();
       this.goldConnections = this.quadMode ? this.computeGoldConnections() : [];
       this.pinkConnections = [];
+      for (const branch of this.octupleBranches) {
+        branch.connections =
+          this.dualVoiceCount === 8
+            ? this.computeDualBranchConnections(
+                branch.pickTarget,
+                branch.pickGain,
+                branch.lane === "main" ? "downward" : "upward",
+              )
+            : [];
+      }
       return;
     }
 
@@ -455,6 +579,15 @@ export class AutocanonizerViz {
       this.singleVoiceCount >= 3 ? this.computeGoldConnections() : [];
     this.pinkConnections =
       this.singleVoiceCount >= 4 ? this.computePinkConnections() : [];
+    for (const branch of this.octupleBranches) {
+      branch.connections =
+        this.singleVoiceCount >= branch.singleMinVoices && this.trackDuration
+          ? this.computeSingleDownwardConnections(
+              branch.pickTarget,
+              branch.pickGain,
+            )
+          : [];
+    }
   }
 
   private computeMaxDelta(
@@ -833,7 +966,11 @@ export class AutocanonizerViz {
       return;
     }
     this.baseCtx.save();
-    this.baseCtx.lineWidth = CONNECTION_LINE_WIDTH;
+    this.baseCtx.lineWidth =
+      this.dualVoiceCount === 8 ||
+      (!this.isDualMode() && this.singleVoiceCount >= 5)
+        ? 2
+        : CONNECTION_LINE_WIDTH;
     for (let i = 0; i < this.beats.length - 1; i += 1) {
       const beat = this.beats[i];
       const path = this.connections[i];
@@ -857,7 +994,7 @@ export class AutocanonizerViz {
           continue;
         }
         this.baseCtx.strokeStyle = isSingleMulti
-          ? "rgba(255, 184, 0, 0.55)"
+          ? "rgba(255, 191, 79, 0.55)"
           : withAlpha(beat.gold.color, 0.6);
         this.baseCtx.beginPath();
         this.baseCtx.moveTo(path.fromX, path.startY);
@@ -872,11 +1009,33 @@ export class AutocanonizerViz {
         if (!beat?.pink || !path) {
           continue;
         }
-        this.baseCtx.strokeStyle = "rgba(255, 79, 163, 0.55)";
+        this.baseCtx.strokeStyle = "rgba(255, 79, 231, 0.55)";
         this.baseCtx.beginPath();
         this.baseCtx.moveTo(path.fromX, path.startY);
         this.baseCtx.quadraticCurveTo(path.cx, path.cy, path.toX, path.startY);
         this.baseCtx.stroke();
+      }
+    }
+    if (
+      (this.isDualMode() && this.dualVoiceCount === 8) ||
+      (!this.isDualMode() && this.singleVoiceCount >= 5)
+    ) {
+      const isSingleMode = !this.isDualMode();
+      for (const branch of this.octupleBranches) {
+        if (isSingleMode && this.singleVoiceCount < branch.singleMinVoices) {
+          continue;
+        }
+        this.baseCtx.strokeStyle = branch.arcRgba;
+        for (let i = 0; i < this.beats.length - 1; i += 1) {
+          const path = branch.connections[i];
+          if (!path) {
+            continue;
+          }
+          this.baseCtx.beginPath();
+          this.baseCtx.moveTo(path.fromX, path.startY);
+          this.baseCtx.quadraticCurveTo(path.cx, path.cy, path.toX, path.startY);
+          this.baseCtx.stroke();
+        }
       }
     }
     this.baseCtx.restore();
@@ -1018,7 +1177,7 @@ export class AutocanonizerViz {
       const goldLayout =
         goldIndex !== null ? this.layouts[goldIndex] : undefined;
       if (goldLayout) {
-        this.overlayCtx.fillStyle = "rgba(255, 184, 0, 0.45)";
+        this.overlayCtx.fillStyle = "rgba(255, 191, 79, 0.45)";
         this.overlayCtx.fillRect(
           goldLayout.x,
           goldLayout.y,
@@ -1060,7 +1219,7 @@ export class AutocanonizerViz {
         const pinkLayout =
           pinkIndex !== null ? this.layouts[pinkIndex] : undefined;
         if (pinkLayout) {
-          this.overlayCtx.fillStyle = "rgba(255, 79, 163, 0.45)";
+          this.overlayCtx.fillStyle = "rgba(255, 79, 231, 0.45)";
           this.overlayCtx.fillRect(
             pinkLayout.x,
             pinkLayout.y,
@@ -1091,6 +1250,56 @@ export class AutocanonizerViz {
             cursorHeight,
           );
         }
+        if (this.singleVoiceCount >= 5) {
+          const soloCursorCenterY = sectionY + OTHER_CURSOR_CENTER_OFFSET;
+          for (const branch of this.octupleBranches) {
+            if (this.singleVoiceCount < branch.singleMinVoices) {
+              continue;
+            }
+            const target = branch.pickTarget(beat);
+            const branchIndex = this.inFinishOut
+              ? branch.forcedIndex
+              : target && branch.pickGain(beat) > 0
+                ? target.which
+                : null;
+            const branchActive = branchIndex !== null;
+            const branchLayout =
+              branchIndex !== null ? this.layouts[branchIndex] : undefined;
+            if (branchLayout) {
+              this.overlayCtx.fillStyle = branch.fillRgba;
+              this.overlayCtx.fillRect(
+                branchLayout.x,
+                branchLayout.y,
+                branchLayout.width,
+                branchLayout.height,
+              );
+            }
+            const animCursor =
+              this.inFinishOut || !branchActive
+                ? null
+                : this.getAnimatedBranchCursor(branch);
+            const resolved = branchActive
+              ? resolveAnimatedOrFollowCursor(
+                  animCursor,
+                  branch.lastCursor,
+                  branch.animEndedAt,
+                  branchLayout,
+                  soloCursorCenterY,
+                  branch.forcedIndex,
+                )
+              : { cursor: null, nextLast: null };
+            branch.lastCursor = resolved.nextLast;
+            if (resolved.cursor) {
+              this.overlayCtx.fillStyle = branch.color;
+              this.drawCenteredCursor(
+                resolved.cursor.x,
+                resolved.cursor.y,
+                cursorWidth,
+                cursorHeight,
+              );
+            }
+          }
+        }
       }
     } else if (isQuad) {
       // Draw Song 2's Pink (synced) and Gold (branching) highlights & cursors.
@@ -1101,7 +1310,7 @@ export class AutocanonizerViz {
       const goldLayout =
         goldActive && beat.gold ? this.otherLayouts[beat.gold.which] : undefined;
       if (pinkLayout) {
-        this.overlayCtx.fillStyle = "rgba(255, 79, 163, 0.6)";
+        this.overlayCtx.fillStyle = "rgba(255, 79, 231, 0.6)";
         this.overlayCtx.fillRect(
           pinkLayout.x,
           pinkLayout.y,
@@ -1110,7 +1319,7 @@ export class AutocanonizerViz {
         );
       }
       if (goldLayout) {
-        this.overlayCtx.fillStyle = "rgba(255, 184, 0, 0.5)";
+        this.overlayCtx.fillStyle = "rgba(255, 191, 79, 0.5)";
         this.overlayCtx.fillRect(
           goldLayout.x,
           goldLayout.y,
@@ -1156,6 +1365,50 @@ export class AutocanonizerViz {
           cursorWidth,
           cursorHeight,
         );
+      }
+      if (this.dualVoiceCount === 8) {
+        for (const branch of this.octupleBranches) {
+          const target = branch.pickTarget(beat);
+          const active = Boolean(target) && branch.pickGain(beat) > 0;
+          const targetLayouts =
+            branch.lane === "main" ? this.layouts : this.otherLayouts;
+          const targetLayout =
+            active && target ? targetLayouts[target.which] : undefined;
+          if (targetLayout) {
+            this.overlayCtx.fillStyle = branch.fillRgba;
+            this.overlayCtx.fillRect(
+              targetLayout.x,
+              targetLayout.y,
+              targetLayout.width,
+              targetLayout.height,
+            );
+          }
+          const centerY =
+            branch.lane === "main"
+              ? mainSectionY + OTHER_CURSOR_CENTER_OFFSET
+              : otherSectionY + CURSOR_SIZE / 2;
+          const animCursor = active ? this.getAnimatedBranchCursor(branch) : null;
+          const resolved = active
+            ? resolveAnimatedOrFollowCursor(
+                animCursor,
+                branch.lastCursor,
+                branch.animEndedAt,
+                targetLayout,
+                centerY,
+                null,
+              )
+            : { cursor: null, nextLast: null };
+          branch.lastCursor = resolved.nextLast;
+          if (resolved.cursor) {
+            this.overlayCtx.fillStyle = branch.color;
+            this.drawCenteredCursor(
+              resolved.cursor.x,
+              resolved.cursor.y,
+              cursorWidth,
+              cursorHeight,
+            );
+          }
+        }
       }
     } else if (isDual && otherResolved.cursor) {
       // Draw a faint vertical-band pairing connector between Song 1 and Song 2 cursors.
@@ -1246,6 +1499,108 @@ export class AutocanonizerViz {
     return { x: point.x, y: point.y };
   }
 
+  private getAnimatedBranchCursor(branch: OctupleBranchState) {
+    if (!branch.anim) {
+      return null;
+    }
+    const now = performance.now();
+    const elapsed = now - branch.anim.start;
+    if (elapsed >= branch.anim.duration) {
+      const endPath = branch.anim.path;
+      branch.lastCursor = { x: endPath.toX, y: endPath.startY };
+      branch.anim = null;
+      branch.animEndedAt = now;
+      return null;
+    }
+    const t = elapsed / branch.anim.duration;
+    const { path } = branch.anim;
+    const progress = path.totalLength * t;
+    const point = pointAtLength(path, progress);
+    this.requestAnimation();
+    return { x: point.x, y: point.y };
+  }
+
+  /**
+   * Computes upward or downward Bezier jump arcs inside the shared middle channel
+   * for an octuple 2-song branch (`violet`, `aqua`, `red`, or `lime`).
+   */
+  private computeDualBranchConnections(
+    pickTarget: (beat: CanonizerBeat) => CanonizerBeat | undefined,
+    pickGain: (beat: CanonizerBeat) => number,
+    direction: "downward" | "upward",
+  ): Array<ConnectionPath | null> {
+    if (!this.isDualMode() || !this.otherDuration) {
+      return [];
+    }
+    const { width, mainSectionY, otherSectionY, hPad } = this.layoutMetrics;
+    const spanWidth = Math.max(1, width - hPad * 2);
+    const sharedDuration = Math.max(this.trackDuration, this.otherDuration);
+    const maxDelta = this.computeMaxDelta(pickTarget) || 1;
+    const startY =
+      direction === "downward"
+        ? mainSectionY + OTHER_CURSOR_CENTER_OFFSET
+        : otherSectionY + CURSOR_SIZE / 2;
+    const maxApexSpan =
+      direction === "downward"
+        ? Math.max(12, otherSectionY - 6 - startY)
+        : Math.max(12, startY - (mainSectionY + SECTION_HEIGHT + 6));
+    return this.beats.map((beat, i) => {
+      const next = this.beats[i + 1];
+      const target = pickTarget(beat);
+      const nextTarget = next ? pickTarget(next) : undefined;
+      if (
+        !target ||
+        !nextTarget ||
+        pickGain(beat) === 0 ||
+        pickGain(next) === 0
+      ) {
+        return null;
+      }
+      const delta = nextTarget.which - target.which;
+      if (i === 0 || delta === 1) {
+        return null;
+      }
+      const fromX = hPad + (spanWidth * target.start) / sharedDuration;
+      const toX = hPad + (spanWidth * nextTarget.start) / sharedDuration;
+      const cx = (toX - fromX) / 2 + fromX;
+      let cy: number;
+      if (direction === "downward") {
+        cy = computeDownwardArcControlY(delta, maxDelta, startY, maxApexSpan);
+      } else {
+        const apexRise = Math.max(
+          Math.min(18, maxApexSpan),
+          (Math.abs(delta) / maxDelta) * maxApexSpan,
+        );
+        cy = startY - apexRise * 2;
+      }
+      const samples = sampleQuadraticPath(
+        fromX,
+        startY,
+        cx,
+        cy,
+        toX,
+        startY,
+        80,
+      );
+      const totalLength = samples.length
+        ? samples[samples.length - 1].len
+        : 0;
+      return { fromX, toX, cx, cy, startY, samples, totalLength };
+    });
+  }
+
+  private clearOctupleBranches(clearConnections: boolean) {
+    for (const branch of this.octupleBranches) {
+      if (clearConnections) {
+        branch.connections = [];
+      }
+      branch.anim = null;
+      branch.forcedIndex = null;
+      branch.lastCursor = null;
+      branch.animEndedAt = null;
+    }
+  }
+
   private requestAnimation() {
     if (this.rafId !== null) {
       return;
@@ -1268,10 +1623,17 @@ export class AutocanonizerViz {
     this.otherAnimEndedAt = null;
     this.goldAnimEndedAt = null;
     this.pinkAnimEndedAt = null;
+    for (const branch of this.octupleBranches) {
+      branch.anim = null;
+      branch.forcedIndex = null;
+      branch.animEndedAt = null;
+    }
     const isDual = this.isDualMode();
     const isQuad = isDual && this.quadMode;
+    const isOctuple = isDual && this.dualVoiceCount === 8;
     const isSingleMulti = !isDual && this.singleVoiceCount >= 3;
     const isSingleQuad = !isDual && this.singleVoiceCount >= 4;
+    const isSingleExtended = !isDual && this.singleVoiceCount >= 5;
     if (animate) {
       const path = this.connections[index];
       if (path) {
@@ -1310,6 +1672,25 @@ export class AutocanonizerViz {
           this.requestAnimation();
         }
       }
+      if (isOctuple || isSingleExtended) {
+        const beat = this.beats[index];
+        for (const branch of this.octupleBranches) {
+          if (isSingleExtended && this.singleVoiceCount < branch.singleMinVoices) {
+            continue;
+          }
+          const branchPath = branch.connections[index];
+          if (branchPath) {
+            const targetDur =
+              branch.pickTarget(beat)?.duration ?? beat.other.duration;
+            branch.anim = {
+              path: branchPath,
+              start: performance.now(),
+              duration: Math.max(0, targetDur * 0.75) * 1000,
+            };
+            this.requestAnimation();
+          }
+        }
+      }
     }
     this.applyTileOverride(index, AUTOCANONIZER_MAIN_COLOR);
     const beat = this.beats[index];
@@ -1323,6 +1704,18 @@ export class AutocanonizerViz {
       if (beat?.gold) {
         this.applyOtherTileOverride(beat.gold.which, AUTOCANONIZER_GOLD_COLOR);
       }
+      if (isOctuple && beat) {
+        for (const branch of this.octupleBranches) {
+          const target = branch.pickTarget(beat);
+          if (target && branch.pickGain(beat) > 0) {
+            if (branch.lane === "main") {
+              this.applyTileOverride(target.which, branch.color);
+            } else {
+              this.applyOtherTileOverride(target.which, branch.color);
+            }
+          }
+        }
+      }
     } else if (beat?.other) {
       if (isDual) {
         this.applyOtherTileOverride(beat.other.which, AUTOCANONIZER_OTHER_COLOR);
@@ -1333,6 +1726,17 @@ export class AutocanonizerViz {
         }
         if (isSingleQuad && beat.pink && (beat.pinkGain ?? 0) > 0) {
           this.applyTileOverride(beat.pink.which, AUTOCANONIZER_PINK_COLOR);
+        }
+        if (isSingleExtended) {
+          for (const branch of this.octupleBranches) {
+            if (this.singleVoiceCount < branch.singleMinVoices) {
+              continue;
+            }
+            const target = branch.pickTarget(beat);
+            if (target && branch.pickGain(beat) > 0) {
+              this.applyTileOverride(target.which, branch.color);
+            }
+          }
         }
       }
     }
@@ -1349,13 +1753,14 @@ export class AutocanonizerViz {
   }
 
   /**
-   * Updates the forced Green, Gold, and Pink beat indices while finishing out
-   * the track in single-song multi-voice mode (voices may be null once finished).
+   * Updates the forced Green, Gold, Pink, and optional extra branch beat
+   * indices while finishing out the track in single-song multi-voice mode.
    */
   setFinishOutIndices(
     otherIndex: number | null,
     goldIndex: number | null,
     pinkIndex: number | null = null,
+    extraIndices?: Partial<Record<OctupleBranchKey, number | null>>,
   ) {
     const usesOtherLayouts = this.isDualMode() && !this.quadMode;
     const targetLayouts = usesOtherLayouts ? this.otherLayouts : this.layouts;
@@ -1367,7 +1772,16 @@ export class AutocanonizerViz {
       goldIndex !== null && Boolean(this.layouts[goldIndex]) ? goldIndex : null;
     const validPink =
       pinkIndex !== null && Boolean(this.layouts[pinkIndex]) ? pinkIndex : null;
-    if (validOther === null && validGold === null && validPink === null) {
+    const validExtras = this.octupleBranches.map((branch) => {
+      const idx = extraIndices?.[branch.key] ?? null;
+      return idx !== null && Boolean(this.layouts[idx]) ? idx : null;
+    });
+    if (
+      validOther === null &&
+      validGold === null &&
+      validPink === null &&
+      validExtras.every((idx) => idx === null)
+    ) {
       return;
     }
     this.inFinishOut = true;
@@ -1380,6 +1794,11 @@ export class AutocanonizerViz {
     this.otherAnimEndedAt = null;
     this.goldAnimEndedAt = null;
     this.pinkAnimEndedAt = null;
+    this.octupleBranches.forEach((branch, idx) => {
+      branch.forcedIndex = validExtras[idx];
+      branch.anim = null;
+      branch.animEndedAt = null;
+    });
     if (validOther !== null) {
       if (usesOtherLayouts) {
         this.applyOtherTileOverride(validOther, AUTOCANONIZER_OTHER_COLOR);
@@ -1393,6 +1812,12 @@ export class AutocanonizerViz {
     if (validPink !== null) {
       this.applyTileOverride(validPink, AUTOCANONIZER_PINK_COLOR);
     }
+    this.octupleBranches.forEach((branch, idx) => {
+      const validExtra = validExtras[idx];
+      if (validExtra !== null) {
+        this.applyTileOverride(validExtra, branch.color);
+      }
+    });
     this.drawOverlay();
   }
 

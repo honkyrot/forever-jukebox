@@ -1,14 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
+  AUTOCANONIZER_AQUA_COLOR,
   AUTOCANONIZER_GOLD_COLOR,
+  AUTOCANONIZER_LIME_COLOR,
   AUTOCANONIZER_MAIN_COLOR,
   AUTOCANONIZER_OTHER_COLOR,
   AUTOCANONIZER_PINK_COLOR,
+  AUTOCANONIZER_RED_COLOR,
+  AUTOCANONIZER_VIOLET_COLOR,
 } from "@forever-jukebox/shared/autocanonizer/AutocanonizerViz";
 import {
   DEFAULT_MIX_TRACK_GAIN_PCT,
   MAX_MIX_TRACK_GAIN_PCT,
   MIN_MIX_TRACK_GAIN_PCT,
+  setAutocanonizerOctupleSongGainPct,
+  setAutocanonizerOctupleStreamPans,
   setAutocanonizerQuadSongGainPct,
   setAutocanonizerQuadStreamPans,
   setAutocanonizerSongGainPct,
@@ -27,7 +33,10 @@ import { getAppContext } from "../../runtime";
 import { useAppStore } from "../../store";
 import { toggleFullscreen } from "../../fullscreen";
 import { storeVolumePct } from "../../volume";
-import { storeAudioBalance } from "../../audioBalance";
+import {
+  storeAudioBalance,
+  storeOctupleAudioBalance,
+} from "../../audioBalance";
 import { useTranslation } from "react-i18next";
 
 function VoiceBalanceControls({
@@ -57,6 +66,26 @@ function VoiceBalanceControls({
   onPanChange: (value: number) => void;
   onGainChange: (value: number) => void;
 }) {
+  const panFillPct = Math.max(0, Math.min(100, ((pan + 100) / 200) * 100));
+  const gainFillPct = Math.max(
+    0,
+    Math.min(
+      100,
+      ((gainPct - MIN_MIX_TRACK_GAIN_PCT) /
+        (MAX_MIX_TRACK_GAIN_PCT - MIN_MIX_TRACK_GAIN_PCT)) *
+        100,
+    ),
+  );
+  const panSliderStyle = {
+    accentColor: color,
+    "--slider-color": color,
+    "--slider-pct": `${panFillPct}%`,
+  } as CSSProperties;
+  const gainSliderStyle = {
+    accentColor: color,
+    "--slider-color": color,
+    "--slider-pct": `${gainFillPct}%`,
+  } as CSSProperties;
   return (
     <>
       <label className="stream-pan-control">
@@ -75,7 +104,7 @@ function VoiceBalanceControls({
             max={100}
             step={5}
             value={pan}
-            style={{ accentColor: color }}
+            style={panSliderStyle}
             onChange={(event) => onPanChange(Number(event.target.value))}
           />
           <div className="pan-ticks" aria-hidden="true">
@@ -102,7 +131,7 @@ function VoiceBalanceControls({
             max={MAX_MIX_TRACK_GAIN_PCT}
             step={5}
             value={gainPct}
-            style={{ accentColor: color }}
+            style={gainSliderStyle}
             onChange={(event) => onGainChange(Number(event.target.value))}
           />
         </label>
@@ -123,14 +152,31 @@ export function VizBottomRight() {
   const otherPan = useAppStore((s) => s.autocanonizerOtherPan);
   const pinkPan = useAppStore((s) => s.autocanonizerPinkPan);
   const goldPan = useAppStore((s) => s.autocanonizerGoldPan);
+  const violetPan = useAppStore((s) => s.autocanonizerVioletPan);
+  const aquaPan = useAppStore((s) => s.autocanonizerAquaPan);
+  const redPan = useAppStore((s) => s.autocanonizerRedPan);
+  const limePan = useAppStore((s) => s.autocanonizerLimePan);
   const mainGainPct = useAppStore((s) => s.autocanonizerMainGainPct);
   const otherGainPct = useAppStore((s) => s.autocanonizerOtherGainPct);
   const pinkGainPct = useAppStore((s) => s.autocanonizerPinkGainPct);
   const goldGainPct = useAppStore((s) => s.autocanonizerGoldGainPct);
+  const violetGainPct = useAppStore((s) => s.autocanonizerVioletGainPct);
+  const aquaGainPct = useAppStore((s) => s.autocanonizerAquaGainPct);
+  const redGainPct = useAppStore((s) => s.autocanonizerRedGainPct);
+  const limeGainPct = useAppStore((s) => s.autocanonizerLimeGainPct);
   const autocanonizerMixEnabled = useAppStore(
     (s) => s.autocanonizerMixEnabled,
   );
   const autocanonizerQuadMode = useAppStore((s) => s.autocanonizerQuadMode);
+  const autocanonizerDualVoiceCount = useAppStore(
+    (s) => s.autocanonizerDualVoiceCount,
+  );
+  const dualVoiceCount =
+    autocanonizerDualVoiceCount > 2
+      ? autocanonizerDualVoiceCount
+      : autocanonizerQuadMode
+        ? 4
+        : 2;
   const autocanonizerTrioMode = useAppStore((s) => s.autocanonizerTrioMode);
   const autocanonizerSingleVoiceCount = useAppStore(
     (s) => s.autocanonizerSingleVoiceCount,
@@ -216,6 +262,24 @@ export function VizBottomRight() {
     storeAudioBalance(mainPan, otherPan, nextPink, nextGold);
   };
 
+  const handleOctuplePanChange = (
+    stream: "violet" | "aqua" | "red" | "lime",
+    pan: number,
+  ) => {
+    const nextViolet = stream === "violet" ? pan : violetPan;
+    const nextAqua = stream === "aqua" ? pan : aquaPan;
+    const nextRed = stream === "red" ? pan : redPan;
+    const nextLime = stream === "lime" ? pan : limePan;
+    setAutocanonizerOctupleStreamPans(
+      getAppContext(),
+      nextViolet,
+      nextAqua,
+      nextRed,
+      nextLime,
+    );
+    storeOctupleAudioBalance(nextViolet, nextAqua, nextRed, nextLime);
+  };
+
   const handleResetBalance = () => {
     const ctx = getAppContext();
     useAppStore.setState({
@@ -231,11 +295,37 @@ export function VizBottomRight() {
       setAutocanonizerQuadSongGainPct(ctx, "pink", DEFAULT_MIX_TRACK_GAIN_PCT);
       setAutocanonizerQuadSongGainPct(ctx, "gold", DEFAULT_MIX_TRACK_GAIN_PCT);
     }
+    if (isOctupleMix) {
+      setAutocanonizerOctupleStreamPans(ctx, 0, 0, 0, 0);
+      storeOctupleAudioBalance(0, 0, 0, 0);
+      setAutocanonizerOctupleSongGainPct(
+        ctx,
+        "violet",
+        DEFAULT_MIX_TRACK_GAIN_PCT,
+      );
+      setAutocanonizerOctupleSongGainPct(
+        ctx,
+        "aqua",
+        DEFAULT_MIX_TRACK_GAIN_PCT,
+      );
+      setAutocanonizerOctupleSongGainPct(
+        ctx,
+        "red",
+        DEFAULT_MIX_TRACK_GAIN_PCT,
+      );
+      setAutocanonizerOctupleSongGainPct(
+        ctx,
+        "lime",
+        DEFAULT_MIX_TRACK_GAIN_PCT,
+      );
+    }
   };
 
-  const isQuadMix = autocanonizerMixEnabled && autocanonizerQuadMode;
+  const isQuadMix = autocanonizerMixEnabled && dualVoiceCount >= 4;
+  const isOctupleMix = autocanonizerMixEnabled && dualVoiceCount === 8;
   const isSingleMulti = !autocanonizerMixEnabled && singleVoiceCount >= 3;
-  const isSingleQuad = !autocanonizerMixEnabled && singleVoiceCount === 4;
+  const isSingleQuad = !autocanonizerMixEnabled && singleVoiceCount >= 4;
+  const isSingleExtended = !autocanonizerMixEnabled && singleVoiceCount >= 5;
   const hasNonDefaultDualBalance =
     mainPan !== 0 ||
     otherPan !== 0 ||
@@ -245,7 +335,16 @@ export function VizBottomRight() {
       (pinkPan !== 0 ||
         goldPan !== 0 ||
         pinkGainPct !== DEFAULT_MIX_TRACK_GAIN_PCT ||
-        goldGainPct !== DEFAULT_MIX_TRACK_GAIN_PCT));
+        goldGainPct !== DEFAULT_MIX_TRACK_GAIN_PCT)) ||
+    (isOctupleMix &&
+      (violetPan !== 0 ||
+        aquaPan !== 0 ||
+        redPan !== 0 ||
+        limePan !== 0 ||
+        violetGainPct !== DEFAULT_MIX_TRACK_GAIN_PCT ||
+        aquaGainPct !== DEFAULT_MIX_TRACK_GAIN_PCT ||
+        redGainPct !== DEFAULT_MIX_TRACK_GAIN_PCT ||
+        limeGainPct !== DEFAULT_MIX_TRACK_GAIN_PCT));
   const mainSongLabel = autocanonizerMixTrackTitles?.[0] ?? "Song 1";
   const otherSongLabel = autocanonizerMixTrackTitles?.[1] ?? "Song 2";
   const panelClasses = [
@@ -253,6 +352,8 @@ export function VizBottomRight() {
     panOpen ? "" : "is-hidden",
     autocanonizerMixEnabled ? "is-dual" : "",
     isQuadMix ? "is-quad" : "",
+    isOctupleMix ? "is-octuple" : "",
+    isSingleExtended ? "is-single-extended" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -315,7 +416,11 @@ export function VizBottomRight() {
                 <VoiceBalanceControls
                   panId="autocanonizer-other-pan"
                   gainId="autocanonizer-other-gain"
-                  panLabel={`${t("playback.greenBalance")} (Branch)`}
+                  panLabel={
+                    isOctupleMix
+                      ? `${t("playback.greenBalance")} (Branch 1)`
+                      : `${t("playback.greenBalance")} (Branch)`
+                  }
                   gainAriaLabel={`${mainSongLabel} Green volume`}
                   leftLabel={t("playback.balanceLeft")}
                   rightLabel={t("playback.balanceRight")}
@@ -328,6 +433,50 @@ export function VizBottomRight() {
                     setAutocanonizerSongGainPct(getAppContext(), "other", value)
                   }
                 />
+              ) : null}
+              {isOctupleMix ? (
+                <>
+                  <VoiceBalanceControls
+                    panId="autocanonizer-violet-pan"
+                    gainId="autocanonizer-violet-gain"
+                    panLabel="Violet balance (Branch 2)"
+                    gainAriaLabel={`${mainSongLabel} Violet volume`}
+                    leftLabel={t("playback.balanceLeft")}
+                    rightLabel={t("playback.balanceRight")}
+                    color={AUTOCANONIZER_VIOLET_COLOR}
+                    pan={violetPan}
+                    gainPct={violetGainPct}
+                    showGain
+                    onPanChange={(value) => handleOctuplePanChange("violet", value)}
+                    onGainChange={(value) =>
+                      setAutocanonizerOctupleSongGainPct(
+                        getAppContext(),
+                        "violet",
+                        value,
+                      )
+                    }
+                  />
+                  <VoiceBalanceControls
+                    panId="autocanonizer-aqua-pan"
+                    gainId="autocanonizer-aqua-gain"
+                    panLabel="Aqua balance (Branch 3)"
+                    gainAriaLabel={`${mainSongLabel} Aqua volume`}
+                    leftLabel={t("playback.balanceLeft")}
+                    rightLabel={t("playback.balanceRight")}
+                    color={AUTOCANONIZER_AQUA_COLOR}
+                    pan={aquaPan}
+                    gainPct={aquaGainPct}
+                    showGain
+                    onPanChange={(value) => handleOctuplePanChange("aqua", value)}
+                    onGainChange={(value) =>
+                      setAutocanonizerOctupleSongGainPct(
+                        getAppContext(),
+                        "aqua",
+                        value,
+                      )
+                    }
+                  />
+                </>
               ) : null}
             </div>
             {isQuadMix ? (
@@ -362,7 +511,11 @@ export function VizBottomRight() {
                 <VoiceBalanceControls
                   panId="autocanonizer-gold-pan"
                   gainId="autocanonizer-gold-gain"
-                  panLabel="Gold balance (Branch)"
+                  panLabel={
+                    isOctupleMix
+                      ? "Gold balance (Branch 1)"
+                      : "Gold balance (Branch)"
+                  }
                   gainAriaLabel={`${otherSongLabel} Gold volume`}
                   leftLabel={t("playback.balanceLeft")}
                   rightLabel={t("playback.balanceRight")}
@@ -379,6 +532,54 @@ export function VizBottomRight() {
                     )
                   }
                 />
+                {isOctupleMix ? (
+                  <>
+                    <VoiceBalanceControls
+                      panId="autocanonizer-red-pan"
+                      gainId="autocanonizer-red-gain"
+                      panLabel="Red balance (Branch 2)"
+                      gainAriaLabel={`${otherSongLabel} Red volume`}
+                      leftLabel={t("playback.balanceLeft")}
+                      rightLabel={t("playback.balanceRight")}
+                      color={AUTOCANONIZER_RED_COLOR}
+                      pan={redPan}
+                      gainPct={redGainPct}
+                      showGain
+                      onPanChange={(value) =>
+                        handleOctuplePanChange("red", value)
+                      }
+                      onGainChange={(value) =>
+                        setAutocanonizerOctupleSongGainPct(
+                          getAppContext(),
+                          "red",
+                          value,
+                        )
+                      }
+                    />
+                    <VoiceBalanceControls
+                      panId="autocanonizer-lime-pan"
+                      gainId="autocanonizer-lime-gain"
+                      panLabel="Lime balance (Branch 3)"
+                      gainAriaLabel={`${otherSongLabel} Lime volume`}
+                      leftLabel={t("playback.balanceLeft")}
+                      rightLabel={t("playback.balanceRight")}
+                      color={AUTOCANONIZER_LIME_COLOR}
+                      pan={limePan}
+                      gainPct={limeGainPct}
+                      showGain
+                      onPanChange={(value) =>
+                        handleOctuplePanChange("lime", value)
+                      }
+                      onGainChange={(value) =>
+                        setAutocanonizerOctupleSongGainPct(
+                          getAppContext(),
+                          "lime",
+                          value,
+                        )
+                      }
+                    />
+                  </>
+                ) : null}
               </div>
             ) : (
               <div className={autocanonizerMixEnabled ? "stream-balance-group" : undefined}>
@@ -448,6 +649,94 @@ export function VizBottomRight() {
                       setAutocanonizerQuadSongGainPct(
                         getAppContext(),
                         "pink",
+                        value,
+                      )
+                    }
+                  />
+                ) : null}
+                {singleVoiceCount >= 5 ? (
+                  <VoiceBalanceControls
+                    panId="autocanonizer-violet-pan"
+                    gainId="autocanonizer-violet-gain"
+                    panLabel="Violet balance"
+                    gainAriaLabel="Violet balance"
+                    leftLabel={t("playback.balanceLeft")}
+                    rightLabel={t("playback.balanceRight")}
+                    color={AUTOCANONIZER_VIOLET_COLOR}
+                    pan={violetPan}
+                    gainPct={violetGainPct}
+                    showGain={false}
+                    onPanChange={(value) => handleOctuplePanChange("violet", value)}
+                    onGainChange={(value) =>
+                      setAutocanonizerOctupleSongGainPct(
+                        getAppContext(),
+                        "violet",
+                        value,
+                      )
+                    }
+                  />
+                ) : null}
+                {singleVoiceCount >= 6 ? (
+                  <VoiceBalanceControls
+                    panId="autocanonizer-red-pan"
+                    gainId="autocanonizer-red-gain"
+                    panLabel="Red balance"
+                    gainAriaLabel="Red balance"
+                    leftLabel={t("playback.balanceLeft")}
+                    rightLabel={t("playback.balanceRight")}
+                    color={AUTOCANONIZER_RED_COLOR}
+                    pan={redPan}
+                    gainPct={redGainPct}
+                    showGain={false}
+                    onPanChange={(value) => handleOctuplePanChange("red", value)}
+                    onGainChange={(value) =>
+                      setAutocanonizerOctupleSongGainPct(
+                        getAppContext(),
+                        "red",
+                        value,
+                      )
+                    }
+                  />
+                ) : null}
+                {singleVoiceCount >= 7 ? (
+                  <VoiceBalanceControls
+                    panId="autocanonizer-lime-pan"
+                    gainId="autocanonizer-lime-gain"
+                    panLabel="Lime balance"
+                    gainAriaLabel="Lime balance"
+                    leftLabel={t("playback.balanceLeft")}
+                    rightLabel={t("playback.balanceRight")}
+                    color={AUTOCANONIZER_LIME_COLOR}
+                    pan={limePan}
+                    gainPct={limeGainPct}
+                    showGain={false}
+                    onPanChange={(value) => handleOctuplePanChange("lime", value)}
+                    onGainChange={(value) =>
+                      setAutocanonizerOctupleSongGainPct(
+                        getAppContext(),
+                        "lime",
+                        value,
+                      )
+                    }
+                  />
+                ) : null}
+                {singleVoiceCount >= 8 ? (
+                  <VoiceBalanceControls
+                    panId="autocanonizer-aqua-pan"
+                    gainId="autocanonizer-aqua-gain"
+                    panLabel="Aqua balance"
+                    gainAriaLabel="Aqua balance"
+                    leftLabel={t("playback.balanceLeft")}
+                    rightLabel={t("playback.balanceRight")}
+                    color={AUTOCANONIZER_AQUA_COLOR}
+                    pan={aquaPan}
+                    gainPct={aquaGainPct}
+                    showGain={false}
+                    onPanChange={(value) => handleOctuplePanChange("aqua", value)}
+                    onGainChange={(value) =>
+                      setAutocanonizerOctupleSongGainPct(
+                        getAppContext(),
+                        "aqua",
                         value,
                       )
                     }

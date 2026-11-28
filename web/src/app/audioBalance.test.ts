@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  AUDIO_BALANCE_OCTUPLE_STORAGE_KEY,
   AUDIO_BALANCE_STORAGE_KEY,
   resolveStoredAudioBalance,
+  resolveStoredOctupleAudioBalance,
   storeAudioBalance,
+  storeOctupleAudioBalance,
 } from "./audioBalance";
 
 function setLocalStorage() {
@@ -122,6 +125,34 @@ describe("autocanonizer audio balance preference", () => {
       otherPan: 0,
       pinkPan: 0,
       goldPan: 0,
+    });
+  });
+
+  it("persists, clamps, and defaults octuple stream balances under audioBalanceOctuple", () => {
+    expect(resolveStoredOctupleAudioBalance()).toEqual({
+      violetPan: 0,
+      aquaPan: 0,
+      redPan: 0,
+      limePan: 0,
+    });
+
+    storeOctupleAudioBalance(-140, 25, 160, -75);
+    expect(localStorage.getItem(AUDIO_BALANCE_OCTUPLE_STORAGE_KEY)).toBe(
+      JSON.stringify({ violet: -100, aqua: 25, red: 100, lime: -75 }),
+    );
+    expect(resolveStoredOctupleAudioBalance()).toEqual({
+      violetPan: -100,
+      aquaPan: 25,
+      redPan: 100,
+      limePan: -75,
+    });
+
+    localStorage.setItem(AUDIO_BALANCE_OCTUPLE_STORAGE_KEY, "{broken");
+    expect(resolveStoredOctupleAudioBalance()).toEqual({
+      violetPan: 0,
+      aquaPan: 0,
+      redPan: 0,
+      limePan: 0,
     });
   });
 });

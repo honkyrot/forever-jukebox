@@ -1211,4 +1211,344 @@ describe("AutocanonizerController", () => {
       expect(gain.connect).toHaveBeenCalledWith(limiter);
     }
   });
+
+  it("supports 8-voice octuple (4+4) dual mode with synced/independent alignment, 0.31/0.23 gains, pans, cursorTimes, and clean downgrade", () => {
+    const pA = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const pB = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const pC = [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const pD = [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+    const pE = [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+    const pF = [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    const makeSongRaw = (loudOffset: number) => {
+      const specs = [
+        { pitches: [pA, pB], timbreVal: 10, loudness: -5 + loudOffset },
+        { pitches: [pC, pD], timbreVal: -10, loudness: -25 + loudOffset },
+        { pitches: [pA, pB], timbreVal: 10, loudness: -5.1 + loudOffset },
+        { pitches: [pA, pB], timbreVal: 10, loudness: -5.2 + loudOffset },
+        { pitches: [pE, pF], timbreVal: 25, loudness: -35 + loudOffset },
+        { pitches: [pA, pB], timbreVal: 10, loudness: -5.3 + loudOffset },
+      ];
+      const dur = 0.5;
+      const beats: Array<{ start: number; duration: number; confidence: number }> = [];
+      const bars: Array<{ start: number; duration: number; confidence: number }> = [];
+      const sections: Array<{ start: number; duration: number; confidence: number }> = [];
+      const segments: Array<{
+        start: number;
+        duration: number;
+        confidence: number;
+        loudness_start: number;
+        loudness_max: number;
+        loudness_max_time: number;
+        pitches: number[];
+        timbre: number[];
+      }> = [];
+      let idx = 0;
+      for (const spec of specs) {
+        sections.push({
+          start: idx * dur,
+          duration: spec.pitches.length * dur,
+          confidence: 1,
+        });
+        bars.push({
+          start: idx * dur,
+          duration: spec.pitches.length * dur,
+          confidence: 1,
+        });
+        for (const pitches of spec.pitches) {
+          const start = idx * dur;
+          beats.push({ start, duration: dur, confidence: 1 });
+          segments.push({
+            start: start + 0.01,
+            duration: dur - 0.02,
+            confidence: 1,
+            loudness_start: spec.loudness - 2,
+            loudness_max: spec.loudness,
+            loudness_max_time: 0.1,
+            pitches,
+            timbre: Array.from({ length: 12 }, (_, k) =>
+              k === 0 ? spec.timbreVal : 0,
+            ),
+          });
+          idx += 1;
+        }
+      }
+      return {
+        track: { duration: idx * dur },
+        sections,
+        bars,
+        beats,
+        tatums: [],
+        segments,
+      };
+    };
+
+    const rawMain = makeSongRaw(0);
+    const rawOther = makeSongRaw(-1);
+    const controller = new AutocanonizerController({} as HTMLElement);
+    const { context, gains, panners, sources } = createAudioContext();
+    const mainBuffer = { duration: 12 } as AudioBuffer;
+    const otherBuffer = { duration: 12 } as AudioBuffer;
+
+    controller.setDualAudio(mainBuffer, otherBuffer, context);
+    controller.setDualAnalysis(rawMain, rawOther, {
+      mainDuration: rawMain.track.duration,
+      otherDuration: rawOther.track.duration,
+      dualVoiceCount: 8,
+      quadBranchMode: "synced",
+    });
+
+    expect(gains).toHaveLength(8);
+    expect(panners).toHaveLength(8);
+    expect(gains[0].gain.value).toBeCloseTo(0.31);
+    expect(gains[1].gain.value).toBeCloseTo(0.23);
+    expect(gains[2].gain.value).toBeCloseTo(0.31);
+    expect(gains[3].gain.value).toBeCloseTo(0.23);
+    expect(gains[4].gain.value).toBeCloseTo(0.23);
+    expect(gains[5].gain.value).toBeCloseTo(0.23);
+    expect(gains[6].gain.value).toBeCloseTo(0.23);
+    expect(gains[7].gain.value).toBeCloseTo(0.23);
+
+    controller.setOctupleStreamPans(-0.8, -0.3, 0.4, 0.9);
+    controller.setOctupleStreamGains(1.5, 0.5, 2, 0.75);
+    expect(panners[4].pan.value).toBeCloseTo(-0.8);
+    expect(panners[5].pan.value).toBeCloseTo(-0.3);
+    expect(panners[6].pan.value).toBeCloseTo(0.4);
+    expect(panners[7].pan.value).toBeCloseTo(0.9);
+    expect(gains[4].gain.value).toBeCloseTo(0.23 * 1.5);
+    expect(gains[5].gain.value).toBeCloseTo(0.23 * 0.5);
+    expect(gains[6].gain.value).toBeCloseTo(0.23 * 2);
+    expect(gains[7].gain.value).toBeCloseTo(0.23 * 0.75);
+
+    const inner = controller as unknown as {
+      beats: Array<
+        CanonizerBeat & {
+          pink?: CanonizerBeat;
+          pinkGain?: number;
+          gold?: CanonizerBeat;
+          goldGain?: number;
+          violet?: CanonizerBeat;
+          violetGain?: number;
+          aqua?: CanonizerBeat;
+          aquaGain?: number;
+          red?: CanonizerBeat;
+          redGain?: number;
+          lime?: CanonizerBeat;
+          limeGain?: number;
+        }
+      >;
+    };
+    const b0 = inner.beats[0];
+    expect((b0.violetGain ?? 0) > 0).toBe(true);
+    expect((b0.aquaGain ?? 0) > 0).toBe(true);
+    expect((b0.redGain ?? 0) > 0).toBe(true);
+    expect((b0.limeGain ?? 0) > 0).toBe(true);
+
+    const onBeat = vi.fn();
+    controller.setOnBeat(onBeat);
+    controller.startAtIndex(0);
+    expect(sources).toHaveLength(8);
+    expect(onBeat).toHaveBeenLastCalledWith(
+      0,
+      b0,
+      expect.objectContaining({
+        mainSeconds: 0,
+        violetSeconds: b0.violet!.start,
+        aquaSeconds: b0.aqua!.start,
+        redSeconds: b0.red!.start,
+        limeSeconds: b0.lime!.start,
+      }),
+    );
+
+    // Switch to independent 4+4 mode and verify all 8 voices populate.
+    controller.setQuadBranchMode("independent");
+    const b0Indep = inner.beats[0];
+    expect((b0Indep.violetGain ?? 0) > 0).toBe(true);
+    expect((b0Indep.aquaGain ?? 0) > 0).toBe(true);
+    expect((b0Indep.redGain ?? 0) > 0).toBe(true);
+    expect((b0Indep.limeGain ?? 0) > 0).toBe(true);
+
+    const plan = controller.planRender();
+    expect(plan?.voices).toHaveLength(8);
+    expect(plan?.voices.map((v) => v.sourceIndex)).toEqual([
+      0, 0, 1, 1, 0, 0, 1, 1,
+    ]);
+
+    // Downgrading to 4-voice stops octuple sources and clears octuple beat fields.
+    controller.setDualVoiceCount(4);
+    expect(inner.beats[0].violet).toBeUndefined();
+    expect(inner.beats[0].aqua).toBeUndefined();
+    expect(inner.beats[0].red).toBeUndefined();
+    expect(inner.beats[0].lime).toBeUndefined();
+    for (const src of sources.slice(4, 8)) {
+      expect(src.stop).toHaveBeenCalled();
+    }
+    expect(controller.planRender()?.voices).toHaveLength(4);
+    controller.stop();
+  });
+
+  it("supports up to 8 solo voices with distinct section matching, 0.33/0.24 gains, finish-out, and clean downgrade", () => {
+    const pitches = Array.from({ length: 10 }, (_, idx) => {
+      const v = new Array(12).fill(0);
+      v[idx % 12] = 1;
+      return v;
+    });
+    // 10 sections: 8 occurrences of section A (0, 2..8) + 2 distinct B/C sections (1, 9).
+    const specs = [
+      { pitches: [pitches[0], pitches[1]], timbreVal: 10, loudness: -5 },
+      { pitches: [pitches[8], pitches[9]], timbreVal: -30, loudness: -35 },
+      { pitches: [pitches[0], pitches[1]], timbreVal: 10, loudness: -5.05 },
+      { pitches: [pitches[0], pitches[1]], timbreVal: 10, loudness: -5.1 },
+      { pitches: [pitches[0], pitches[1]], timbreVal: 10, loudness: -5.15 },
+      { pitches: [pitches[0], pitches[1]], timbreVal: 10, loudness: -5.2 },
+      { pitches: [pitches[0], pitches[1]], timbreVal: 10, loudness: -5.25 },
+      { pitches: [pitches[0], pitches[1]], timbreVal: 10, loudness: -5.3 },
+      { pitches: [pitches[0], pitches[1]], timbreVal: 10, loudness: -5.35 },
+      { pitches: [pitches[6], pitches[7]], timbreVal: 40, loudness: -40 },
+    ];
+    const dur = 0.5;
+    const beats: Array<{ start: number; duration: number; confidence: number }> = [];
+    const bars: Array<{ start: number; duration: number; confidence: number }> = [];
+    const sections: Array<{ start: number; duration: number; confidence: number }> = [];
+    const segments: Array<{
+      start: number;
+      duration: number;
+      confidence: number;
+      loudness_start: number;
+      loudness_max: number;
+      loudness_max_time: number;
+      pitches: number[];
+      timbre: number[];
+    }> = [];
+    let idx = 0;
+    for (const spec of specs) {
+      sections.push({
+        start: idx * dur,
+        duration: spec.pitches.length * dur,
+        confidence: 1,
+      });
+      bars.push({
+        start: idx * dur,
+        duration: spec.pitches.length * dur,
+        confidence: 1,
+      });
+      for (const p of spec.pitches) {
+        const start = idx * dur;
+        beats.push({ start, duration: dur, confidence: 1 });
+        segments.push({
+          start: start + 0.01,
+          duration: dur - 0.02,
+          confidence: 1,
+          loudness_start: spec.loudness - 2,
+          loudness_max: spec.loudness,
+          loudness_max_time: 0.1,
+          pitches: p,
+          timbre: Array.from({ length: 12 }, (_, k) =>
+            k === 0 ? spec.timbreVal : 0,
+          ),
+        });
+        idx += 1;
+      }
+    }
+    const raw = {
+      track: { duration: idx * dur },
+      sections,
+      bars,
+      beats,
+      tatums: [],
+      segments,
+    };
+
+    const controller = new AutocanonizerController({} as HTMLElement);
+    const { context, gains, sources } = createAudioContext();
+    controller.setAudio({ duration: 20 } as AudioBuffer, context);
+    controller.setAnalysis(raw, raw.track.duration);
+    controller.setSingleSongVoiceCount(8);
+
+    expect(gains[0].gain.value).toBeCloseTo(0.33);
+    expect(gains[1].gain.value).toBeCloseTo(0.24);
+    expect(gains[2].gain.value).toBeCloseTo(0.24);
+    expect(gains[3].gain.value).toBeCloseTo(0.24);
+    expect(gains[4].gain.value).toBeCloseTo(0.24);
+    expect(gains[5].gain.value).toBeCloseTo(0.24);
+    expect(gains[6].gain.value).toBeCloseTo(0.24);
+    expect(gains[7].gain.value).toBeCloseTo(0.24);
+
+    const inner = controller as unknown as {
+      beats: Array<
+        CanonizerBeat & {
+          gold?: CanonizerBeat;
+          goldGain?: number;
+          pink?: CanonizerBeat;
+          pinkGain?: number;
+          violet?: CanonizerBeat;
+          violetGain?: number;
+          red?: CanonizerBeat;
+          redGain?: number;
+          lime?: CanonizerBeat;
+          limeGain?: number;
+          aqua?: CanonizerBeat;
+          aquaGain?: number;
+        }
+      >;
+    };
+    const b0 = inner.beats[0];
+    expect((b0.violetGain ?? 0) > 0).toBe(true);
+    expect((b0.redGain ?? 0) > 0).toBe(true);
+    expect((b0.limeGain ?? 0) > 0).toBe(true);
+    expect((b0.aquaGain ?? 0) > 0).toBe(true);
+    const claimedSections = new Set([
+      b0.section,
+      b0.other.section,
+      b0.gold?.section,
+      b0.pink?.section,
+      b0.violet?.section,
+      b0.red?.section,
+      b0.lime?.section,
+      b0.aqua?.section,
+    ]);
+    expect(claimedSections.size).toBe(8);
+
+    // Unique section B (beat 2) mutes voices 3-8.
+    expect(inner.beats[2].goldGain).toBe(0);
+    expect(inner.beats[2].pinkGain).toBe(0);
+    expect(inner.beats[2].violetGain).toBe(0);
+    expect(inner.beats[2].redGain).toBe(0);
+    expect(inner.beats[2].limeGain).toBe(0);
+    expect(inner.beats[2].aquaGain).toBe(0);
+
+    const onBeat = vi.fn();
+    controller.setOnBeat(onBeat);
+    controller.startAtIndex(0);
+    expect(sources).toHaveLength(8);
+    expect(onBeat).toHaveBeenLastCalledWith(
+      0,
+      b0,
+      expect.objectContaining({
+        mainSeconds: 0,
+        violetSeconds: b0.violet!.start,
+        redSeconds: b0.red!.start,
+        limeSeconds: b0.lime!.start,
+        aquaSeconds: b0.aqua!.start,
+      }),
+    );
+
+    const plan = controller.planRender();
+    expect(plan?.voices).toHaveLength(8);
+    expect(plan?.voices.map((v) => v.sourceIndex)).toEqual([
+      0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+
+    // Downgrading to 5 while running stops voices 6-8, clears their beat targets,
+    // and advances onto beat 1 with 5-voice weights (0.4 main / 0.29 branch).
+    controller.setSingleSongVoiceCount(5);
+    const b1 = inner.beats[1];
+    expect(gains[0].gain.value).toBeCloseTo(0.4);
+    expect(gains[4].gain.value).toBeCloseTo(0.29 * (b1.violetGain ?? 1));
+    expect(gains[5].gain.value).toBe(0);
+    expect(inner.beats[0].red).toBeUndefined();
+    expect(inner.beats[0].lime).toBeUndefined();
+    expect(inner.beats[0].aqua).toBeUndefined();
+    expect(controller.planRender()?.voices).toHaveLength(5);
+    controller.stop();
+  });
 });

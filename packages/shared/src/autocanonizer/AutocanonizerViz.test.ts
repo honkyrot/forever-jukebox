@@ -277,7 +277,7 @@ describe("AutocanonizerViz", () => {
       duration: 1,
       volume: 1,
       median_volume: 1,
-      color: "rgb(255, 184, 0)",
+      color: "rgb(255, 191, 79)",
       section: which,
       otherGain: 1,
     })) as any[];
@@ -495,5 +495,203 @@ describe("AutocanonizerViz", () => {
     expect(inner.forcedOtherIndex).toBe(2);
     expect(inner.forcedGoldIndex).toBe(3);
     expect(inner.forcedPinkIndex).toBe(1);
+  });
+
+  it("renders 8-voice octuple arcs on both lanes and clears them when downgrading", () => {
+    const container = createContainer();
+    const viz = new AutocanonizerViz(container);
+    viz.setVisible(true);
+
+    const otherBeats = Array.from({ length: 4 }, (_, which) => ({
+      which,
+      start: which,
+      duration: 1,
+      volume: 1,
+      median_volume: 1,
+      color: "rgb(255, 191, 79)",
+      section: which,
+      otherGain: 1,
+    })) as any[];
+    otherBeats.forEach((beat) => {
+      beat.other = beat;
+    });
+
+    const mainBeats = Array.from({ length: 4 }, (_, which) => ({
+      which,
+      start: which,
+      duration: 1,
+      volume: 1,
+      median_volume: 1,
+      color: "rgb(79, 143, 255)",
+      section: which,
+      otherGain: 1,
+      pink: otherBeats[which],
+      pinkGain: 1,
+      gold: otherBeats[(which + 2) % 4],
+      goldGain: 1,
+      violet: undefined as any,
+      violetGain: 1,
+      aqua: undefined as any,
+      aquaGain: 1,
+      red: otherBeats[(which * 2 + 1) % 4],
+      redGain: 1,
+      lime: otherBeats[(which + 1) % 4],
+      limeGain: which === 1 ? 0 : 1,
+    })) as any[];
+    mainBeats[0].other = mainBeats[0];
+    mainBeats[1].other = mainBeats[3];
+    mainBeats[2].other = mainBeats[1];
+    mainBeats[3].other = mainBeats[2];
+    mainBeats[0].violet = mainBeats[2];
+    mainBeats[1].violet = mainBeats[0];
+    mainBeats[2].violet = mainBeats[3];
+    mainBeats[3].violet = mainBeats[1];
+    mainBeats[0].aqua = mainBeats[3];
+    mainBeats[1].aqua = mainBeats[2];
+    mainBeats[2].aqua = mainBeats[0];
+    mainBeats[3].aqua = mainBeats[1];
+    mainBeats[1].red = otherBeats[3];
+    mainBeats[2].red = otherBeats[0];
+    mainBeats[3].red = otherBeats[2];
+
+    const mainSections = mainBeats.map((b) => ({ start: b.start, duration: b.duration }));
+    const otherSections = otherBeats.map((b) => ({ start: b.start, duration: b.duration }));
+
+    viz.setDualData(
+      mainBeats,
+      4,
+      mainSections,
+      otherBeats,
+      4,
+      otherSections,
+      8,
+    );
+
+    const inner = viz as unknown as {
+      dualVoiceCount: number;
+      octupleBranches: Array<{
+        key: string;
+        lane: "main" | "other";
+        connections: Array<{ startY: number; cy: number } | null>;
+      }>;
+      tileColorOverrides: Map<number, string>;
+      otherTileColorOverrides: Map<number, string>;
+    };
+    expect(inner.dualVoiceCount).toBe(8);
+    const violet = inner.octupleBranches.find((b) => b.key === "violet")!;
+    const aqua = inner.octupleBranches.find((b) => b.key === "aqua")!;
+    const red = inner.octupleBranches.find((b) => b.key === "red")!;
+    const lime = inner.octupleBranches.find((b) => b.key === "lime")!;
+    const violetArc = violet.connections.find(Boolean)!;
+    const aquaArc = aqua.connections.find(Boolean)!;
+    const redArc = red.connections.find(Boolean)!;
+    const limeArc = lime.connections.find(Boolean)!;
+    expect(violetArc).toBeTruthy();
+    expect(aquaArc).toBeTruthy();
+    expect(redArc).toBeTruthy();
+    expect(limeArc).toBeTruthy();
+    // Song 1 branches curve downward; Song 2 branches curve upward.
+    expect(violetArc.cy).toBeGreaterThan(violetArc.startY);
+    expect(aquaArc.cy).toBeGreaterThan(aquaArc.startY);
+    expect(redArc.cy).toBeLessThan(redArc.startY);
+    expect(limeArc.cy).toBeLessThan(limeArc.startY);
+    // Muted lime on beat 1 suppresses lime arcs touching beat 1.
+    expect(lime.connections[0]).toBeNull();
+    expect(lime.connections[1]).toBeNull();
+
+    viz.setCurrentIndex(0, false);
+    expect(inner.tileColorOverrides.get(2)).toBe("#934FFF");
+    expect(inner.tileColorOverrides.get(3)).toBe("#4FFFEB");
+    expect(inner.otherTileColorOverrides.get(1)).toBe("#BBFF4F");
+    viz.setCurrentIndex(1, false);
+    expect(inner.otherTileColorOverrides.get(3)).toBe("#FF4F63");
+
+    // Downgrading back to 4-voice clears octuple arcs.
+    viz.setDualData(mainBeats, 4, mainSections, otherBeats, 4, otherSections, 4);
+    expect(inner.dualVoiceCount).toBe(4);
+    for (const branch of inner.octupleBranches) {
+      expect(branch.connections).toHaveLength(0);
+    }
+  });
+
+  it("renders downward arcs, tile overrides, and finish-out cursors for solo 8-voice mode", () => {
+    const container = createContainer();
+    const viz = new AutocanonizerViz(container);
+    viz.setVisible(true);
+
+    const beats = Array.from({ length: 4 }, (_, which) => ({
+      which,
+      start: which,
+      duration: 1,
+      volume: 1,
+      median_volume: 1,
+      color: "rgb(255, 255, 255)",
+      section: which,
+      otherGain: 1,
+      goldGain: 1,
+      pinkGain: 1,
+      violetGain: 1,
+      redGain: 1,
+      limeGain: which === 1 ? 0 : 1,
+      aquaGain: 1,
+    })) as any[];
+    beats.forEach((b, i) => {
+      b.other = beats[(i + 1) % 4];
+      b.gold = beats[(i + 2) % 4];
+      b.pink = beats[(i + 3) % 4];
+      b.violet = beats[(i * 2 + 1) % 4];
+      b.red = beats[(3 - i) % 4];
+      b.lime = beats[(i + 2) % 4];
+      b.aqua = beats[(i * 3 + 1) % 4];
+    });
+    beats[1].violet = beats[3];
+    beats[2].violet = beats[0];
+    beats[1].red = beats[3];
+    beats[2].red = beats[0];
+    beats[1].aqua = beats[3];
+    beats[2].aqua = beats[0];
+
+    viz.setData(
+      beats,
+      4,
+      beats.map((beat) => ({ start: beat.start, duration: beat.duration })),
+      8,
+    );
+
+    const inner = viz as unknown as {
+      singleVoiceCount: number;
+      octupleBranches: Array<{
+        key: string;
+        connections: Array<{ startY: number; cy: number } | null>;
+        forcedIndex: number | null;
+      }>;
+      tileColorOverrides: Map<number, string>;
+    };
+    expect(inner.singleVoiceCount).toBe(8);
+    const violet = inner.octupleBranches.find((b) => b.key === "violet")!;
+    const red = inner.octupleBranches.find((b) => b.key === "red")!;
+    const lime = inner.octupleBranches.find((b) => b.key === "lime")!;
+    const aqua = inner.octupleBranches.find((b) => b.key === "aqua")!;
+    const violetArc = violet.connections.find(Boolean)!;
+    const redArc = red.connections.find(Boolean)!;
+    const aquaArc = aqua.connections.find(Boolean)!;
+    expect(violetArc.cy).toBeGreaterThan(violetArc.startY);
+    expect(redArc.cy).toBeGreaterThan(redArc.startY);
+    expect(aquaArc.cy).toBeGreaterThan(aquaArc.startY);
+    expect(lime.connections[0]).toBeNull();
+    expect(lime.connections[1]).toBeNull();
+
+    viz.setFinishOutIndices(1, 2, 3, {
+      violet: 0,
+      red: 1,
+      lime: null,
+      aqua: 2,
+    });
+    expect(violet.forcedIndex).toBe(0);
+    expect(red.forcedIndex).toBe(1);
+    expect(lime.forcedIndex).toBeNull();
+    expect(aqua.forcedIndex).toBe(2);
+    expect(inner.tileColorOverrides.get(0)).toBe("#934FFF");
+    expect(inner.tileColorOverrides.get(2)).toBe("#4FFFEB");
   });
 });

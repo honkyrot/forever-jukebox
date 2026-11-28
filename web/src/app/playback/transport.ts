@@ -99,6 +99,10 @@ export function stopPlayback(context: AppContext) {
     autocanonizerOtherSeconds: 0,
     autocanonizerPinkSeconds: 0,
     autocanonizerGoldSeconds: 0,
+    autocanonizerVioletSeconds: 0,
+    autocanonizerAquaSeconds: 0,
+    autocanonizerRedSeconds: 0,
+    autocanonizerLimeSeconds: 0,
     songSyncTrackSeconds: [],
     wubMachineSeconds: 0,
   });
@@ -192,6 +196,10 @@ export function startJukeboxPlayback(context: AppContext, resetSession: boolean)
       autocanonizerOtherSeconds: 0,
       autocanonizerPinkSeconds: 0,
       autocanonizerGoldSeconds: 0,
+      autocanonizerVioletSeconds: 0,
+      autocanonizerAquaSeconds: 0,
+      autocanonizerRedSeconds: 0,
+      autocanonizerLimeSeconds: 0,
     });
     jukebox.reset();
     resetLiveBpm();

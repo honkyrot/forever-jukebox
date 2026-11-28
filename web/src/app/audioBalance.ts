@@ -1,10 +1,18 @@
 export const AUDIO_BALANCE_STORAGE_KEY = "audioBalance";
+export const AUDIO_BALANCE_OCTUPLE_STORAGE_KEY = "audioBalanceOctuple";
 
 export type AutocanonizerAudioBalance = {
   mainPan: number;
   otherPan: number;
   pinkPan: number;
   goldPan: number;
+};
+
+export type AutocanonizerOctupleAudioBalance = {
+  violetPan: number;
+  aquaPan: number;
+  redPan: number;
+  limePan: number;
 };
 
 // Clamp pan values to the slider's [-100, 100] percentage range.
@@ -69,6 +77,61 @@ export function storeAudioBalance(
         green: clampPanPct(otherPan),
         pink: clampPanPct(pinkPan),
         gold: clampPanPct(goldPan),
+      }),
+    );
+  } catch {
+    // Balance still applies for this session without storage.
+  }
+}
+
+/**
+ * Resolve the saved 8-voice octuple L/R stream balances (Violet, Aqua, Red,
+ * Lime) from localStorage, defaulting to centered (0) on missing/invalid entries.
+ */
+export function resolveStoredOctupleAudioBalance(): AutocanonizerOctupleAudioBalance {
+  try {
+    const raw = localStorage.getItem(AUDIO_BALANCE_OCTUPLE_STORAGE_KEY);
+    if (!raw) {
+      return { violetPan: 0, aquaPan: 0, redPan: 0, limePan: 0 };
+    }
+    const parsed = JSON.parse(raw) as {
+      violet?: unknown;
+      aqua?: unknown;
+      red?: unknown;
+      lime?: unknown;
+    };
+    return {
+      violetPan: isFiniteNumber(parsed?.violet)
+        ? clampPanPct(parsed.violet)
+        : 0,
+      aquaPan: isFiniteNumber(parsed?.aqua) ? clampPanPct(parsed.aqua) : 0,
+      redPan: isFiniteNumber(parsed?.red) ? clampPanPct(parsed.red) : 0,
+      limePan: isFiniteNumber(parsed?.lime) ? clampPanPct(parsed.lime) : 0,
+    };
+  } catch {
+    // Ignore storage and JSON parse errors and use centered defaults.
+  }
+  return { violetPan: 0, aquaPan: 0, redPan: 0, limePan: 0 };
+}
+
+/**
+ * Persist the 4 extra octuple L/R stream balances (Violet, Aqua, Red, Lime)
+ * to localStorage.
+ */
+export function storeOctupleAudioBalance(
+  violetPan = 0,
+  aquaPan = 0,
+  redPan = 0,
+  limePan = 0,
+): void {
+  try {
+    localStorage.setItem(
+      AUDIO_BALANCE_OCTUPLE_STORAGE_KEY,
+      JSON.stringify({
+        violet: clampPanPct(violetPan),
+        aqua: clampPanPct(aquaPan),
+        red: clampPanPct(redPan),
+        lime: clampPanPct(limePan),
       }),
     );
   } catch {

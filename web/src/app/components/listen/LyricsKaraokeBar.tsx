@@ -70,7 +70,7 @@ export function LyricsKaraokeBar() {
   const sync = useLyricsSync();
   const isCanonizer = sync.mode === "autocanonizer";
   const isMultiCanonizer = isCanonizer && singleVoiceCount >= 3;
-  const isQuadCanonizer = isCanonizer && singleVoiceCount === 4;
+  const isQuadCanonizer = isCanonizer && singleVoiceCount >= 4;
   const useRomanized = Boolean(
     lyricsRomanizationEnabled && lyricsData?.hasTransliterations,
   );

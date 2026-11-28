@@ -3,12 +3,12 @@ import type { QuantumBase } from "../engine/types";
 export const SONG_SYNC_TRACK_COLORS = [
   "#4F8FFF",
   "#10DF00",
-  "#FF4FA3",
-  "#FFB800",
-  "#00D4FF",
-  "#B47CFF",
-  "#FF784F",
-  "#4FFFB0",
+  "#FF4FE7",
+  "#FFBF4F",
+  "#934FFF",
+  "#FF4F63",
+  "#BBFF4F",
+  "#4FFFEB",
 ] as const;
 
 export interface SongSyncVizTrack {

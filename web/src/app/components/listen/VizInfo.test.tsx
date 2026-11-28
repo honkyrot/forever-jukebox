@@ -28,8 +28,15 @@ describe("VizInfo", () => {
         autocanonizerOtherSeconds: 0,
         autocanonizerPinkSeconds: 0,
         autocanonizerGoldSeconds: 0,
+        autocanonizerVioletSeconds: 0,
+        autocanonizerAquaSeconds: 0,
+        autocanonizerRedSeconds: 0,
+        autocanonizerLimeSeconds: 0,
         autocanonizerMixEnabled: false,
         autocanonizerQuadMode: false,
+        autocanonizerDualVoiceCount: 2,
+        autocanonizerTrioMode: false,
+        autocanonizerSingleVoiceCount: 2,
         autocanonizerOtherDurationSec: null,
       });
     });
@@ -222,6 +229,80 @@ describe("VizInfo", () => {
     );
   });
 
+  it("renders and updates all 8 voice timestamps including muted dashes in 8-Voice octuple mode", () => {
+    act(() => {
+      useAppStore.setState({
+        playMode: "autocanonizer",
+        autocanonizerMixEnabled: true,
+        autocanonizerDualVoiceCount: 8,
+        trackDurationSec: 154,
+        autocanonizerOtherDurationSec: 162,
+        autocanonizerMainSeconds: 10,
+        autocanonizerOtherSeconds: 20,
+        autocanonizerVioletSeconds: 30,
+        autocanonizerAquaSeconds: null,
+        autocanonizerPinkSeconds: 40,
+        autocanonizerGoldSeconds: 50,
+        autocanonizerRedSeconds: 65,
+        autocanonizerLimeSeconds: null,
+      });
+    });
+    render(<VizInfo />);
+
+    expect(document.getElementById("autocanonizer-violet-time")?.textContent).toBe(
+      "0:30",
+    );
+    expect(document.getElementById("autocanonizer-aqua-time")?.textContent).toBe(
+      "—",
+    );
+    expect(document.getElementById("autocanonizer-red-time")?.textContent).toBe(
+      "1:05",
+    );
+    expect(document.getElementById("autocanonizer-lime-time")?.textContent).toBe(
+      "—",
+    );
+
+    act(() => {
+      useAppStore.setState({
+        autocanonizerAquaSeconds: 95,
+        autocanonizerLimeSeconds: 120,
+      });
+    });
+    expect(document.getElementById("autocanonizer-aqua-time")?.textContent).toBe(
+      "1:35",
+    );
+    expect(document.getElementById("autocanonizer-lime-time")?.textContent).toBe(
+      "2:00",
+    );
+  });
+
+  it("renders solo timestamps for voices 3-8 in single-song 8-voice mode", () => {
+    act(() => {
+      useAppStore.setState({
+        playMode: "autocanonizer",
+        autocanonizerMixEnabled: false,
+        autocanonizerSingleVoiceCount: 8,
+        trackDurationSec: 200,
+        autocanonizerMainSeconds: 10,
+        autocanonizerOtherSeconds: 20,
+        autocanonizerGoldSeconds: 30,
+        autocanonizerPinkSeconds: 40,
+        autocanonizerVioletSeconds: 50,
+        autocanonizerRedSeconds: null,
+        autocanonizerLimeSeconds: 70,
+        autocanonizerAquaSeconds: 80,
+      });
+    });
+    render(<VizInfo />);
+
+    expect(document.getElementById("autocanonizer-gold-time")?.textContent).toBe("0:30");
+    expect(document.getElementById("autocanonizer-pink-time")?.textContent).toBe("0:40");
+    expect(document.getElementById("autocanonizer-violet-time")?.textContent).toBe("0:50");
+    expect(document.getElementById("autocanonizer-red-time")?.textContent).toBe("—");
+    expect(document.getElementById("autocanonizer-lime-time")?.textContent).toBe("1:10");
+    expect(document.getElementById("autocanonizer-aqua-time")?.textContent).toBe("1:20");
+  });
+
   it("renders BPM readout and change arrow in jukebox and autocanonizer, hiding in wubmachine", () => {
     act(() => {
       useAppStore.setState({ bpmText: "125", bpmTrend: null });
@@ -292,6 +373,8 @@ describe("StatusPanel", () => {
         lastJobId: null,
         playlist: { tracks: [], currentIndex: -1 },
         playlistModalOpen: false,
+        autocanonizerTrioMode: false,
+        autocanonizerSingleVoiceCount: 2,
       });
     });
   });

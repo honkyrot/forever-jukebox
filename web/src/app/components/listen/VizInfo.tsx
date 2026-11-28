@@ -1,9 +1,13 @@
 import { useLayoutEffect, useRef } from "react";
 import {
+  AUTOCANONIZER_AQUA_COLOR,
   AUTOCANONIZER_GOLD_COLOR,
+  AUTOCANONIZER_LIME_COLOR,
   AUTOCANONIZER_MAIN_COLOR,
   AUTOCANONIZER_OTHER_COLOR,
   AUTOCANONIZER_PINK_COLOR,
+  AUTOCANONIZER_RED_COLOR,
+  AUTOCANONIZER_VIOLET_COLOR,
 } from "@forever-jukebox/shared/autocanonizer/AutocanonizerViz";
 import { formatCursorTime, formatPlaybackTitle } from "../../format";
 import { useMarquee } from "../../hooks/useMarquee";
@@ -51,6 +55,9 @@ export function VizInfo() {
     (s) => s.autocanonizerMixEnabled,
   );
   const autocanonizerQuadMode = useAppStore((s) => s.autocanonizerQuadMode);
+  const autocanonizerDualVoiceCount = useAppStore(
+    (s) => s.autocanonizerDualVoiceCount,
+  );
   const autocanonizerTrioMode = useAppStore((s) => s.autocanonizerTrioMode);
   const autocanonizerSingleVoiceCount = useAppStore(
     (s) => s.autocanonizerSingleVoiceCount,
@@ -58,15 +65,22 @@ export function VizInfo() {
   const autocanonizerOtherDurationSec = useAppStore(
     (s) => s.autocanonizerOtherDurationSec,
   );
+  const dualVoiceCount =
+    autocanonizerDualVoiceCount > 2
+      ? autocanonizerDualVoiceCount
+      : autocanonizerQuadMode
+        ? 4
+        : 2;
   const singleVoiceCount =
     autocanonizerSingleVoiceCount > 2
       ? autocanonizerSingleVoiceCount
       : autocanonizerTrioMode
         ? 3
         : 2;
-  const isQuadMix = autocanonizerMixEnabled && autocanonizerQuadMode;
+  const isQuadMix = autocanonizerMixEnabled && dualVoiceCount >= 4;
+  const isOctupleMix = autocanonizerMixEnabled && dualVoiceCount === 8;
   const isSingleMulti = !autocanonizerMixEnabled && singleVoiceCount >= 3;
-  const isSingleQuad = !autocanonizerMixEnabled && singleVoiceCount === 4;
+  const isSingleQuad = !autocanonizerMixEnabled && singleVoiceCount >= 4;
   const wubMachineDurationSec = useAppStore((s) => s.wubMachineDurationSec);
   const songSyncTracks = useAppStore((s) => s.songSyncTracks);
   const titleRef = useRef<HTMLDivElement | null>(null);
@@ -81,6 +95,10 @@ export function VizInfo() {
   const otherCursorTimeRef = useRef<HTMLSpanElement | null>(null);
   const pinkCursorTimeRef = useRef<HTMLSpanElement | null>(null);
   const goldCursorTimeRef = useRef<HTMLSpanElement | null>(null);
+  const violetCursorTimeRef = useRef<HTMLSpanElement | null>(null);
+  const aquaCursorTimeRef = useRef<HTMLSpanElement | null>(null);
+  const redCursorTimeRef = useRef<HTMLSpanElement | null>(null);
+  const limeCursorTimeRef = useRef<HTMLSpanElement | null>(null);
   const wubCursorTimeRef = useRef<HTMLSpanElement | null>(null);
   const songSyncTimeRefs = useRef<Array<HTMLSpanElement | null>>([]);
 
@@ -143,6 +161,30 @@ export function VizInfo() {
         seed.autocanonizerGoldSeconds === null
           ? "—"
           : formatCursorTime(seed.autocanonizerGoldSeconds);
+    }
+    if (violetCursorTimeRef.current) {
+      violetCursorTimeRef.current.textContent =
+        seed.autocanonizerVioletSeconds === null
+          ? "—"
+          : formatCursorTime(seed.autocanonizerVioletSeconds);
+    }
+    if (aquaCursorTimeRef.current) {
+      aquaCursorTimeRef.current.textContent =
+        seed.autocanonizerAquaSeconds === null
+          ? "—"
+          : formatCursorTime(seed.autocanonizerAquaSeconds);
+    }
+    if (redCursorTimeRef.current) {
+      redCursorTimeRef.current.textContent =
+        seed.autocanonizerRedSeconds === null
+          ? "—"
+          : formatCursorTime(seed.autocanonizerRedSeconds);
+    }
+    if (limeCursorTimeRef.current) {
+      limeCursorTimeRef.current.textContent =
+        seed.autocanonizerLimeSeconds === null
+          ? "—"
+          : formatCursorTime(seed.autocanonizerLimeSeconds);
     }
     if (wubCursorTimeRef.current) {
       wubCursorTimeRef.current.textContent = formatCursorTime(
@@ -231,6 +273,42 @@ export function VizInfo() {
             : formatCursorTime(state.autocanonizerGoldSeconds);
       }
       if (
+        state.autocanonizerVioletSeconds !== prev.autocanonizerVioletSeconds &&
+        violetCursorTimeRef.current
+      ) {
+        violetCursorTimeRef.current.textContent =
+          state.autocanonizerVioletSeconds === null
+            ? "—"
+            : formatCursorTime(state.autocanonizerVioletSeconds);
+      }
+      if (
+        state.autocanonizerAquaSeconds !== prev.autocanonizerAquaSeconds &&
+        aquaCursorTimeRef.current
+      ) {
+        aquaCursorTimeRef.current.textContent =
+          state.autocanonizerAquaSeconds === null
+            ? "—"
+            : formatCursorTime(state.autocanonizerAquaSeconds);
+      }
+      if (
+        state.autocanonizerRedSeconds !== prev.autocanonizerRedSeconds &&
+        redCursorTimeRef.current
+      ) {
+        redCursorTimeRef.current.textContent =
+          state.autocanonizerRedSeconds === null
+            ? "—"
+            : formatCursorTime(state.autocanonizerRedSeconds);
+      }
+      if (
+        state.autocanonizerLimeSeconds !== prev.autocanonizerLimeSeconds &&
+        limeCursorTimeRef.current
+      ) {
+        limeCursorTimeRef.current.textContent =
+          state.autocanonizerLimeSeconds === null
+            ? "—"
+            : formatCursorTime(state.autocanonizerLimeSeconds);
+      }
+      if (
         state.wubMachineSeconds !== prev.wubMachineSeconds &&
         wubCursorTimeRef.current
       ) {
@@ -249,7 +327,15 @@ export function VizInfo() {
         });
       }
     });
-  }, [isQuadMix, isSingleMulti, isSingleQuad, hideBpm, songSyncTracks.length]);
+  }, [
+    isQuadMix,
+    isOctupleMix,
+    isSingleMulti,
+    isSingleQuad,
+    singleVoiceCount,
+    hideBpm,
+    songSyncTracks.length,
+  ]);
 
   const displayTitle =
     trackTitle || trackArtist
@@ -302,6 +388,22 @@ export function VizInfo() {
             ref={otherCursorTimeRef}
             style={{ color: AUTOCANONIZER_OTHER_COLOR }}
           ></span>
+          {isOctupleMix ? (
+            <>
+              <span aria-hidden="true">–</span>
+              <span
+                id="autocanonizer-violet-time"
+                ref={violetCursorTimeRef}
+                style={{ color: AUTOCANONIZER_VIOLET_COLOR }}
+              ></span>
+              <span aria-hidden="true">–</span>
+              <span
+                id="autocanonizer-aqua-time"
+                ref={aquaCursorTimeRef}
+                style={{ color: AUTOCANONIZER_AQUA_COLOR }}
+              ></span>
+            </>
+          ) : null}
           {isSingleMulti ? (
             <>
               <span aria-hidden="true">–</span>
@@ -317,6 +419,46 @@ export function VizInfo() {
                     id="autocanonizer-pink-time"
                     ref={pinkCursorTimeRef}
                     style={{ color: AUTOCANONIZER_PINK_COLOR }}
+                  ></span>
+                </>
+              ) : null}
+              {singleVoiceCount >= 5 ? (
+                <>
+                  <span aria-hidden="true">–</span>
+                  <span
+                    id="autocanonizer-violet-time"
+                    ref={violetCursorTimeRef}
+                    style={{ color: AUTOCANONIZER_VIOLET_COLOR }}
+                  ></span>
+                </>
+              ) : null}
+              {singleVoiceCount >= 6 ? (
+                <>
+                  <span aria-hidden="true">–</span>
+                  <span
+                    id="autocanonizer-red-time"
+                    ref={redCursorTimeRef}
+                    style={{ color: AUTOCANONIZER_RED_COLOR }}
+                  ></span>
+                </>
+              ) : null}
+              {singleVoiceCount >= 7 ? (
+                <>
+                  <span aria-hidden="true">–</span>
+                  <span
+                    id="autocanonizer-lime-time"
+                    ref={limeCursorTimeRef}
+                    style={{ color: AUTOCANONIZER_LIME_COLOR }}
+                  ></span>
+                </>
+              ) : null}
+              {singleVoiceCount >= 8 ? (
+                <>
+                  <span aria-hidden="true">–</span>
+                  <span
+                    id="autocanonizer-aqua-time"
+                    ref={aquaCursorTimeRef}
+                    style={{ color: AUTOCANONIZER_AQUA_COLOR }}
                   ></span>
                 </>
               ) : null}
@@ -342,6 +484,22 @@ export function VizInfo() {
                 ref={goldCursorTimeRef}
                 style={{ color: AUTOCANONIZER_GOLD_COLOR }}
               ></span>
+              {isOctupleMix ? (
+                <>
+                  <span aria-hidden="true">–</span>
+                  <span
+                    id="autocanonizer-red-time"
+                    ref={redCursorTimeRef}
+                    style={{ color: AUTOCANONIZER_RED_COLOR }}
+                  ></span>
+                  <span aria-hidden="true">–</span>
+                  <span
+                    id="autocanonizer-lime-time"
+                    ref={limeCursorTimeRef}
+                    style={{ color: AUTOCANONIZER_LIME_COLOR }}
+                  ></span>
+                </>
+              ) : null}
               <span aria-hidden="true">/</span>
               <span id="autocanonizer-other-total-time">
                 {formatCursorTime(

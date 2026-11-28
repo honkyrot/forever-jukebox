@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   setPlayMode: vi.fn(),
   loadAutocanonizerMix: vi.fn(),
   disableAutocanonizerMix: vi.fn(),
+  setAutocanonizerDualVoiceCount: vi.fn(),
   setAutocanonizerMixAlignment: vi.fn(),
   setAutocanonizerQuadMode: vi.fn(),
   setAutocanonizerQuadBranchMode: vi.fn(),
@@ -30,6 +31,7 @@ vi.mock("../../playback", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../playback")>()),
   loadAutocanonizerMix: h.loadAutocanonizerMix,
   disableAutocanonizerMix: h.disableAutocanonizerMix,
+  setAutocanonizerDualVoiceCount: h.setAutocanonizerDualVoiceCount,
   setAutocanonizerMixAlignment: h.setAutocanonizerMixAlignment,
   setAutocanonizerQuadMode: h.setAutocanonizerQuadMode,
   setAutocanonizerQuadBranchMode: h.setAutocanonizerQuadBranchMode,
@@ -59,6 +61,7 @@ describe("VizTop", () => {
         autocanonizerMixEnabled: false,
         autocanonizerMixAlignment: "cover-sync",
         autocanonizerQuadMode: false,
+        autocanonizerDualVoiceCount: 2,
         autocanonizerQuadBranchMode: "synced",
         autocanonizerTrioMode: false,
         playlistAddSticky: false,
@@ -171,29 +174,39 @@ describe("VizTop", () => {
     expect(h.disableAutocanonizerMix).toHaveBeenCalled();
   });
 
-  it("toggles 4-Voice quad mode and switches between Synced and Independent branching", async () => {
+  it("toggles 4-Voice and 8-Voice dual modes and switches between Synced and Independent branching", async () => {
     act(() => {
       useAppStore.setState({
         playMode: "autocanonizer",
         autocanonizerMixEnabled: true,
         autocanonizerQuadMode: false,
+        autocanonizerDualVoiceCount: 2,
         autocanonizerQuadBranchMode: "synced",
         autocanonizerTrioMode: false,
       });
     });
     render(<VizTop />);
     const quadToggle = document.getElementById("canonizer-quad-toggle")!;
+    const octupleToggle = document.getElementById("canonizer-octuple-toggle")!;
     expect(quadToggle.getAttribute("aria-pressed")).toBe("false");
+    expect(octupleToggle.getAttribute("aria-pressed")).toBe("false");
     expect(document.getElementById("canonizer-mix-alignment-group")).not.toBeNull();
     expect(document.getElementById("canonizer-quad-branch-group")).toBeNull();
 
     await userEvent.click(quadToggle);
-    expect(h.setAutocanonizerQuadMode).toHaveBeenCalledWith(expect.anything(), true);
+    expect(h.setAutocanonizerDualVoiceCount).toHaveBeenCalledWith(
+      expect.anything(),
+      4,
+    );
 
     act(() => {
-      useAppStore.setState({ autocanonizerQuadMode: true });
+      useAppStore.setState({
+        autocanonizerQuadMode: true,
+        autocanonizerDualVoiceCount: 4,
+      });
     });
     expect(quadToggle.classList.contains("is-active")).toBe(true);
+    expect(octupleToggle.classList.contains("is-active")).toBe(false);
     expect(document.getElementById("canonizer-mix-alignment-group")).toBeNull();
     const syncedBtn = document.getElementById("canonizer-quad-branch-synced")!;
     const indepBtn = document.getElementById("canonizer-quad-branch-independent")!;
@@ -205,9 +218,32 @@ describe("VizTop", () => {
       expect.anything(),
       "independent",
     );
+
+    await userEvent.click(octupleToggle);
+    expect(h.setAutocanonizerDualVoiceCount).toHaveBeenCalledWith(
+      expect.anything(),
+      8,
+    );
+
+    act(() => {
+      useAppStore.setState({
+        autocanonizerQuadMode: false,
+        autocanonizerDualVoiceCount: 8,
+      });
+    });
+    expect(quadToggle.classList.contains("is-active")).toBe(false);
+    expect(octupleToggle.classList.contains("is-active")).toBe(true);
+    expect(document.getElementById("canonizer-mix-alignment-group")).toBeNull();
+    expect(document.getElementById("canonizer-quad-branch-group")).not.toBeNull();
+
+    await userEvent.click(octupleToggle);
+    expect(h.setAutocanonizerDualVoiceCount).toHaveBeenCalledWith(
+      expect.anything(),
+      2,
+    );
   });
 
-  it("shows and toggles 3-Voice and 4-Voice modes only in single-song autocanonizer", async () => {
+  it("shows and switches 2-8 solo voice modes only in single-song autocanonizer", async () => {
     act(() => {
       useAppStore.setState({
         playMode: "autocanonizer",
@@ -217,25 +253,40 @@ describe("VizTop", () => {
       });
     });
     render(<VizTop />);
-    const trioToggle = document.getElementById("canonizer-trio-toggle")!;
-    const singleQuadToggle = document.getElementById(
-      "canonizer-single-quad-toggle",
-    )!;
-    expect(trioToggle).not.toBeNull();
-    expect(singleQuadToggle).not.toBeNull();
-    expect(trioToggle.getAttribute("aria-pressed")).toBe("false");
-    expect(singleQuadToggle.getAttribute("aria-pressed")).toBe("false");
+    const picker = document.getElementById("canonizer-single-voice-group")!;
+    expect(picker).not.toBeNull();
+    expect(picker.querySelector(".canonizer-voice-suffix")?.textContent).toBe(
+      "- voices",
+    );
 
-    await userEvent.click(trioToggle);
+    const voice2 = document.getElementById("canonizer-single-voice-2")!;
+    const voice3 = document.getElementById("canonizer-single-voice-3")!;
+    const voice5 = document.getElementById("canonizer-single-voice-5")!;
+    const voice8 = document.getElementById("canonizer-single-voice-8")!;
+    expect(voice2.classList.contains("is-active")).toBe(true);
+    expect(voice2.getAttribute("aria-pressed")).toBe("true");
+    expect(voice2.style.color).toBe("");
+    expect(voice3.getAttribute("aria-pressed")).toBe("false");
+    expect(voice3.style.color).toBe("rgb(255, 191, 79)");
+    expect(voice5.style.color).toBe("rgb(147, 79, 255)");
+    expect(voice8.style.color).toBe("rgb(79, 255, 235)");
+
+    await userEvent.click(voice3);
     expect(h.setAutocanonizerSingleVoiceCount).toHaveBeenCalledWith(
       expect.anything(),
       3,
     );
 
-    await userEvent.click(singleQuadToggle);
+    await userEvent.click(voice5);
     expect(h.setAutocanonizerSingleVoiceCount).toHaveBeenCalledWith(
       expect.anything(),
-      4,
+      5,
+    );
+
+    await userEvent.click(voice8);
+    expect(h.setAutocanonizerSingleVoiceCount).toHaveBeenCalledWith(
+      expect.anything(),
+      8,
     );
 
     act(() => {
@@ -244,18 +295,19 @@ describe("VizTop", () => {
         autocanonizerSingleVoiceCount: 3,
       });
     });
-    expect(trioToggle.classList.contains("is-active")).toBe(true);
-    expect(singleQuadToggle.classList.contains("is-active")).toBe(false);
+    expect(voice2.classList.contains("is-active")).toBe(false);
+    expect(voice3.classList.contains("is-active")).toBe(true);
+    expect(voice3.getAttribute("aria-pressed")).toBe("true");
 
     act(() => {
       useAppStore.setState({
         autocanonizerTrioMode: false,
-        autocanonizerSingleVoiceCount: 4,
+        autocanonizerSingleVoiceCount: 8,
       });
     });
-    expect(trioToggle.classList.contains("is-active")).toBe(false);
-    expect(singleQuadToggle.classList.contains("is-active")).toBe(true);
-    await userEvent.click(singleQuadToggle);
+    expect(voice3.classList.contains("is-active")).toBe(false);
+    expect(voice8.classList.contains("is-active")).toBe(true);
+    await userEvent.click(voice2);
     expect(h.setAutocanonizerSingleVoiceCount).toHaveBeenCalledWith(
       expect.anything(),
       2,
@@ -264,8 +316,7 @@ describe("VizTop", () => {
     act(() => {
       useAppStore.setState({ autocanonizerMixEnabled: true });
     });
-    expect(document.getElementById("canonizer-trio-toggle")).toBeNull();
-    expect(document.getElementById("canonizer-single-quad-toggle")).toBeNull();
+    expect(document.getElementById("canonizer-single-voice-group")).toBeNull();
   });
 
   it("exposes Song Sync mode in the mode selector and renders its loop toggle", async () => {

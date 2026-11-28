@@ -281,6 +281,14 @@ export function initializePlayback(): void {
           cursorTimes.pinkSeconds === undefined ? 0 : cursorTimes.pinkSeconds,
         autocanonizerGoldSeconds:
           cursorTimes.goldSeconds === undefined ? 0 : cursorTimes.goldSeconds,
+        autocanonizerVioletSeconds:
+          cursorTimes.violetSeconds === undefined ? 0 : cursorTimes.violetSeconds,
+        autocanonizerAquaSeconds:
+          cursorTimes.aquaSeconds === undefined ? 0 : cursorTimes.aquaSeconds,
+        autocanonizerRedSeconds:
+          cursorTimes.redSeconds === undefined ? 0 : cursorTimes.redSeconds,
+        autocanonizerLimeSeconds:
+          cursorTimes.limeSeconds === undefined ? 0 : cursorTimes.limeSeconds,
       });
       pulseVizStats(index, beat);
       context.metronomeOverlay.handleBeatEnter(
@@ -892,6 +900,10 @@ export function setPlayMode(mode: PlayMode): void {
       autocanonizerOtherSeconds: 0,
       autocanonizerPinkSeconds: 0,
       autocanonizerGoldSeconds: 0,
+      autocanonizerVioletSeconds: 0,
+      autocanonizerAquaSeconds: 0,
+      autocanonizerRedSeconds: 0,
+      autocanonizerLimeSeconds: 0,
     });
     resetLiveBpm();
     if (prevMode === "autocanonizer" && useAppStore.getState().autocanonizerMixEnabled) {

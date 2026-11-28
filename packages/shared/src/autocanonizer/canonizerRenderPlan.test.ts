@@ -329,4 +329,177 @@ describe("planCanonizerRender", () => {
       [6, 1, -3, 0.32],
     ]);
   });
+
+  it("plans an 8-voice octuple (4+4) mix with 0.31/0.23 weights, muted branches, and skew resync", () => {
+    const main = makeBeats(0, [1, 1], [1, 0]);
+    const other = makeBeats(5, [0.95, 0.95], [0, 1]);
+    main[0].pink = other[0];
+    main[1].pink = other[1];
+    main[0].pinkGain = 1;
+    main[1].pinkGain = 1;
+    main[0].gold = other[1];
+    main[1].gold = other[0];
+    main[0].goldGain = 1;
+    main[1].goldGain = 1;
+    main[0].violet = main[1];
+    main[1].violet = main[0];
+    main[0].violetGain = 1;
+    main[1].violetGain = 0;
+    main[0].aqua = main[0];
+    main[1].aqua = main[1];
+    main[0].aquaGain = 0.5;
+    main[1].aquaGain = 1;
+    main[0].red = other[0];
+    main[1].red = other[1];
+    main[0].redGain = 1;
+    main[1].redGain = 1;
+    main[0].lime = other[1];
+    main[1].lime = other[0];
+    main[0].limeGain = 0;
+    main[1].limeGain = 1;
+
+    const plan = planCanonizerRender(main, {
+      finishOutSong: false,
+      mainPan: -0.5,
+      otherPan: -0.25,
+      pinkPan: 0.25,
+      goldPan: 0.5,
+      violetPan: -0.75,
+      aquaPan: -0.1,
+      redPan: 0.75,
+      limePan: 0.1,
+      violetGain: 1.5,
+      aquaGain: 2,
+      redGain: 0.5,
+      limeGain: 1,
+      isDual: true,
+      dualVoiceCount: 8,
+      otherBeats: other,
+    });
+
+    expect(plan?.voices).toHaveLength(8);
+    expect(plan?.voices.map((v) => v.sourceIndex)).toEqual([
+      0, 0, 1, 1, 0, 0, 1, 1,
+    ]);
+    expect(plan?.voices.map((v) => v.pan)).toEqual([
+      -0.5, -0.25, 0.25, 0.5, -0.75, -0.1, 0.75, 0.1,
+    ]);
+    expectSegments(plan!.voices[0].segments, [[0, 2, 0, 0.31]]);
+    expectSegments(plan!.voices[1].segments, [
+      [0, 1, 1, 0.23],
+      [1, 1, -1, 0.23],
+    ]);
+    expectSegments(plan!.voices[2].segments, [
+      [0, 1, 5, 0.31],
+      [1, 1, 4.95, 0.31],
+    ]);
+    expectSegments(plan!.voices[3].segments, [
+      [0, 1, 5.95, 0.23],
+      [1, 1, 4, 0.23],
+    ]);
+    expectSegments(plan!.voices[4].segments, [
+      [0, 1, 1, 0.23 * 1.5],
+      [1, 1, 0, 0],
+    ]);
+    expectSegments(plan!.voices[5].segments, [
+      [0, 1, 0, 0.23 * 2 * 0.5],
+      [1, 1, 0, 0.23 * 2],
+    ]);
+    expectSegments(plan!.voices[6].segments, [
+      [0, 1, 5, 0.23 * 0.5],
+      [1, 1, 4.95, 0.23 * 0.5],
+    ]);
+    expectSegments(plan!.voices[7].segments, [
+      [0, 1, 0, 0],
+      [1, 1, 4, 0.23],
+    ]);
+  });
+
+  it("mixes 8 single-song voices (0.33/0.24) and finishes out voices 5-8", () => {
+    const beats = makeBeats(0, [1, 1, 1], [1, 2, 1]);
+    beats[0].gold = beats[2];
+    beats[0].goldGain = 1;
+    beats[1].gold = beats[0];
+    beats[1].goldGain = 1;
+    beats[2].gold = beats[2];
+    beats[2].goldGain = 1;
+    beats[0].pink = beats[1];
+    beats[0].pinkGain = 1;
+    beats[1].pink = beats[2];
+    beats[1].pinkGain = 1;
+    beats[2].pink = beats[2];
+    beats[2].pinkGain = 1;
+    beats[0].violet = beats[2];
+    beats[0].violetGain = 1;
+    beats[1].violet = beats[1];
+    beats[1].violetGain = 0;
+    beats[2].violet = beats[0];
+    beats[2].violetGain = 1; // 3 beats left in finish-out: 0, 1, 2
+    beats[0].red = beats[1];
+    beats[0].redGain = 1;
+    beats[1].red = beats[2];
+    beats[1].redGain = 1;
+    beats[2].red = beats[1];
+    beats[2].redGain = 1;
+    beats[0].lime = beats[0];
+    beats[0].limeGain = 0;
+    beats[1].lime = beats[0];
+    beats[1].limeGain = 0;
+    beats[2].lime = beats[2];
+    beats[2].limeGain = 0;
+    beats[0].aqua = beats[0];
+    beats[0].aquaGain = 1;
+    beats[1].aqua = beats[1];
+    beats[1].aquaGain = 1;
+    beats[2].aqua = beats[2];
+    beats[2].aquaGain = 1;
+
+    const looped = planCanonizerRender(beats, {
+      finishOutSong: false,
+      mainPan: -0.5,
+      otherPan: 0.5,
+      goldPan: 0.2,
+      pinkPan: -0.2,
+      violetPan: 0.4,
+      redPan: -0.4,
+      limePan: 0.7,
+      aquaPan: -0.7,
+      singleVoiceCount: 8,
+    });
+    expect(looped?.voices).toHaveLength(8);
+    expect(looped?.voices.map((v) => v.sourceIndex)).toEqual([
+      0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    expect(looped?.voices.map((v) => v.pan)).toEqual([
+      -0.5, 0.5, 0.2, -0.2, 0.4, -0.4, 0.7, -0.7,
+    ]);
+    expectSegments(looped!.voices[0].segments, [[0, 3, 0, 0.33]]);
+    expectSegments(looped!.voices[4].segments, [
+      [0, 1, 2, 0.24],
+      [1, 1, 0, 0],
+      [2, 1, -2, 0.24],
+    ]);
+    expectSegments(looped!.voices[6].segments, [
+      [0, 1, 0, 0],
+      [1, 1, 0, 0],
+      [2, 1, 0, 0],
+    ]);
+
+    // Finish-out: main stops at beat 2 (t=2); other=1 (2 beats left), violet=0 (3 beats left) -> total 5s.
+    const finishOut = planCanonizerRender(beats, {
+      finishOutSong: true,
+      mainPan: 0,
+      otherPan: 0,
+      singleVoiceCount: 8,
+    });
+    expect(finishOut?.durationSeconds).toBeCloseTo(5);
+    expectSegments(finishOut!.voices[0].segments, [[0, 2, 0, 0.33]]);
+    expectSegments(finishOut!.voices[4].segments, [
+      [0, 1, 2, 0.24],
+      [1, 1, 0, 0],
+      [2, 1, -2, 0.24],
+      [3, 1, -2, 0.24],
+      [4, 1, -2, 0.24],
+    ]);
+  });
 });

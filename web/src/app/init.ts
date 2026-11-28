@@ -26,7 +26,10 @@ import {
   handleAnchorEditCommit,
 } from "./playback/custom-anchor";
 import { resolveStoredVolumePct } from "./volume";
-import { resolveStoredAudioBalance } from "./audioBalance";
+import {
+  resolveStoredAudioBalance,
+  resolveStoredOctupleAudioBalance,
+} from "./audioBalance";
 import {
   setAnalysisStatus,
   setLoadingStep,
@@ -111,6 +114,12 @@ export function initRuntime(): void {
     pinkPan: autocanonizerPinkPan,
     goldPan: autocanonizerGoldPan,
   } = resolveStoredAudioBalance();
+  const {
+    violetPan: autocanonizerVioletPan,
+    aquaPan: autocanonizerAquaPan,
+    redPan: autocanonizerRedPan,
+    limePan: autocanonizerLimePan,
+  } = resolveStoredOctupleAudioBalance();
   const defaultConfig = engine.getConfig();
   // The store holds all app state (defaults live in store.ts); hydrate the
   // persisted bits here, pre-render.
@@ -132,6 +141,10 @@ export function initRuntime(): void {
     autocanonizerOtherPan,
     autocanonizerPinkPan,
     autocanonizerGoldPan,
+    autocanonizerVioletPan,
+    autocanonizerAquaPan,
+    autocanonizerRedPan,
+    autocanonizerLimePan,
   });
   // Controllers need their DOM nodes, which exist only after <VizContainer>
   // renders; attachViz (below) constructs them and fills these slots before
@@ -230,6 +243,10 @@ export function initRuntime(): void {
       autocanonizerOtherPan,
       autocanonizerPinkPan,
       autocanonizerGoldPan,
+      autocanonizerVioletPan,
+      autocanonizerAquaPan,
+      autocanonizerRedPan,
+      autocanonizerLimePan,
     } = useAppStore.getState();
     autocanonizer.setStreamPans(
       autocanonizerMainPan / 100,
@@ -238,6 +255,12 @@ export function initRuntime(): void {
     autocanonizer.setQuadStreamPans(
       autocanonizerPinkPan / 100,
       autocanonizerGoldPan / 100,
+    );
+    autocanonizer.setOctupleStreamPans(
+      autocanonizerVioletPan / 100,
+      autocanonizerAquaPan / 100,
+      autocanonizerRedPan / 100,
+      autocanonizerLimePan / 100,
     );
     jukebox.setAnchorHighlightEnabled(useAppStore.getState().highlightAnchorBranch);
     jukebox.setActiveIndex(DEFAULT_VISUALIZATION_INDEX);

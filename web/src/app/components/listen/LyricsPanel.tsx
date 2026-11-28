@@ -65,7 +65,7 @@ export function LyricsPanel() {
   const sync = useLyricsSync();
   const isCanonizer = sync.mode === "autocanonizer";
   const isMultiCanonizer = isCanonizer && singleVoiceCount >= 3;
-  const isQuadCanonizer = isCanonizer && singleVoiceCount === 4;
+  const isQuadCanonizer = isCanonizer && singleVoiceCount >= 4;
   const [collapsed, setCollapsed] = useState(false);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
   const manualScrollUntilRef = useRef<number>(0);

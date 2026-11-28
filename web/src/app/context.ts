@@ -9,6 +9,7 @@ import type { PlaylistState } from "./playlist";
 import type { AppConfig } from "./api";
 import type {
   AutocanonizerController,
+  AutocanonizerDualVoiceCount,
   AutocanonizerMixAlignmentMode,
   AutocanonizerQuadBranchMode,
   AutocanonizerSingleVoiceCount,
@@ -57,17 +58,30 @@ export type AppState = {
   autocanonizerOtherSeconds: number;
   autocanonizerPinkSeconds: number | null;
   autocanonizerGoldSeconds: number | null;
+  autocanonizerVioletSeconds: number | null;
+  autocanonizerAquaSeconds: number | null;
+  autocanonizerRedSeconds: number | null;
+  autocanonizerLimeSeconds: number | null;
   autocanonizerMainPan: number;
   autocanonizerOtherPan: number;
   autocanonizerPinkPan: number;
   autocanonizerGoldPan: number;
+  autocanonizerVioletPan: number;
+  autocanonizerAquaPan: number;
+  autocanonizerRedPan: number;
+  autocanonizerLimePan: number;
   autocanonizerMainGainPct: number;
   autocanonizerOtherGainPct: number;
   autocanonizerPinkGainPct: number;
   autocanonizerGoldGainPct: number;
+  autocanonizerVioletGainPct: number;
+  autocanonizerAquaGainPct: number;
+  autocanonizerRedGainPct: number;
+  autocanonizerLimeGainPct: number;
   autocanonizerMixEnabled: boolean;
   autocanonizerMixAlignment: AutocanonizerMixAlignmentMode;
   autocanonizerQuadMode: boolean;
+  autocanonizerDualVoiceCount: AutocanonizerDualVoiceCount;
   autocanonizerQuadBranchMode: AutocanonizerQuadBranchMode;
   autocanonizerTrioMode: boolean;
   autocanonizerSingleVoiceCount: AutocanonizerSingleVoiceCount;

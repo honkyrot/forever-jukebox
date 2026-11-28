@@ -3190,6 +3190,18 @@ body.theme-light .viz-bpm.is-bpm-changed {
   min-width: 450px;
 }
 
+.pan-control-panel.is-dual.is-quad.is-octuple,
+.pan-control-panel.is-single-extended {
+  max-height: min(68vh, 520px);
+  overflow-y: auto;
+  gap: 8px 12px;
+}
+
+.pan-control-panel.is-dual.is-quad.is-octuple .stream-balance-group {
+  gap: 4px;
+  padding-bottom: 4px;
+}
+
 .pan-control-panel.is-dual.is-quad .stream-balance-reset {
   grid-column: 1 / -1;
 }
@@ -3201,6 +3213,61 @@ body.theme-light .viz-bpm.is-bpm-changed {
   margin: 0 4px;
   background: var(--border-control);
   opacity: 0.7;
+}
+
+.canonizer-voice-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 8px 2px 4px;
+  border: 1px solid var(--border-control);
+  border-radius: 8px;
+  background: var(--surface-panel);
+  font-size: 12px;
+}
+
+.canonizer-voice-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.canonizer-voice-sep {
+  color: var(--muted);
+  opacity: 0.5;
+  user-select: none;
+  padding: 0 1px;
+}
+
+.canonizer-voice-btn {
+  appearance: none;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.canonizer-voice-btn:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.canonizer-voice-btn.is-active {
+  border-color: currentColor;
+  background: color-mix(in srgb, currentColor 18%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.canonizer-voice-suffix {
+  margin-left: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  user-select: none;
 }
 
 .canonizer-alignment-toggle {
@@ -3275,7 +3342,56 @@ body.theme-light .viz-bpm.is-bpm-changed {
 }
 
 .pan-slider.stream-pan-slider {
+  -webkit-appearance: none;
+  appearance: none;
   width: 100%;
+  height: 14px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.pan-slider.stream-pan-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    var(--slider-color, var(--accent)) 0%,
+    var(--slider-color, var(--accent)) var(--slider-pct, 50%),
+    color-mix(in srgb, var(--text) 20%, transparent) var(--slider-pct, 50%),
+    color-mix(in srgb, var(--text) 20%, transparent) 100%
+  );
+}
+
+.pan-slider.stream-pan-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -4px;
+  border-radius: 50%;
+  border: none;
+  background: var(--slider-color, var(--accent));
+}
+
+.pan-slider.stream-pan-slider::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 20%, transparent);
+}
+
+.pan-slider.stream-pan-slider::-moz-range-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--slider-color, var(--accent));
+}
+
+.pan-slider.stream-pan-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: none;
+  background: var(--slider-color, var(--accent));
 }
 
 .pan-slider-wrap {
@@ -4430,12 +4546,12 @@ body.theme-light .viz-bpm.is-bpm-changed {
 }
 
 .lyrics-karaoke-exiting.is-canonizer-gold-exit {
-  color: var(--lyrics-canon-gold, #ffb800);
+  color: var(--lyrics-canon-gold, #ffbf4f);
   animation: lyrics-exit-down 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .lyrics-karaoke-exiting.is-canonizer-pink-exit {
-  color: var(--lyrics-canon-pink, #ff4fa3);
+  color: var(--lyrics-canon-pink, #ff4fe7);
   animation: lyrics-exit-down 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
@@ -4476,11 +4592,11 @@ body.theme-light .viz-bpm.is-bpm-changed {
 }
 
 .lyrics-voice-dot.is-gold {
-  background: var(--lyrics-canon-gold, #ffb800);
+  background: var(--lyrics-canon-gold, #ffbf4f);
 }
 
 .lyrics-voice-dot.is-pink {
-  background: var(--lyrics-canon-pink, #ff4fa3);
+  background: var(--lyrics-canon-pink, #ff4fe7);
 }
 
 .lyrics-voice-main {
@@ -4512,30 +4628,30 @@ body.theme-light .viz-bpm.is-bpm-changed {
 }
 
 .lyrics-voice-gold {
-  color: var(--lyrics-canon-gold, #ffb800);
+  color: var(--lyrics-canon-gold, #ffbf4f);
 }
 
 .lyrics-voice-gold .lyrics-syllable {
   background-image: linear-gradient(
     90deg,
-    var(--lyrics-canon-gold, #ffb800) 0%,
-    var(--lyrics-canon-gold, #ffb800) var(--syllable-progress),
-    color-mix(in srgb, var(--lyrics-canon-gold, #ffb800) 38%, transparent) var(--syllable-progress),
-    color-mix(in srgb, var(--lyrics-canon-gold, #ffb800) 38%, transparent) 100%
+    var(--lyrics-canon-gold, #ffbf4f) 0%,
+    var(--lyrics-canon-gold, #ffbf4f) var(--syllable-progress),
+    color-mix(in srgb, var(--lyrics-canon-gold, #ffbf4f) 38%, transparent) var(--syllable-progress),
+    color-mix(in srgb, var(--lyrics-canon-gold, #ffbf4f) 38%, transparent) 100%
   );
 }
 
 .lyrics-voice-pink {
-  color: var(--lyrics-canon-pink, #ff4fa3);
+  color: var(--lyrics-canon-pink, #ff4fe7);
 }
 
 .lyrics-voice-pink .lyrics-syllable {
   background-image: linear-gradient(
     90deg,
-    var(--lyrics-canon-pink, #ff4fa3) 0%,
-    var(--lyrics-canon-pink, #ff4fa3) var(--syllable-progress),
-    color-mix(in srgb, var(--lyrics-canon-pink, #ff4fa3) 38%, transparent) var(--syllable-progress),
-    color-mix(in srgb, var(--lyrics-canon-pink, #ff4fa3) 38%, transparent) 100%
+    var(--lyrics-canon-pink, #ff4fe7) 0%,
+    var(--lyrics-canon-pink, #ff4fe7) var(--syllable-progress),
+    color-mix(in srgb, var(--lyrics-canon-pink, #ff4fe7) 38%, transparent) var(--syllable-progress),
+    color-mix(in srgb, var(--lyrics-canon-pink, #ff4fe7) 38%, transparent) 100%
   );
 }
 
@@ -4588,30 +4704,30 @@ body.theme-light .viz-bpm.is-bpm-changed {
 }
 
 .lyrics-panel-line.is-canon-gold {
-  background: color-mix(in srgb, var(--lyrics-canon-gold, #ffb800) 14%, transparent);
-  border-left: 3px solid var(--lyrics-canon-gold, #ffb800);
+  background: color-mix(in srgb, var(--lyrics-canon-gold, #ffbf4f) 14%, transparent);
+  border-left: 3px solid var(--lyrics-canon-gold, #ffbf4f);
   padding-left: 7px;
-  color: var(--lyrics-canon-gold, #ffb800);
+  color: var(--lyrics-canon-gold, #ffbf4f);
 }
 
 .lyrics-panel-line.is-canon-pink {
-  background: color-mix(in srgb, var(--lyrics-canon-pink, #ff4fa3) 14%, transparent);
-  border-left: 3px solid var(--lyrics-canon-pink, #ff4fa3);
+  background: color-mix(in srgb, var(--lyrics-canon-pink, #ff4fe7) 14%, transparent);
+  border-left: 3px solid var(--lyrics-canon-pink, #ff4fe7);
   padding-left: 7px;
-  color: var(--lyrics-canon-pink, #ff4fa3);
+  color: var(--lyrics-canon-pink, #ff4fe7);
 }
 
 .lyrics-panel-line.is-canon-main-pink {
   background: linear-gradient(
     90deg,
     color-mix(in srgb, var(--lyrics-canon-main, #4f8fff) 16%, transparent),
-    color-mix(in srgb, var(--lyrics-canon-pink, #ff4fa3) 16%, transparent)
+    color-mix(in srgb, var(--lyrics-canon-pink, #ff4fe7) 16%, transparent)
   );
   border-left: 3px solid transparent;
   border-image: linear-gradient(
       180deg,
       var(--lyrics-canon-main, #4f8fff),
-      var(--lyrics-canon-pink, #ff4fa3)
+      var(--lyrics-canon-pink, #ff4fe7)
     )
     1;
   padding-left: 7px;
@@ -4622,13 +4738,13 @@ body.theme-light .viz-bpm.is-bpm-changed {
   background: linear-gradient(
     90deg,
     color-mix(in srgb, var(--lyrics-canon-other, #10df00) 16%, transparent),
-    color-mix(in srgb, var(--lyrics-canon-pink, #ff4fa3) 16%, transparent)
+    color-mix(in srgb, var(--lyrics-canon-pink, #ff4fe7) 16%, transparent)
   );
   border-left: 3px solid transparent;
   border-image: linear-gradient(
       180deg,
       var(--lyrics-canon-other, #10df00),
-      var(--lyrics-canon-pink, #ff4fa3)
+      var(--lyrics-canon-pink, #ff4fe7)
     )
     1;
   padding-left: 7px;
@@ -4638,14 +4754,14 @@ body.theme-light .viz-bpm.is-bpm-changed {
 .lyrics-panel-line.is-canon-gold-pink {
   background: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--lyrics-canon-gold, #ffb800) 16%, transparent),
-    color-mix(in srgb, var(--lyrics-canon-pink, #ff4fa3) 16%, transparent)
+    color-mix(in srgb, var(--lyrics-canon-gold, #ffbf4f) 16%, transparent),
+    color-mix(in srgb, var(--lyrics-canon-pink, #ff4fe7) 16%, transparent)
   );
   border-left: 3px solid transparent;
   border-image: linear-gradient(
       180deg,
-      var(--lyrics-canon-gold, #ffb800),
-      var(--lyrics-canon-pink, #ff4fa3)
+      var(--lyrics-canon-gold, #ffbf4f),
+      var(--lyrics-canon-pink, #ff4fe7)
     )
     1;
   padding-left: 7px;
@@ -4656,13 +4772,13 @@ body.theme-light .viz-bpm.is-bpm-changed {
   background: linear-gradient(
     90deg,
     color-mix(in srgb, var(--lyrics-canon-main, #4f8fff) 16%, transparent),
-    color-mix(in srgb, var(--lyrics-canon-gold, #ffb800) 16%, transparent)
+    color-mix(in srgb, var(--lyrics-canon-gold, #ffbf4f) 16%, transparent)
   );
   border-left: 3px solid transparent;
   border-image: linear-gradient(
       180deg,
       var(--lyrics-canon-main, #4f8fff),
-      var(--lyrics-canon-gold, #ffb800)
+      var(--lyrics-canon-gold, #ffbf4f)
     )
     1;
   padding-left: 7px;
@@ -4673,13 +4789,13 @@ body.theme-light .viz-bpm.is-bpm-changed {
   background: linear-gradient(
     90deg,
     color-mix(in srgb, var(--lyrics-canon-other, #10df00) 16%, transparent),
-    color-mix(in srgb, var(--lyrics-canon-gold, #ffb800) 16%, transparent)
+    color-mix(in srgb, var(--lyrics-canon-gold, #ffbf4f) 16%, transparent)
   );
   border-left: 3px solid transparent;
   border-image: linear-gradient(
       180deg,
       var(--lyrics-canon-other, #10df00),
-      var(--lyrics-canon-gold, #ffb800)
+      var(--lyrics-canon-gold, #ffbf4f)
     )
     1;
   padding-left: 7px;
@@ -4691,14 +4807,14 @@ body.theme-light .viz-bpm.is-bpm-changed {
     90deg,
     color-mix(in srgb, var(--lyrics-canon-main, #4f8fff) 14%, transparent),
     color-mix(in srgb, var(--lyrics-canon-other, #10df00) 14%, transparent),
-    color-mix(in srgb, var(--lyrics-canon-gold, #ffb800) 14%, transparent)
+    color-mix(in srgb, var(--lyrics-canon-gold, #ffbf4f) 14%, transparent)
   );
   border-left: 3px solid transparent;
   border-image: linear-gradient(
       180deg,
       var(--lyrics-canon-main, #4f8fff),
       var(--lyrics-canon-other, #10df00),
-      var(--lyrics-canon-gold, #ffb800)
+      var(--lyrics-canon-gold, #ffbf4f)
     )
     1;
   padding-left: 7px;

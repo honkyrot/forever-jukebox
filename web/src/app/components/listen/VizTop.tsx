@@ -12,16 +12,27 @@ import {
 	loadAutocanonizerMix,
 	loadMultiTrackMix,
 	loadSongSyncMix,
+	setAutocanonizerDualVoiceCount,
 	setAutocanonizerMixAlignment,
 	setAutocanonizerQuadBranchMode,
-	setAutocanonizerQuadMode,
 	setAutocanonizerSingleVoiceCount,
 	setSongSyncLoop,
 	swapAutocanonizerMixSongs,
 } from "../../playback";
 import { showToast } from "../../ui";
 import type { PlayMode } from "@forever-jukebox/shared/constants/playback";
-import type { AutocanonizerSingleVoiceCount } from "@forever-jukebox/shared/autocanonizer/AutocanonizerController";
+import type {
+	AutocanonizerDualVoiceCount,
+	AutocanonizerSingleVoiceCount,
+} from "@forever-jukebox/shared/autocanonizer/AutocanonizerController";
+import {
+	AUTOCANONIZER_AQUA_COLOR,
+	AUTOCANONIZER_GOLD_COLOR,
+	AUTOCANONIZER_LIME_COLOR,
+	AUTOCANONIZER_PINK_COLOR,
+	AUTOCANONIZER_RED_COLOR,
+	AUTOCANONIZER_VIOLET_COLOR,
+} from "@forever-jukebox/shared/autocanonizer/AutocanonizerViz";
 import { useAppStore } from "../../store";
 import {
 	setActiveVisualization,
@@ -37,6 +48,50 @@ import {
 	setLyricsKaraokeEnabled,
 	setLyricsPanelOpen,
 } from "../../lyrics";
+
+const SINGLE_VOICE_OPTIONS: ReadonlyArray<{
+	count: AutocanonizerSingleVoiceCount;
+	color?: string;
+	titleKey?: "playback.trioModeTitle" | "playback.singleQuadModeTitle";
+	fallbackTitle: string;
+}> = [
+	{
+		count: 2,
+		fallbackTitle: "2-voice canon (Blue + Green)",
+	},
+	{
+		count: 3,
+		color: AUTOCANONIZER_GOLD_COLOR,
+		titleKey: "playback.trioModeTitle",
+		fallbackTitle: "3-voice canon (+ Gold)",
+	},
+	{
+		count: 4,
+		color: AUTOCANONIZER_PINK_COLOR,
+		titleKey: "playback.singleQuadModeTitle",
+		fallbackTitle: "4-voice canon (+ Gold + Pink)",
+	},
+	{
+		count: 5,
+		color: AUTOCANONIZER_VIOLET_COLOR,
+		fallbackTitle: "5-voice canon (+ Violet)",
+	},
+	{
+		count: 6,
+		color: AUTOCANONIZER_RED_COLOR,
+		fallbackTitle: "6-voice canon (+ Red)",
+	},
+	{
+		count: 7,
+		color: AUTOCANONIZER_LIME_COLOR,
+		fallbackTitle: "7-voice canon (+ Lime)",
+	},
+	{
+		count: 8,
+		color: AUTOCANONIZER_AQUA_COLOR,
+		fallbackTitle: "8-voice canon (+ Aqua)",
+	},
+];
 
 function getVisualizationLabel(index: number, t: TFunction) {
 	return (
@@ -72,6 +127,15 @@ export function VizTop() {
 		(s) => s.autocanonizerMixAlignment,
 	);
 	const autocanonizerQuadMode = useAppStore((s) => s.autocanonizerQuadMode);
+	const autocanonizerDualVoiceCount = useAppStore(
+		(s) => s.autocanonizerDualVoiceCount,
+	);
+	const dualVoiceCount: AutocanonizerDualVoiceCount =
+		autocanonizerDualVoiceCount > 2
+			? autocanonizerDualVoiceCount
+			: autocanonizerQuadMode
+				? 4
+				: 2;
 	const autocanonizerQuadBranchMode = useAppStore(
 		(s) => s.autocanonizerQuadBranchMode,
 	);
@@ -262,46 +326,51 @@ export function VizTop() {
 				!autocanonizerMixEnabled &&
 				audioLoaded &&
 				analysisLoaded ? (
-					<>
-						<button
-							type="button"
-							id="canonizer-trio-toggle"
-							className={
-								singleVoiceCount === 3
-									? "custom-anchor-button is-active"
-									: "custom-anchor-button"
-							}
-							aria-pressed={singleVoiceCount === 3}
-							title={t("playback.trioModeTitle")}
-							onClick={() =>
-								setAutocanonizerSingleVoiceCount(
-									getAppContext(),
-									singleVoiceCount === 3 ? 2 : 3,
-								)
-							}
-						>
-							{t("playback.trioMode")}
-						</button>
-						<button
-							type="button"
-							id="canonizer-single-quad-toggle"
-							className={
-								singleVoiceCount === 4
-									? "custom-anchor-button is-active"
-									: "custom-anchor-button"
-							}
-							aria-pressed={singleVoiceCount === 4}
-							title={t("playback.singleQuadModeTitle")}
-							onClick={() =>
-								setAutocanonizerSingleVoiceCount(
-									getAppContext(),
-									singleVoiceCount === 4 ? 2 : 4,
-								)
-							}
-						>
-							{t("playback.singleQuadMode")}
-						</button>
-					</>
+					<div
+						id="canonizer-single-voice-group"
+						className="canonizer-voice-picker"
+						role="group"
+						aria-label="Autocanonizer voices"
+					>
+						{SINGLE_VOICE_OPTIONS.map((option, idx) => {
+							const active = singleVoiceCount === option.count;
+							const optionTitle = option.titleKey
+								? t(option.titleKey)
+								: option.fallbackTitle;
+							return (
+								<span key={option.count} className="canonizer-voice-item">
+									{idx > 0 ? (
+										<span className="canonizer-voice-sep" aria-hidden="true">
+											|
+										</span>
+									) : null}
+									<button
+										type="button"
+										id={`canonizer-single-voice-${option.count}`}
+										className={
+											active
+												? "canonizer-voice-btn is-active"
+												: "canonizer-voice-btn"
+										}
+										aria-pressed={active}
+										title={optionTitle}
+										style={
+											option.color ? { color: option.color } : undefined
+										}
+										onClick={() =>
+											setAutocanonizerSingleVoiceCount(
+												getAppContext(),
+												option.count,
+											)
+										}
+									>
+										{option.count}
+									</button>
+								</span>
+							);
+						})}
+						<span className="canonizer-voice-suffix">- voices</span>
+					</div>
 				) : null}
 				{isCanonizer && autocanonizerMixEnabled ? (
 					<>
@@ -319,23 +388,42 @@ export function VizTop() {
 							type="button"
 							id="canonizer-quad-toggle"
 							className={
-								autocanonizerQuadMode
+								dualVoiceCount === 4
 									? "custom-anchor-button is-active"
 									: "custom-anchor-button"
 							}
-							aria-pressed={autocanonizerQuadMode}
+							aria-pressed={dualVoiceCount === 4}
 							title="Enable 4-voice quad canon: Song 1 plays Blue + Green while Song 2 plays Pink (synced to Blue) + Gold"
 							onClick={() =>
-								setAutocanonizerQuadMode(
+								setAutocanonizerDualVoiceCount(
 									getAppContext(),
-									!autocanonizerQuadMode,
+									dualVoiceCount === 4 ? 2 : 4,
 								)
 							}
 						>
 							4-Voice
 						</button>
+						<button
+							type="button"
+							id="canonizer-octuple-toggle"
+							className={
+								dualVoiceCount === 8
+									? "custom-anchor-button is-active"
+									: "custom-anchor-button"
+							}
+							aria-pressed={dualVoiceCount === 8}
+							title="Enable 8-voice octuple canon: Song 1 plays 4 voices (Blue + Green + Violet + Aqua) while Song 2 plays 4 voices (Pink + Gold + Red + Lime)"
+							onClick={() =>
+								setAutocanonizerDualVoiceCount(
+									getAppContext(),
+									dualVoiceCount === 8 ? 2 : 8,
+								)
+							}
+						>
+							8-Voice
+						</button>
 						<span className="viz-actions-divider" aria-hidden="true" />
-						{autocanonizerQuadMode ? (
+						{dualVoiceCount >= 4 ? (
 							<div
 								id="canonizer-quad-branch-group"
 								className="canonizer-alignment-toggle"

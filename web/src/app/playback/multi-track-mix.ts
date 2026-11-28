@@ -19,7 +19,9 @@ import {
 	clampMetronomeVolumePct,
 } from "@forever-jukebox/shared/audio/MetronomeOverlayService";
 import type {
+	AutocanonizerDualVoiceCount,
 	AutocanonizerMixAlignmentMode,
+	AutocanonizerOctupleExtraKey,
 	AutocanonizerQuadBranchMode,
 	AutocanonizerSingleVoiceCount,
 } from "@forever-jukebox/shared/autocanonizer/AutocanonizerController";
@@ -1135,16 +1137,31 @@ function applyLoadedAutocanonizerMixSources(
 	const {
 		autocanonizerMixAlignment,
 		autocanonizerQuadMode,
+		autocanonizerDualVoiceCount,
 		autocanonizerQuadBranchMode,
 		autocanonizerMainPan,
 		autocanonizerOtherPan,
 		autocanonizerPinkPan,
 		autocanonizerGoldPan,
+		autocanonizerVioletPan,
+		autocanonizerAquaPan,
+		autocanonizerRedPan,
+		autocanonizerLimePan,
 		autocanonizerMainGainPct,
 		autocanonizerOtherGainPct,
 		autocanonizerPinkGainPct,
 		autocanonizerGoldGainPct,
+		autocanonizerVioletGainPct,
+		autocanonizerAquaGainPct,
+		autocanonizerRedGainPct,
+		autocanonizerLimeGainPct,
 	} = useAppStore.getState();
+	const effectiveDualVoiceCount: AutocanonizerDualVoiceCount =
+		autocanonizerDualVoiceCount > 2
+			? autocanonizerDualVoiceCount
+			: autocanonizerQuadMode
+				? 4
+				: 2;
 
 	const otherTempoRatio = computeTempoSyncRatio(
 		mainSource.tempo,
@@ -1174,7 +1191,8 @@ function applyLoadedAutocanonizerMixSources(
 			otherDuration: prepared.otherDurationSec,
 			otherTempoRatio,
 			alignmentMode: autocanonizerMixAlignment,
-			quadMode: autocanonizerQuadMode,
+			quadMode: effectiveDualVoiceCount >= 4,
+			dualVoiceCount: effectiveDualVoiceCount,
 			quadBranchMode: autocanonizerQuadBranchMode,
 		},
 	);
@@ -1194,6 +1212,18 @@ function applyLoadedAutocanonizerMixSources(
 		autocanonizerPinkGainPct / 100,
 		autocanonizerGoldGainPct / 100,
 	);
+	context.autocanonizer?.setOctupleStreamPans?.(
+		autocanonizerVioletPan / 100,
+		autocanonizerAquaPan / 100,
+		autocanonizerRedPan / 100,
+		autocanonizerLimePan / 100,
+	);
+	context.autocanonizer?.setOctupleStreamGains?.(
+		autocanonizerVioletGainPct / 100,
+		autocanonizerAquaGainPct / 100,
+		autocanonizerRedGainPct / 100,
+		autocanonizerLimeGainPct / 100,
+	);
 
 	const title1 = mainSource.track.title || i18n.t("common.untitled");
 	const title2 = otherSource.track.title || i18n.t("common.untitled");
@@ -1212,6 +1242,10 @@ function applyLoadedAutocanonizerMixSources(
 		autocanonizerOtherSeconds: 0,
 		autocanonizerPinkSeconds: 0,
 		autocanonizerGoldSeconds: 0,
+		autocanonizerVioletSeconds: 0,
+		autocanonizerAquaSeconds: 0,
+		autocanonizerRedSeconds: 0,
+		autocanonizerLimeSeconds: 0,
 	});
 	updateVizVisibility();
 	updateTrackInfo(context);
@@ -1335,16 +1369,22 @@ export async function disableAutocanonizerMix(
 	useAppStore.setState({
 		autocanonizerMixEnabled: false,
 		autocanonizerQuadMode: false,
+		autocanonizerDualVoiceCount: 2,
 		autocanonizerMixTrackTitles: null,
 		autocanonizerOtherDurationSec: null,
 		autocanonizerMainGainPct: DEFAULT_MIX_TRACK_GAIN_PCT,
 		autocanonizerOtherGainPct: DEFAULT_MIX_TRACK_GAIN_PCT,
 		autocanonizerPinkGainPct: DEFAULT_MIX_TRACK_GAIN_PCT,
 		autocanonizerGoldGainPct: DEFAULT_MIX_TRACK_GAIN_PCT,
+		autocanonizerVioletGainPct: DEFAULT_MIX_TRACK_GAIN_PCT,
+		autocanonizerAquaGainPct: DEFAULT_MIX_TRACK_GAIN_PCT,
+		autocanonizerRedGainPct: DEFAULT_MIX_TRACK_GAIN_PCT,
+		autocanonizerLimeGainPct: DEFAULT_MIX_TRACK_GAIN_PCT,
 	});
-	context.autocanonizer?.setQuadMode?.(false);
+	context.autocanonizer?.setDualVoiceCount?.(2);
 	context.autocanonizer?.setStreamGains?.(1, 1);
 	context.autocanonizer?.setQuadStreamGains?.(1, 1);
+	context.autocanonizer?.setOctupleStreamGains?.(1, 1, 1, 1);
 
 	const { playlist } = useAppStore.getState();
 	const activeTrack =
@@ -1431,6 +1471,24 @@ export function swapAutocanonizerMixSongs(context: AppContext): boolean {
 }
 
 /**
+ * Sets the dual-song Autocanonizer voice count (2, 4, or 8) for an active
+ * 2-song mix and updates playback and visuals live.
+ */
+export function setAutocanonizerDualVoiceCount(
+	context: AppContext,
+	count: AutocanonizerDualVoiceCount,
+): void {
+	useAppStore.setState({
+		autocanonizerDualVoiceCount: count,
+		autocanonizerQuadMode: count === 4,
+	});
+	if (!useAppStore.getState().autocanonizerMixEnabled) {
+		return;
+	}
+	context.autocanonizer?.setDualVoiceCount?.(count);
+}
+
+/**
  * Toggles 4-voice quad mode (Song 1 on Blue+Green, Song 2 on Pink+Gold) for
  * an active 2-song Autocanonizer mix.
  */
@@ -1438,25 +1496,22 @@ export function setAutocanonizerQuadMode(
 	context: AppContext,
 	enabled: boolean,
 ): void {
-	useAppStore.setState({ autocanonizerQuadMode: enabled });
-	if (!useAppStore.getState().autocanonizerMixEnabled) {
-		return;
-	}
-	context.autocanonizer?.setQuadMode?.(enabled);
+	setAutocanonizerDualVoiceCount(context, enabled ? 4 : 2);
 }
 
 /**
- * Switches whether Gold mirrors Green ("synced") or follows Song 2's own
- * canon ("independent") when 4-voice quad mode is active.
+ * Switches whether Song 2's branches mirror Song 1 ("synced") or follow Song
+ * 2's own canon ("independent") when 4-voice quad or 8-voice octuple mode is active.
  */
 export function setAutocanonizerQuadBranchMode(
 	context: AppContext,
 	mode: AutocanonizerQuadBranchMode,
 ): void {
 	useAppStore.setState({ autocanonizerQuadBranchMode: mode });
+	const state = useAppStore.getState();
 	if (
-		!useAppStore.getState().autocanonizerMixEnabled ||
-		!useAppStore.getState().autocanonizerQuadMode
+		!state.autocanonizerMixEnabled ||
+		(state.autocanonizerDualVoiceCount < 4 && !state.autocanonizerQuadMode)
 	) {
 		return;
 	}
@@ -1527,4 +1582,67 @@ export function setAutocanonizerQuadSongGainPct(
 		autocanonizerGoldGainPct: nextGold,
 	});
 	context.autocanonizer?.setQuadStreamGains?.(nextPink / 100, nextGold / 100);
+}
+
+/**
+ * Sets L/R pan percentages (-100 to 100) for the 4 extra voices (Violet, Aqua,
+ * Red, Lime) in 8-voice octuple mode.
+ */
+export function setAutocanonizerOctupleStreamPans(
+	context: AppContext,
+	violetPanPct: number,
+	aquaPanPct: number,
+	redPanPct: number,
+	limePanPct: number,
+): void {
+	const clampPanPct = (pan: number) =>
+		Number.isFinite(pan) ? Math.max(-100, Math.min(100, Math.round(pan))) : 0;
+	const nextViolet = clampPanPct(violetPanPct);
+	const nextAqua = clampPanPct(aquaPanPct);
+	const nextRed = clampPanPct(redPanPct);
+	const nextLime = clampPanPct(limePanPct);
+	useAppStore.setState({
+		autocanonizerVioletPan: nextViolet,
+		autocanonizerAquaPan: nextAqua,
+		autocanonizerRedPan: nextRed,
+		autocanonizerLimePan: nextLime,
+	});
+	context.autocanonizer?.setOctupleStreamPans?.(
+		nextViolet / 100,
+		nextAqua / 100,
+		nextRed / 100,
+		nextLime / 100,
+	);
+}
+
+/**
+ * Sets live volume percentage (0–200%) for an extra octuple stream (`violet`,
+ * `aqua`, `red`, or `lime`) without interrupting playback.
+ */
+export function setAutocanonizerOctupleSongGainPct(
+	context: AppContext,
+	stream: AutocanonizerOctupleExtraKey,
+	gainPct: number,
+): void {
+	const clamped = clampMixTrackGainPct(gainPct);
+	const state = useAppStore.getState();
+	const nextViolet =
+		stream === "violet" ? clamped : state.autocanonizerVioletGainPct;
+	const nextAqua =
+		stream === "aqua" ? clamped : state.autocanonizerAquaGainPct;
+	const nextRed = stream === "red" ? clamped : state.autocanonizerRedGainPct;
+	const nextLime =
+		stream === "lime" ? clamped : state.autocanonizerLimeGainPct;
+	useAppStore.setState({
+		autocanonizerVioletGainPct: nextViolet,
+		autocanonizerAquaGainPct: nextAqua,
+		autocanonizerRedGainPct: nextRed,
+		autocanonizerLimeGainPct: nextLime,
+	});
+	context.autocanonizer?.setOctupleStreamGains?.(
+		nextViolet / 100,
+		nextAqua / 100,
+		nextRed / 100,
+		nextLime / 100,
+	);
 }

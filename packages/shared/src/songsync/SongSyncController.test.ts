@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SongSyncController } from "./SongSyncController";
 
 vi.mock("./SongSyncViz", () => ({
-  SONG_SYNC_TRACK_COLORS: ["#4F8FFF", "#10DF00", "#FF4FA3", "#FFB800"],
+  SONG_SYNC_TRACK_COLORS: ["#4F8FFF", "#10DF00", "#FF4FE7", "#FFBF4F"],
   SongSyncViz: class SongSyncViz {
     setVisible() {}
     resizeNow() {}

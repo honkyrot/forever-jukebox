@@ -9,6 +9,8 @@ const h = vi.hoisted(() => ({
   setAutocanonizerSongGainPct: vi.fn(),
   setAutocanonizerQuadStreamPans: vi.fn(),
   setAutocanonizerQuadSongGainPct: vi.fn(),
+  setAutocanonizerOctupleStreamPans: vi.fn(),
+  setAutocanonizerOctupleSongGainPct: vi.fn(),
   setMasterVolume: vi.fn(),
   toggleFullscreen: vi.fn(),
 }));
@@ -19,6 +21,8 @@ vi.mock("../../playback", async (importOriginal) => ({
   setAutocanonizerSongGainPct: h.setAutocanonizerSongGainPct,
   setAutocanonizerQuadStreamPans: h.setAutocanonizerQuadStreamPans,
   setAutocanonizerQuadSongGainPct: h.setAutocanonizerQuadSongGainPct,
+  setAutocanonizerOctupleStreamPans: h.setAutocanonizerOctupleStreamPans,
+  setAutocanonizerOctupleSongGainPct: h.setAutocanonizerOctupleSongGainPct,
   setMasterVolume: h.setMasterVolume,
 }));
 vi.mock("../../fullscreen", async (importOriginal) => ({
@@ -41,12 +45,21 @@ describe("VizBottomRight", () => {
         autocanonizerOtherPan: 0,
         autocanonizerPinkPan: 0,
         autocanonizerGoldPan: 0,
+        autocanonizerVioletPan: 0,
+        autocanonizerAquaPan: 0,
+        autocanonizerRedPan: 0,
+        autocanonizerLimePan: 0,
         autocanonizerMainGainPct: 100,
         autocanonizerOtherGainPct: 100,
         autocanonizerPinkGainPct: 100,
         autocanonizerGoldGainPct: 100,
+        autocanonizerVioletGainPct: 100,
+        autocanonizerAquaGainPct: 100,
+        autocanonizerRedGainPct: 100,
+        autocanonizerLimeGainPct: 100,
         autocanonizerMixEnabled: false,
         autocanonizerQuadMode: false,
+        autocanonizerDualVoiceCount: 2,
         autocanonizerMixTrackTitles: null,
         isFullscreen: false,
         playlistModalOpen: false,
@@ -436,5 +449,133 @@ describe("VizBottomRight", () => {
     expect((majorTicks[1] as HTMLElement).style.left).toBe("50%");
     expect((minorTicks[1] as HTMLElement).style.left).toBe("75%");
     expect((majorTicks[2] as HTMLElement).style.left).toBe("100%");
+  });
+
+  it("renders all 8 pan and gain sliders and resets all 8 in 8-voice octuple mode", async () => {
+    act(() => {
+      useAppStore.setState({
+        playMode: "autocanonizer",
+        autocanonizerMixEnabled: true,
+        autocanonizerDualVoiceCount: 8,
+        autocanonizerMixTrackTitles: ["Cover A", "Cover B"],
+        autocanonizerVioletPan: -40,
+        autocanonizerAquaPan: -15,
+        autocanonizerRedPan: 25,
+        autocanonizerLimePan: 50,
+        autocanonizerVioletGainPct: 120,
+        autocanonizerAquaGainPct: 90,
+        autocanonizerRedGainPct: 80,
+        autocanonizerLimeGainPct: 115,
+      });
+    });
+    render(<VizBottomRight />);
+    await userEvent.click(document.getElementById("autocanonizer-pan-button")!);
+
+    const panel = document.getElementById("autocanonizer-pan-control-panel")!;
+    expect(panel.classList.contains("is-quad")).toBe(true);
+    expect(panel.classList.contains("is-octuple")).toBe(true);
+
+    const violetPan = document.getElementById("autocanonizer-violet-pan") as HTMLInputElement;
+    const violetGain = document.getElementById("autocanonizer-violet-gain") as HTMLInputElement;
+    const aquaPan = document.getElementById("autocanonizer-aqua-pan") as HTMLInputElement;
+    const redPan = document.getElementById("autocanonizer-red-pan") as HTMLInputElement;
+    const limeGain = document.getElementById("autocanonizer-lime-gain") as HTMLInputElement;
+    expect(violetPan.value).toBe("-40");
+    expect(violetPan.style.getPropertyValue("--slider-color")).toBe("#934FFF");
+    expect(violetPan.style.getPropertyValue("--slider-pct")).toBe("30%");
+    expect(violetGain.style.getPropertyValue("--slider-color")).toBe("#934FFF");
+    expect(violetGain.style.getPropertyValue("--slider-pct")).toBe("60%");
+    expect(aquaPan.value).toBe("-15");
+    expect(redPan.value).toBe("25");
+    expect(limeGain.value).toBe("115");
+
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        "value",
+      )!.set!;
+      setter.call(violetPan, "-60");
+      violetPan.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(h.setAutocanonizerOctupleStreamPans).toHaveBeenCalledWith(
+      expect.anything(),
+      -60,
+      -15,
+      25,
+      50,
+    );
+    expect(localStorage.getItem("audioBalanceOctuple")).toBe(
+      JSON.stringify({ violet: -60, aqua: -15, red: 25, lime: 50 }),
+    );
+
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        "value",
+      )!.set!;
+      setter.call(limeGain, "95");
+      limeGain.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(h.setAutocanonizerOctupleSongGainPct).toHaveBeenCalledWith(
+      expect.anything(),
+      "lime",
+      95,
+    );
+
+    await userEvent.click(document.getElementById("autocanonizer-balance-reset")!);
+    expect(h.setAutocanonizerOctupleStreamPans).toHaveBeenCalledWith(
+      expect.anything(),
+      0,
+      0,
+      0,
+      0,
+    );
+    expect(localStorage.getItem("audioBalanceOctuple")).toBe(
+      JSON.stringify({ violet: 0, aqua: 0, red: 0, lime: 0 }),
+    );
+    expect(h.setAutocanonizerOctupleSongGainPct).toHaveBeenCalledWith(
+      expect.anything(),
+      "violet",
+      100,
+    );
+    expect(h.setAutocanonizerOctupleSongGainPct).toHaveBeenCalledWith(
+      expect.anything(),
+      "aqua",
+      100,
+    );
+    expect(h.setAutocanonizerOctupleSongGainPct).toHaveBeenCalledWith(
+      expect.anything(),
+      "red",
+      100,
+    );
+    expect(h.setAutocanonizerOctupleSongGainPct).toHaveBeenCalledWith(
+      expect.anything(),
+      "lime",
+      100,
+    );
+  });
+
+  it("shows solo pan sliders for voices 5-8 in single-song 8-voice mode", async () => {
+    act(() => {
+      useAppStore.setState({
+        playMode: "autocanonizer",
+        autocanonizerMixEnabled: false,
+        autocanonizerSingleVoiceCount: 8,
+        autocanonizerVioletPan: -20,
+        autocanonizerRedPan: 15,
+        autocanonizerLimePan: -35,
+        autocanonizerAquaPan: 45,
+      });
+    });
+    render(<VizBottomRight />);
+    await userEvent.click(document.getElementById("autocanonizer-pan-button")!);
+
+    const panel = document.getElementById("autocanonizer-pan-control-panel")!;
+    expect(panel.classList.contains("is-single-extended")).toBe(true);
+    expect((document.getElementById("autocanonizer-violet-pan") as HTMLInputElement).value).toBe("-20");
+    expect((document.getElementById("autocanonizer-red-pan") as HTMLInputElement).value).toBe("15");
+    expect((document.getElementById("autocanonizer-lime-pan") as HTMLInputElement).value).toBe("-35");
+    expect((document.getElementById("autocanonizer-aqua-pan") as HTMLInputElement).value).toBe("45");
+    expect(document.getElementById("autocanonizer-violet-gain")).toBeNull();
   });
 });

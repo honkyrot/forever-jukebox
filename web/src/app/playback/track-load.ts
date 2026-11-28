@@ -223,16 +223,22 @@ export function resetForNewTrack(
   useAppStore.setState({
     autocanonizerMixEnabled: false,
     autocanonizerQuadMode: false,
+    autocanonizerDualVoiceCount: 2,
     autocanonizerMixTrackTitles: null,
     autocanonizerOtherDurationSec: null,
     autocanonizerMainGainPct: 100,
     autocanonizerOtherGainPct: 100,
     autocanonizerPinkGainPct: 100,
     autocanonizerGoldGainPct: 100,
+    autocanonizerVioletGainPct: 100,
+    autocanonizerAquaGainPct: 100,
+    autocanonizerRedGainPct: 100,
+    autocanonizerLimeGainPct: 100,
   });
-  autocanonizer?.setQuadMode?.(false);
+  autocanonizer?.setDualVoiceCount?.(2);
   autocanonizer?.setStreamGains?.(1, 1);
   autocanonizer?.setQuadStreamGains?.(1, 1);
+  autocanonizer?.setOctupleStreamGains?.(1, 1, 1, 1);
   player.clearPostMixTrackGains?.();
   player.setPostMixNormalization?.(false);
   useAppStore.setState({ lastJobId: null });
@@ -249,6 +255,10 @@ export function resetForNewTrack(
     autocanonizerOtherSeconds: 0,
     autocanonizerPinkSeconds: 0,
     autocanonizerGoldSeconds: 0,
+    autocanonizerVioletSeconds: 0,
+    autocanonizerAquaSeconds: 0,
+    autocanonizerRedSeconds: 0,
+    autocanonizerLimeSeconds: 0,
   });
   updateListenTimeDisplay();
   useAppStore.setState({ beatsPlayedText: "0" });

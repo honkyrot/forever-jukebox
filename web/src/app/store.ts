@@ -503,17 +503,30 @@ const createPlaybackSlice: Slice<
     | "autocanonizerOtherSeconds"
     | "autocanonizerPinkSeconds"
     | "autocanonizerGoldSeconds"
+    | "autocanonizerVioletSeconds"
+    | "autocanonizerAquaSeconds"
+    | "autocanonizerRedSeconds"
+    | "autocanonizerLimeSeconds"
     | "autocanonizerMainPan"
     | "autocanonizerOtherPan"
     | "autocanonizerPinkPan"
     | "autocanonizerGoldPan"
+    | "autocanonizerVioletPan"
+    | "autocanonizerAquaPan"
+    | "autocanonizerRedPan"
+    | "autocanonizerLimePan"
     | "autocanonizerMainGainPct"
     | "autocanonizerOtherGainPct"
     | "autocanonizerPinkGainPct"
     | "autocanonizerGoldGainPct"
+    | "autocanonizerVioletGainPct"
+    | "autocanonizerAquaGainPct"
+    | "autocanonizerRedGainPct"
+    | "autocanonizerLimeGainPct"
     | "autocanonizerMixEnabled"
     | "autocanonizerMixAlignment"
     | "autocanonizerQuadMode"
+    | "autocanonizerDualVoiceCount"
     | "autocanonizerQuadBranchMode"
     | "autocanonizerTrioMode"
     | "autocanonizerSingleVoiceCount"
@@ -545,17 +558,30 @@ const createPlaybackSlice: Slice<
   autocanonizerOtherSeconds: 0,
   autocanonizerPinkSeconds: 0,
   autocanonizerGoldSeconds: 0,
+  autocanonizerVioletSeconds: 0,
+  autocanonizerAquaSeconds: 0,
+  autocanonizerRedSeconds: 0,
+  autocanonizerLimeSeconds: 0,
   autocanonizerMainPan: 0,
   autocanonizerOtherPan: 0,
   autocanonizerPinkPan: 0,
   autocanonizerGoldPan: 0,
+  autocanonizerVioletPan: 0,
+  autocanonizerAquaPan: 0,
+  autocanonizerRedPan: 0,
+  autocanonizerLimePan: 0,
   autocanonizerMainGainPct: 100,
   autocanonizerOtherGainPct: 100,
   autocanonizerPinkGainPct: 100,
   autocanonizerGoldGainPct: 100,
+  autocanonizerVioletGainPct: 100,
+  autocanonizerAquaGainPct: 100,
+  autocanonizerRedGainPct: 100,
+  autocanonizerLimeGainPct: 100,
   autocanonizerMixEnabled: false,
   autocanonizerMixAlignment: "cover-sync",
   autocanonizerQuadMode: false,
+  autocanonizerDualVoiceCount: 2,
   autocanonizerQuadBranchMode: "synced",
   autocanonizerTrioMode: false,
   autocanonizerSingleVoiceCount: 2,

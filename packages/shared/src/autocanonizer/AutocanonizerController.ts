@@ -8,13 +8,12 @@ import {
 import {
   CANONIZER_MASTER_BLEND,
   CANONIZER_MAX_SKEW_DELTA,
+  OCTUPLE_BRANCH_BLEND,
+  OCTUPLE_MAIN_BLEND,
   QUAD_BRANCH_BLEND,
   QUAD_MAIN_BLEND,
   QUAD_SYNC_MAX_SKEW_DELTA,
-  SINGLE_QUAD_BRANCH_BLEND,
-  SINGLE_QUAD_MAIN_BLEND,
-  TRIO_BRANCH_BLEND,
-  TRIO_MAIN_BLEND,
+  getSingleSongBlendWeights,
   planCanonizerRender,
   type CanonizerRenderPlan,
 } from "./canonizerRenderPlan";
@@ -34,7 +33,9 @@ type BeatWithSim = CanonizerBeat & {
 
 export type AutocanonizerMixAlignmentMode = "cover-sync" | "section-fold";
 export type AutocanonizerQuadBranchMode = "synced" | "independent";
-export type AutocanonizerSingleVoiceCount = 2 | 3 | 4;
+export type AutocanonizerDualVoiceCount = 2 | 4 | 8;
+export type AutocanonizerSingleVoiceCount = 2 | 3 | 4 | 5 | 6 | 7 | 8;
+export type AutocanonizerOctupleExtraKey = "violet" | "aqua" | "red" | "lime";
 
 export type AutocanonizerDualAnalysisOptions = {
   mainDuration?: number | null;
@@ -42,6 +43,7 @@ export type AutocanonizerDualAnalysisOptions = {
   otherTempoRatio?: number;
   alignmentMode?: AutocanonizerMixAlignmentMode;
   quadMode?: boolean;
+  dualVoiceCount?: AutocanonizerDualVoiceCount;
   quadBranchMode?: AutocanonizerQuadBranchMode;
 };
 
@@ -61,6 +63,25 @@ export type AutocanonizerCursorTimes = {
   otherSeconds: number;
   pinkSeconds?: number | null;
   goldSeconds?: number | null;
+  violetSeconds?: number | null;
+  aquaSeconds?: number | null;
+  redSeconds?: number | null;
+  limeSeconds?: number | null;
+};
+
+type OctuplePlayerChannel = {
+  key: AutocanonizerOctupleExtraKey;
+  lane: "main" | "other";
+  singleMinVoices: 5 | 6 | 7 | 8;
+  gainNode: GainNode;
+  panner: StereoPannerNode | null;
+  source: AudioBufferSourceNode | null;
+  lastFinishOut: CanonizerBeat | null;
+  deltaTime: number;
+  skewDelta: number;
+  streamPan: number;
+  streamGain: number;
+  beatGain: number;
 };
 
 export type AutocanonizerLiveCursorTimes = {
@@ -68,6 +89,10 @@ export type AutocanonizerLiveCursorTimes = {
   otherSeconds: number | null;
   pinkSeconds?: number | null;
   goldSeconds?: number | null;
+  violetSeconds?: number | null;
+  aquaSeconds?: number | null;
+  redSeconds?: number | null;
+  limeSeconds?: number | null;
   inUnison: boolean;
 };
 
@@ -84,9 +109,10 @@ class AutocanonizerPlayer {
   private readonly pinkPanner: StereoPannerNode | null;
   private readonly goldPanner: StereoPannerNode | null;
   private readonly limiter: DynamicsCompressorNode | null;
-  private readonly masterBlend: number;
   private quadMode = false;
+  private dualVoiceCount: AutocanonizerDualVoiceCount = 2;
   private singleVoiceCount: AutocanonizerSingleVoiceCount = 2;
+  private readonly octupleChannels: OctuplePlayerChannel[];
   private baseVolume = 1;
   private mainStreamPan = 0;
   private otherStreamPan = 0;
@@ -120,11 +146,10 @@ class AutocanonizerPlayer {
   constructor(
     context: AudioContext,
     buffer: AudioBuffer,
-    masterBlend = CANONIZER_MASTER_BLEND,
+    _masterBlend = CANONIZER_MASTER_BLEND,
   ) {
     this.context = context;
     this.buffer = buffer;
-    this.masterBlend = masterBlend;
     // Keep mainGain and otherGain first so single-song callers/tests see indices 0 and 1.
     this.mainGain = this.context.createGain();
     this.otherGain = this.context.createGain();
@@ -153,17 +178,56 @@ class AutocanonizerPlayer {
     this.otherGain.connect(output);
     this.pinkGain.connect(output);
     this.goldGain.connect(output);
+    // Construct octuple channels after indices 0..3 so existing tests keep
+    // observing main, other, pink, gold at gains[0..3] and panners[0..3].
+    this.octupleChannels = (
+      [
+        { key: "violet", lane: "main", singleMinVoices: 5 },
+        { key: "aqua", lane: "main", singleMinVoices: 8 },
+        { key: "red", lane: "other", singleMinVoices: 6 },
+        { key: "lime", lane: "other", singleMinVoices: 7 },
+      ] as const
+    ).map(({ key, lane, singleMinVoices }) => {
+      const gainNode = this.context.createGain();
+      const panner = createPanner();
+      panner?.connect(gainNode);
+      gainNode.connect(output);
+      return {
+        key,
+        lane,
+        singleMinVoices,
+        gainNode,
+        panner,
+        source: null,
+        lastFinishOut: null,
+        deltaTime: 0,
+        skewDelta: 0,
+        streamPan: 0,
+        streamGain: 1,
+        beatGain: 1,
+      };
+    });
     this.applyGains();
     this.applyPans();
   }
 
   /**
-   * Enables or disables 4-voice quad playback, stopping secondary Song 2
-   * sources when returning to 2-voice mode.
+   * Sets the dual-song Autocanonizer voice count (2, 4, or 8) and stops
+   * any inactive secondary sources immediately.
    */
-  setQuadMode(enabled: boolean) {
-    this.quadMode = enabled;
-    if (!enabled) {
+  setDualVoiceCount(count: AutocanonizerDualVoiceCount) {
+    this.dualVoiceCount = count;
+    this.quadMode = count >= 4;
+    if (count < 8) {
+      for (const channel of this.octupleChannels) {
+        if (this.quadMode || this.singleVoiceCount < channel.singleMinVoices) {
+          this.stopSource(channel.source);
+          channel.source = null;
+          channel.skewDelta = 0;
+        }
+      }
+    }
+    if (!this.quadMode) {
       if (this.singleVoiceCount < 4) {
         this.stopSource(this.pinkSource);
         this.pinkSource = null;
@@ -179,8 +243,16 @@ class AutocanonizerPlayer {
   }
 
   /**
-   * Sets the single-song Autocanonizer voice count (2, 3, or 4), stopping Gold
-   * or Pink sources when voices are disabled (unless dual quad mode owns them).
+   * Enables or disables 4-voice quad playback, stopping secondary Song 2
+   * sources when returning to 2-voice mode.
+   */
+  setQuadMode(enabled: boolean) {
+    this.setDualVoiceCount(enabled ? 4 : 2);
+  }
+
+  /**
+   * Sets the single-song Autocanonizer voice count (2–8), stopping inactive
+   * branch sources when voices are disabled (unless dual quad/octuple owns them).
    */
   setSingleSongVoiceCount(count: AutocanonizerSingleVoiceCount) {
     this.singleVoiceCount = count;
@@ -194,6 +266,13 @@ class AutocanonizerPlayer {
         this.stopSource(this.pinkSource);
         this.pinkSource = null;
         this.pinkSkewDelta = 0;
+      }
+      for (const channel of this.octupleChannels) {
+        if (count < channel.singleMinVoices) {
+          this.stopSource(channel.source);
+          channel.source = null;
+          channel.skewDelta = 0;
+        }
       }
     }
     this.applyGains();
@@ -270,6 +349,40 @@ class AutocanonizerPlayer {
     this.applyGains();
   }
 
+  /**
+   * Sets L/R stereo pans (-1 to 1) for the 4 extra voices (Violet, Aqua, Red,
+   * Lime) in 8-voice octuple mode.
+   */
+  setOctupleStreamPans(
+    violet: number,
+    aqua: number,
+    red: number,
+    lime: number,
+  ) {
+    const pans = [violet, aqua, red, lime];
+    this.octupleChannels.forEach((channel, idx) => {
+      channel.streamPan = clampPan(pans[idx] ?? 0);
+    });
+    this.applyPans();
+  }
+
+  /**
+   * Sets per-stream linear volume trim multipliers (0–2) for the 4 extra voices
+   * (Violet, Aqua, Red, Lime) in 8-voice octuple mode.
+   */
+  setOctupleStreamGains(
+    violet: number,
+    aqua: number,
+    red: number,
+    lime: number,
+  ) {
+    const gains = [violet, aqua, red, lime];
+    this.octupleChannels.forEach((channel, idx) => {
+      channel.streamGain = clampStreamGain(gains[idx] ?? 1, channel.streamGain);
+    });
+    this.applyGains();
+  }
+
   reset() {
     this.stop();
     this.currentBeat = null;
@@ -283,6 +396,11 @@ class AutocanonizerPlayer {
     this.skewDelta = 0;
     this.pinkSkewDelta = 0;
     this.goldSkewDelta = 0;
+    for (const channel of this.octupleChannels) {
+      channel.lastFinishOut = null;
+      channel.deltaTime = 0;
+      channel.skewDelta = 0;
+    }
   }
 
   private stopSource(source: AudioBufferSourceNode | null) {
@@ -309,9 +427,18 @@ class AutocanonizerPlayer {
     this.pinkSource = null;
     this.stopSource(this.goldSource);
     this.goldSource = null;
+    for (const channel of this.octupleChannels) {
+      channel.lastFinishOut = null;
+      this.stopSource(channel.source);
+      channel.source = null;
+    }
   }
 
-  stopMain(keepGold = false, keepPink = false) {
+  stopMain(
+    keepGold = false,
+    keepPink = false,
+    keepExtraKeys?: ReadonlySet<AutocanonizerOctupleExtraKey>,
+  ) {
     this.stopSource(this.mainSource);
     this.mainSource = null;
     if (!keepPink) {
@@ -322,11 +449,18 @@ class AutocanonizerPlayer {
       this.stopSource(this.goldSource);
       this.goldSource = null;
     }
+    for (const channel of this.octupleChannels) {
+      if (keepExtraKeys?.has(channel.key)) {
+        continue;
+      }
+      this.stopSource(channel.source);
+      channel.source = null;
+    }
   }
 
   /**
    * Computes continuous AudioContext-anchored playback times (seconds) for the
-   * Blue (main), Green (canon/other), Gold, and optional Pink voices.
+   * Blue (main), Green (canon/other), Gold, Pink, and optional solo voices 5–8.
    */
   getLiveCursorTimes(secondaryOnly: boolean): AutocanonizerLiveCursorTimes {
     if (!this.currentBeat) {
@@ -360,13 +494,34 @@ class AutocanonizerPlayer {
           this.pinkSource && this.pinkBeatGain > 0
             ? clampTime(now - this.pinkDeltaTime, this.buffer.duration)
             : null;
-        return {
+        const result: AutocanonizerLiveCursorTimes = {
           mainSeconds,
           otherSeconds,
           goldSeconds,
           pinkSeconds,
           inUnison,
         };
+        if (this.singleVoiceCount >= 5) {
+          for (const channel of this.octupleChannels) {
+            if (this.singleVoiceCount < channel.singleMinVoices) {
+              continue;
+            }
+            const sec =
+              channel.source && channel.beatGain > 0
+                ? clampTime(now - channel.deltaTime, this.buffer.duration)
+                : null;
+            if (channel.key === "violet") {
+              result.violetSeconds = sec;
+            } else if (channel.key === "red") {
+              result.redSeconds = sec;
+            } else if (channel.key === "lime") {
+              result.limeSeconds = sec;
+            } else if (channel.key === "aqua") {
+              result.aquaSeconds = sec;
+            }
+          }
+        }
+        return result;
       }
       return { mainSeconds, otherSeconds, goldSeconds, inUnison };
     }
@@ -380,6 +535,9 @@ class AutocanonizerPlayer {
     this.lastFinishOutOther = null;
     this.lastFinishOutGold = null;
     this.lastFinishOutPink = null;
+    for (const channel of this.octupleChannels) {
+      channel.lastFinishOut = null;
+    }
     if (this.currentBeat?.next !== beat) {
       if (this.mainSource) {
         this.mainSource.stop();
@@ -441,6 +599,15 @@ class AutocanonizerPlayer {
         QUAD_SYNC_MAX_SKEW_DELTA,
       );
       this.stepGoldVoice(beat, song2Buf, beat.goldGain ?? 1);
+      if (this.dualVoiceCount === 8) {
+        for (const channel of this.octupleChannels) {
+          this.stepOctupleChannel(
+            channel,
+            beat,
+            channel.lane === "main" ? this.buffer : song2Buf,
+          );
+        }
+      }
     } else if (!this.quadMode && this.singleVoiceCount >= 3) {
       this.stepGoldVoice(beat, this.buffer, beat.goldGain ?? 0);
       if (this.singleVoiceCount >= 4) {
@@ -450,6 +617,13 @@ class AutocanonizerPlayer {
           beat.pinkGain ?? 0,
           this.maxSkewDelta,
         );
+      }
+      if (this.singleVoiceCount >= 5) {
+        for (const channel of this.octupleChannels) {
+          if (this.singleVoiceCount >= channel.singleMinVoices) {
+            this.stepOctupleChannel(channel, beat, this.buffer);
+          }
+        }
       }
     }
 
@@ -544,6 +718,71 @@ class AutocanonizerPlayer {
     this.goldSkewDelta += beat.duration - beat.gold.duration;
   }
 
+  /**
+   * Advances one octuple extra voice (`violet`, `aqua`, `red`, or `lime`),
+   * stopping its source when muted and resyncing across discontinuities.
+   */
+  private stepOctupleChannel(
+    channel: OctuplePlayerChannel,
+    beat: CanonizerBeat,
+    buf: AudioBuffer,
+  ) {
+    const target = beat[channel.key];
+    const rawGain =
+      channel.key === "violet"
+        ? beat.violetGain
+        : channel.key === "aqua"
+          ? beat.aquaGain
+          : channel.key === "red"
+            ? beat.redGain
+            : beat.limeGain;
+    if (!target) {
+      channel.beatGain = 0;
+      this.applyOctupleChannelGain(channel);
+      this.stopSource(channel.source);
+      channel.source = null;
+      channel.skewDelta = 0;
+      return;
+    }
+    channel.beatGain = Math.max(0, Math.min(1, rawGain ?? 0));
+    this.applyOctupleChannelGain(channel);
+    if (channel.beatGain === 0) {
+      this.stopSource(channel.source);
+      channel.source = null;
+      channel.skewDelta = 0;
+      return;
+    }
+    const prevTarget = this.currentBeat?.[channel.key];
+    const prevGain =
+      channel.key === "violet"
+        ? (this.currentBeat?.violetGain ?? 0)
+        : channel.key === "aqua"
+          ? (this.currentBeat?.aquaGain ?? 0)
+          : channel.key === "red"
+            ? (this.currentBeat?.redGain ?? 0)
+            : (this.currentBeat?.limeGain ?? 0);
+    if (
+      !channel.source ||
+      prevGain === 0 ||
+      prevTarget?.next !== target ||
+      Math.abs(channel.skewDelta) > this.maxSkewDelta
+    ) {
+      channel.skewDelta = 0;
+      if (channel.source) {
+        channel.source.stop();
+      }
+      const dur = buf.duration - target.start;
+      channel.source = this.playBuffer(
+        buf,
+        target.start,
+        dur,
+        channel.panner ?? channel.gainNode,
+      );
+      channel.deltaTime = this.context.currentTime - target.start;
+    }
+    channel.skewDelta += beat.duration - target.duration;
+  }
+
   playOtherOnly(beat: CanonizerBeat) {
     if (this.context.state === "suspended") {
       void this.context.resume();
@@ -574,18 +813,33 @@ class AutocanonizerPlayer {
   }
 
   /**
-   * Advances active canon branches (Green, Gold, and Pink) during single-song
-   * multi-voice finish-out until all active streams reach the end of the track.
+   * Advances active canon branches (Green, Gold, Pink, and optional solo voices
+   * 5–8) during single-song finish-out until all active streams reach the end.
    */
   playFinishOutBeat(
     otherBeat: CanonizerBeat | null,
     goldBeat: CanonizerBeat | null,
     pinkBeat: CanonizerBeat | null = null,
+    extraBeats?: Partial<Record<AutocanonizerOctupleExtraKey, CanonizerBeat | null>>,
   ): number {
     if (this.context.state === "suspended") {
       void this.context.resume();
     }
-    const clockBeat = otherBeat ?? goldBeat ?? pinkBeat;
+    const soloExtraChannels: OctuplePlayerChannel[] = [
+      this.octupleChannels[0], // violet (5)
+      this.octupleChannels[2], // red (6)
+      this.octupleChannels[3], // lime (7)
+      this.octupleChannels[1], // aqua (8)
+    ];
+    let firstExtraBeat: CanonizerBeat | null = null;
+    for (const channel of soloExtraChannels) {
+      const candidate = extraBeats?.[channel.key] ?? null;
+      if (candidate) {
+        firstExtraBeat = candidate;
+        break;
+      }
+    }
+    const clockBeat = otherBeat ?? goldBeat ?? pinkBeat ?? firstExtraBeat;
     if (otherBeat) {
       this.otherBeatGain = Math.max(0, Math.min(1, otherBeat.otherGain));
       this.applyOtherGain();
@@ -677,6 +931,50 @@ class AutocanonizerPlayer {
       this.applyPinkGain();
     }
 
+    let priorActive = Boolean(otherBeat || goldBeat || pinkBeat);
+    let clockChannel: OctuplePlayerChannel | null = null;
+    for (const channel of soloExtraChannels) {
+      const chBeat = extraBeats?.[channel.key] ?? null;
+      if (chBeat) {
+        channel.beatGain = 1;
+        this.applyOctupleChannelGain(channel);
+        const isClock = !priorActive;
+        if (isClock) {
+          clockChannel = channel;
+        }
+        const needsResync = isClock
+          ? !channel.source || channel.lastFinishOut?.next !== chBeat
+          : !channel.source ||
+            channel.lastFinishOut?.next !== chBeat ||
+            Math.abs(channel.skewDelta) > this.maxSkewDelta;
+        if (needsResync) {
+          channel.skewDelta = 0;
+          if (channel.source) {
+            channel.source.stop();
+          }
+          const dur = this.buffer.duration - chBeat.start;
+          channel.source = this.playBuffer(
+            this.buffer,
+            chBeat.start,
+            dur,
+            channel.panner ?? channel.gainNode,
+          );
+          channel.deltaTime = this.context.currentTime - chBeat.start;
+        }
+        if (!isClock && clockBeat) {
+          channel.skewDelta += clockBeat.duration - chBeat.duration;
+        }
+        priorActive = true;
+      } else {
+        this.stopSource(channel.source);
+        channel.source = null;
+        channel.beatGain = 0;
+        channel.skewDelta = 0;
+        this.applyOctupleChannelGain(channel);
+      }
+      channel.lastFinishOut = chBeat;
+    }
+
     this.lastFinishOutOther = otherBeat;
     this.lastFinishOutGold = goldBeat;
     this.lastFinishOutPink = pinkBeat;
@@ -696,6 +994,11 @@ class AutocanonizerPlayer {
       const delta = now - pinkBeat.start;
       return pinkBeat.duration - delta;
     }
+    if (clockChannel && firstExtraBeat) {
+      const now = this.context.currentTime - clockChannel.deltaTime;
+      const delta = now - firstExtraBeat.start;
+      return firstExtraBeat.duration - delta;
+    }
     return 0;
   }
 
@@ -713,38 +1016,42 @@ class AutocanonizerPlayer {
   }
 
   private applyGains() {
-    const mainWeight = this.quadMode
-      ? QUAD_MAIN_BLEND
-      : this.singleVoiceCount === 4
-        ? SINGLE_QUAD_MAIN_BLEND
-        : this.singleVoiceCount === 3
-          ? TRIO_MAIN_BLEND
-          : this.masterBlend;
+    const isOctuple = this.dualVoiceCount === 8;
+    const mainWeight = isOctuple
+      ? OCTUPLE_MAIN_BLEND
+      : this.quadMode
+        ? QUAD_MAIN_BLEND
+        : getSingleSongBlendWeights(this.singleVoiceCount).main;
     this.mainGain.gain.value =
       this.baseVolume * mainWeight * this.mainStreamGain;
     this.applyOtherGain();
     this.applyPinkGain();
     this.applyGoldGain();
+    for (const channel of this.octupleChannels) {
+      this.applyOctupleChannelGain(channel);
+    }
   }
 
   private applyOtherGain() {
-    const otherWeight = this.quadMode
-      ? QUAD_BRANCH_BLEND
-      : this.singleVoiceCount === 4
-        ? SINGLE_QUAD_BRANCH_BLEND
-        : this.singleVoiceCount === 3
-          ? TRIO_BRANCH_BLEND
-          : 1 - this.masterBlend;
+    const otherWeight =
+      this.dualVoiceCount === 8
+        ? OCTUPLE_BRANCH_BLEND
+        : this.quadMode
+          ? QUAD_BRANCH_BLEND
+          : getSingleSongBlendWeights(this.singleVoiceCount).branch;
     this.otherGain.gain.value =
       this.baseVolume * otherWeight * this.otherStreamGain * this.otherBeatGain;
   }
 
   private applyPinkGain() {
-    const pinkWeight = this.quadMode
-      ? QUAD_MAIN_BLEND
-      : this.singleVoiceCount === 4
-        ? SINGLE_QUAD_BRANCH_BLEND
-        : 0;
+    const pinkWeight =
+      this.dualVoiceCount === 8
+        ? OCTUPLE_MAIN_BLEND
+        : this.quadMode
+          ? QUAD_MAIN_BLEND
+          : this.singleVoiceCount >= 4
+            ? getSingleSongBlendWeights(this.singleVoiceCount).branch
+            : 0;
     this.pinkGain.gain.value =
       pinkWeight > 0
         ? this.baseVolume * pinkWeight * this.pinkStreamGain * this.pinkBeatGain
@@ -752,16 +1059,30 @@ class AutocanonizerPlayer {
   }
 
   private applyGoldGain() {
-    const goldWeight = this.quadMode
-      ? QUAD_BRANCH_BLEND
-      : this.singleVoiceCount === 4
-        ? SINGLE_QUAD_BRANCH_BLEND
-        : this.singleVoiceCount === 3
-          ? TRIO_BRANCH_BLEND
-          : 0;
+    const goldWeight =
+      this.dualVoiceCount === 8
+        ? OCTUPLE_BRANCH_BLEND
+        : this.quadMode
+          ? QUAD_BRANCH_BLEND
+          : this.singleVoiceCount >= 3
+            ? getSingleSongBlendWeights(this.singleVoiceCount).branch
+            : 0;
     this.goldGain.gain.value =
       goldWeight > 0
         ? this.baseVolume * goldWeight * this.goldStreamGain * this.goldBeatGain
+        : 0;
+  }
+
+  private applyOctupleChannelGain(channel: OctuplePlayerChannel) {
+    const weight =
+      this.dualVoiceCount === 8
+        ? OCTUPLE_BRANCH_BLEND
+        : !this.quadMode && this.singleVoiceCount >= channel.singleMinVoices
+          ? getSingleSongBlendWeights(this.singleVoiceCount).branch
+          : 0;
+    channel.gainNode.gain.value =
+      weight > 0
+        ? this.baseVolume * weight * channel.streamGain * channel.beatGain
         : 0;
   }
 
@@ -778,6 +1099,11 @@ class AutocanonizerPlayer {
     if (this.goldPanner) {
       this.goldPanner.pan.value = this.goldStreamPan;
     }
+    for (const channel of this.octupleChannels) {
+      if (channel.panner) {
+        channel.panner.pan.value = channel.streamPan;
+      }
+    }
   }
 }
 
@@ -791,6 +1117,7 @@ export class AutocanonizerController {
   private otherDuration = 0;
   private dualAlignmentMode: AutocanonizerMixAlignmentMode = "cover-sync";
   private quadMode = false;
+  private dualVoiceCount: AutocanonizerDualVoiceCount = 2;
   private quadBranchMode: AutocanonizerQuadBranchMode = "synced";
   private singleVoiceCount: AutocanonizerSingleVoiceCount = 2;
   private player: AutocanonizerPlayer | null = null;
@@ -800,16 +1127,30 @@ export class AutocanonizerController {
   private secondaryIndex = 0;
   private tertiaryIndex: number | null = null;
   private quaternaryIndex: number | null = null;
+  private extraFinishOutIndices: Record<AutocanonizerOctupleExtraKey, number | null> = {
+    violet: null,
+    red: null,
+    lime: null,
+    aqua: null,
+  };
   private finishOutSong = false;
   private currentIndex = 0;
   private mainStreamPan = 0;
   private otherStreamPan = 0;
   private pinkStreamPan = 0;
   private goldStreamPan = 0;
+  private violetStreamPan = 0;
+  private aquaStreamPan = 0;
+  private redStreamPan = 0;
+  private limeStreamPan = 0;
   private mainStreamGain = 1;
   private otherStreamGain = 1;
   private pinkStreamGain = 1;
   private goldStreamGain = 1;
+  private violetStreamGain = 1;
+  private aquaStreamGain = 1;
+  private redStreamGain = 1;
+  private limeStreamGain = 1;
   private volume = 1;
   private onBeat:
     | ((
@@ -905,12 +1246,57 @@ export class AutocanonizerController {
   }
 
   /**
-   * Toggles 4-voice quad mode (Song 1 on Blue+Green, Song 2 on Pink+Gold) for
-   * an active 2-song Autocanonizer mix and updates playback and visuals live.
+   * Sets L/R stereo pans (-1 to 1) for the 4 extra octuple voices (Violet,
+   * Aqua, Red, Lime) in 8-voice mode.
    */
-  setQuadMode(enabled: boolean) {
-    this.quadMode = enabled;
-    this.player?.setQuadMode(enabled);
+  setOctupleStreamPans(
+    violet: number,
+    aqua: number,
+    red: number,
+    lime: number,
+  ) {
+    this.violetStreamPan = clampPan(violet);
+    this.aquaStreamPan = clampPan(aqua);
+    this.redStreamPan = clampPan(red);
+    this.limeStreamPan = clampPan(lime);
+    this.player?.setOctupleStreamPans(
+      this.violetStreamPan,
+      this.aquaStreamPan,
+      this.redStreamPan,
+      this.limeStreamPan,
+    );
+  }
+
+  /**
+   * Sets per-stream linear volume trim multipliers (0–2) for the 4 extra
+   * octuple voices (Violet, Aqua, Red, Lime) in 8-voice mode.
+   */
+  setOctupleStreamGains(
+    violet: number,
+    aqua: number,
+    red: number,
+    lime: number,
+  ) {
+    this.violetStreamGain = clampStreamGain(violet, this.violetStreamGain);
+    this.aquaStreamGain = clampStreamGain(aqua, this.aquaStreamGain);
+    this.redStreamGain = clampStreamGain(red, this.redStreamGain);
+    this.limeStreamGain = clampStreamGain(lime, this.limeStreamGain);
+    this.player?.setOctupleStreamGains(
+      this.violetStreamGain,
+      this.aquaStreamGain,
+      this.redStreamGain,
+      this.limeStreamGain,
+    );
+  }
+
+  /**
+   * Sets the dual-song Autocanonizer voice count (2, 4, or 8) for an active
+   * 2-song mix and updates playback and visuals live.
+   */
+  setDualVoiceCount(count: AutocanonizerDualVoiceCount) {
+    this.dualVoiceCount = count;
+    this.quadMode = count >= 4;
+    this.player?.setDualVoiceCount(count);
     if (!this.beats.length || !this.otherBeats.length) {
       return;
     }
@@ -919,12 +1305,24 @@ export class AutocanonizerController {
   }
 
   /**
-   * Switches whether Gold mirrors Green ("synced") or follows Song 2's own
-   * canon ("independent") when 4-voice quad mode is active.
+   * Toggles 4-voice quad mode (Song 1 on Blue+Green, Song 2 on Pink+Gold) for
+   * an active 2-song Autocanonizer mix and updates playback and visuals live.
+   */
+  setQuadMode(enabled: boolean) {
+    this.setDualVoiceCount(enabled ? 4 : 2);
+  }
+
+  /**
+   * Switches whether Song 2's branches mirror Song 1 ("synced") or follow Song
+   * 2's own canon ("independent") when 4-voice quad or 8-voice octuple mode is active.
    */
   setQuadBranchMode(mode: AutocanonizerQuadBranchMode) {
     this.quadBranchMode = mode;
-    if (!this.quadMode || !this.beats.length || !this.otherBeats.length) {
+    if (
+      this.dualVoiceCount < 4 ||
+      !this.beats.length ||
+      !this.otherBeats.length
+    ) {
       return;
     }
     this.applyActiveDualOrQuadAlignment();
@@ -932,9 +1330,8 @@ export class AutocanonizerController {
   }
 
   /**
-   * Sets the single-song Autocanonizer voice count (2 = Blue+Green, 3 = +Gold,
-   * 4 = +Gold+Pink) and updates playback and visuals live without affecting
-   * 2-song mix sessions.
+   * Sets the single-song Autocanonizer voice count (2–8) and updates playback
+   * and visuals live without affecting 2-song mix sessions.
    */
   setSingleSongVoiceCount(count: AutocanonizerSingleVoiceCount) {
     this.singleVoiceCount = count;
@@ -943,8 +1340,12 @@ export class AutocanonizerController {
     if (!this.beats.length || !isSingleSong) {
       return;
     }
-    if (count === 3 || count === 4) {
-      applyMultiVoiceAlignment(this.beats, count);
+    for (const beat of this.beats) {
+      clearOctupleExtraFields(beat);
+    }
+    if (count >= 3) {
+      const distMatrix = computeBeatDistanceMatrix(this.beats);
+      applyMultiVoiceAlignment(this.beats, count, distMatrix);
     } else {
       for (const beat of this.beats) {
         beat.gold = undefined;
@@ -985,12 +1386,24 @@ export class AutocanonizerController {
         this.player.setStreamGains(this.mainStreamGain, this.otherStreamGain);
         this.player.setQuadStreamPans(this.pinkStreamPan, this.goldStreamPan);
         this.player.setQuadStreamGains(this.pinkStreamGain, this.goldStreamGain);
-        this.player.setQuadMode(false);
+        this.player.setOctupleStreamPans(
+          this.violetStreamPan,
+          this.aquaStreamPan,
+          this.redStreamPan,
+          this.limeStreamPan,
+        );
+        this.player.setOctupleStreamGains(
+          this.violetStreamGain,
+          this.aquaStreamGain,
+          this.redStreamGain,
+          this.limeStreamGain,
+        );
+        this.player.setDualVoiceCount(2);
         this.player.setSingleSongVoiceCount(this.singleVoiceCount);
         this.player.setVolume(this.volume);
       } else {
         this.player.setBuffers(buffer, null);
-        this.player.setQuadMode(false);
+        this.player.setDualVoiceCount(2);
         this.player.setSingleSongVoiceCount(this.singleVoiceCount);
       }
     } else {
@@ -1015,12 +1428,24 @@ export class AutocanonizerController {
         this.player.setStreamGains(this.mainStreamGain, this.otherStreamGain);
         this.player.setQuadStreamPans(this.pinkStreamPan, this.goldStreamPan);
         this.player.setQuadStreamGains(this.pinkStreamGain, this.goldStreamGain);
-        this.player.setQuadMode(this.quadMode);
+        this.player.setOctupleStreamPans(
+          this.violetStreamPan,
+          this.aquaStreamPan,
+          this.redStreamPan,
+          this.limeStreamPan,
+        );
+        this.player.setOctupleStreamGains(
+          this.violetStreamGain,
+          this.aquaStreamGain,
+          this.redStreamGain,
+          this.limeStreamGain,
+        );
+        this.player.setDualVoiceCount(this.dualVoiceCount);
         this.player.setSingleSongVoiceCount(2);
         this.player.setVolume(this.volume);
       } else {
         this.player.setBuffers(mainBuffer, otherBuffer);
-        this.player.setQuadMode(this.quadMode);
+        this.player.setDualVoiceCount(this.dualVoiceCount);
         this.player.setSingleSongVoiceCount(2);
       }
     } else {
@@ -1034,8 +1459,9 @@ export class AutocanonizerController {
     this.otherBeats = [];
     this.otherSections = [];
     this.otherDuration = 0;
+    this.dualVoiceCount = 2;
     this.quadMode = false;
-    this.player?.setQuadMode(false);
+    this.player?.setDualVoiceCount(2);
     this.player?.setSingleSongVoiceCount(this.singleVoiceCount);
     if (!beats.length) {
       this.beats = [];
@@ -1047,10 +1473,10 @@ export class AutocanonizerController {
       durationOverride ??
       analysis.track?.duration ??
       beats[beats.length - 1].start + beats[beats.length - 1].duration;
-    calculateNearestNeighbors(beats);
+    const distMatrix = calculateNearestNeighbors(beats);
     foldBySection(beats);
-    if (this.singleVoiceCount === 3 || this.singleVoiceCount === 4) {
-      applyMultiVoiceAlignment(beats, this.singleVoiceCount);
+    if (this.singleVoiceCount >= 3) {
+      applyMultiVoiceAlignment(beats, this.singleVoiceCount, distMatrix);
     }
     this.beats = beats;
     this.mainDuration = trackDuration;
@@ -1112,9 +1538,16 @@ export class AutocanonizerController {
           otherBeats[otherBeats.length - 1].duration);
 
     this.dualAlignmentMode = options?.alignmentMode ?? this.dualAlignmentMode;
-    this.quadMode = options?.quadMode ?? this.quadMode;
+    this.dualVoiceCount =
+      options?.dualVoiceCount ??
+      (options?.quadMode !== undefined
+        ? options.quadMode
+          ? 4
+          : 2
+        : this.dualVoiceCount);
+    this.quadMode = this.dualVoiceCount >= 4;
     this.quadBranchMode = options?.quadBranchMode ?? this.quadBranchMode;
-    this.player?.setQuadMode(this.quadMode);
+    this.player?.setDualVoiceCount(this.dualVoiceCount);
     this.player?.setSingleSongVoiceCount(2);
 
     this.beats = mainBeats;
@@ -1138,7 +1571,7 @@ export class AutocanonizerController {
       this.otherBeats,
       this.otherDuration,
       this.otherSections,
-      this.quadMode,
+      this.dualVoiceCount,
     );
   }
 
@@ -1156,7 +1589,9 @@ export class AutocanonizerController {
   }
 
   private applyActiveDualOrQuadAlignment() {
-    if (this.quadMode) {
+    if (this.dualVoiceCount === 8) {
+      applyOctupleAlignment(this.beats, this.otherBeats, this.quadBranchMode);
+    } else if (this.dualVoiceCount === 4) {
       applyQuadAlignment(this.beats, this.otherBeats, this.quadBranchMode);
     } else {
       applyDualAlignment(this.beats, this.otherBeats, this.dualAlignmentMode);
@@ -1171,7 +1606,7 @@ export class AutocanonizerController {
       this.otherBeats,
       this.otherDuration,
       this.otherSections,
-      this.quadMode,
+      this.dualVoiceCount,
     );
     if (this.running && !this.secondaryOnly) {
       if (this.timerId !== null) {
@@ -1289,8 +1724,17 @@ export class AutocanonizerController {
       pinkGain: this.pinkStreamGain,
       goldPan: this.goldStreamPan,
       goldGain: this.goldStreamGain,
+      violetPan: this.violetStreamPan,
+      violetGain: this.violetStreamGain,
+      aquaPan: this.aquaStreamPan,
+      aquaGain: this.aquaStreamGain,
+      redPan: this.redStreamPan,
+      redGain: this.redStreamGain,
+      limePan: this.limeStreamPan,
+      limeGain: this.limeStreamGain,
       isDual: !isSingleSong,
       quadMode: this.quadMode,
+      dualVoiceCount: isSingleSong ? 2 : this.dualVoiceCount,
       trioMode: this.singleVoiceCount === 3 && isSingleSong,
       singleVoiceCount: isSingleSong ? this.singleVoiceCount : 2,
       otherBeats: this.otherBeats,
@@ -1323,6 +1767,12 @@ export class AutocanonizerController {
     this.secondaryOnly = false;
     this.tertiaryIndex = null;
     this.quaternaryIndex = null;
+    this.extraFinishOutIndices = {
+      violet: null,
+      red: null,
+      lime: null,
+      aqua: null,
+    };
     this.currentIndex = Math.max(0, Math.min(index, this.beats.length - 1));
     this.player.reset();
     this.tick();
@@ -1339,6 +1789,12 @@ export class AutocanonizerController {
     this.secondaryOnly = false;
     this.tertiaryIndex = null;
     this.quaternaryIndex = null;
+    this.extraFinishOutIndices = {
+      violet: null,
+      red: null,
+      lime: null,
+      aqua: null,
+    };
     if (this.timerId !== null) {
       backgroundClearTimeout(this.timerId);
       this.timerId = null;
@@ -1376,12 +1832,38 @@ export class AutocanonizerController {
     if (this.quadMode && beat.pink && beat.gold) {
       cursorTimes.pinkSeconds = beat.pink.start;
       cursorTimes.goldSeconds = beat.gold.start;
+      if (!isSingleSong && this.dualVoiceCount === 8) {
+        cursorTimes.violetSeconds =
+          beat.violet && (beat.violetGain ?? 0) > 0 ? beat.violet.start : null;
+        cursorTimes.aquaSeconds =
+          beat.aqua && (beat.aquaGain ?? 0) > 0 ? beat.aqua.start : null;
+        cursorTimes.redSeconds =
+          beat.red && (beat.redGain ?? 0) > 0 ? beat.red.start : null;
+        cursorTimes.limeSeconds =
+          beat.lime && (beat.limeGain ?? 0) > 0 ? beat.lime.start : null;
+      }
     } else if (isSingleMulti) {
       cursorTimes.goldSeconds =
         beat.gold && (beat.goldGain ?? 0) > 0 ? beat.gold.start : null;
       if (isSingleQuad) {
         cursorTimes.pinkSeconds =
           beat.pink && (beat.pinkGain ?? 0) > 0 ? beat.pink.start : null;
+      }
+      if (this.singleVoiceCount >= 5) {
+        cursorTimes.violetSeconds =
+          beat.violet && (beat.violetGain ?? 0) > 0 ? beat.violet.start : null;
+      }
+      if (this.singleVoiceCount >= 6) {
+        cursorTimes.redSeconds =
+          beat.red && (beat.redGain ?? 0) > 0 ? beat.red.start : null;
+      }
+      if (this.singleVoiceCount >= 7) {
+        cursorTimes.limeSeconds =
+          beat.lime && (beat.limeGain ?? 0) > 0 ? beat.lime.start : null;
+      }
+      if (this.singleVoiceCount >= 8) {
+        cursorTimes.aquaSeconds =
+          beat.aqua && (beat.aquaGain ?? 0) > 0 ? beat.aqua.start : null;
       }
     }
     this.onBeat?.(this.currentIndex, beat, cursorTimes);
@@ -1396,13 +1878,54 @@ export class AutocanonizerController {
             isSingleQuad && beat.pink && (beat.pinkGain ?? 0) > 0
               ? beat.pink.which
               : null;
+          this.extraFinishOutIndices = {
+            violet:
+              this.singleVoiceCount >= 5 &&
+              beat.violet &&
+              (beat.violetGain ?? 0) > 0
+                ? beat.violet.which
+                : null,
+            red:
+              this.singleVoiceCount >= 6 && beat.red && (beat.redGain ?? 0) > 0
+                ? beat.red.which
+                : null,
+            lime:
+              this.singleVoiceCount >= 7 &&
+              beat.lime &&
+              (beat.limeGain ?? 0) > 0
+                ? beat.lime.which
+                : null,
+            aqua:
+              this.singleVoiceCount >= 8 &&
+              beat.aqua &&
+              (beat.aquaGain ?? 0) > 0
+                ? beat.aqua.which
+                : null,
+          };
+          const keepExtras = new Set<AutocanonizerOctupleExtraKey>();
+          (
+            Object.entries(this.extraFinishOutIndices) as Array<
+              [AutocanonizerOctupleExtraKey, number | null]
+            >
+          ).forEach(([key, idx]) => {
+            if (idx !== null) {
+              keepExtras.add(key);
+            }
+          });
           this.player.stopMain(
             this.tertiaryIndex !== null,
             this.quaternaryIndex !== null,
+            keepExtras,
           );
         } else {
           this.tertiaryIndex = null;
           this.quaternaryIndex = null;
+          this.extraFinishOutIndices = {
+            violet: null,
+            red: null,
+            lime: null,
+            aqua: null,
+          };
           this.player.stopMain();
         }
         this.tickSecondary();
@@ -1424,10 +1947,17 @@ export class AutocanonizerController {
     const isSingleSong = this.otherBeats.length === 0;
     const isSingleMulti = isSingleSong && this.singleVoiceCount >= 3;
     const isSingleQuad = isSingleSong && this.singleVoiceCount >= 4;
+    const hasExtraFinishOut =
+      this.extraFinishOutIndices.violet !== null ||
+      this.extraFinishOutIndices.red !== null ||
+      this.extraFinishOutIndices.lime !== null ||
+      this.extraFinishOutIndices.aqua !== null;
     if (
       !this.quadMode &&
       isSingleMulti &&
-      (this.tertiaryIndex !== null || this.quaternaryIndex !== null)
+      (this.tertiaryIndex !== null ||
+        this.quaternaryIndex !== null ||
+        hasExtraFinishOut)
     ) {
       if (!this.player || !this.beats.length) {
         this.stop();
@@ -1447,7 +1977,34 @@ export class AutocanonizerController {
         this.quaternaryIndex < this.beats.length
           ? this.beats[this.quaternaryIndex]
           : null;
-      if (!otherBeat && !goldBeat && !pinkBeat) {
+      const extraBeats: Record<
+        AutocanonizerOctupleExtraKey,
+        CanonizerBeat | null
+      > = {
+        violet:
+          this.extraFinishOutIndices.violet !== null &&
+          this.extraFinishOutIndices.violet < this.beats.length
+            ? this.beats[this.extraFinishOutIndices.violet]
+            : null,
+        red:
+          this.extraFinishOutIndices.red !== null &&
+          this.extraFinishOutIndices.red < this.beats.length
+            ? this.beats[this.extraFinishOutIndices.red]
+            : null,
+        lime:
+          this.extraFinishOutIndices.lime !== null &&
+          this.extraFinishOutIndices.lime < this.beats.length
+            ? this.beats[this.extraFinishOutIndices.lime]
+            : null,
+        aqua:
+          this.extraFinishOutIndices.aqua !== null &&
+          this.extraFinishOutIndices.aqua < this.beats.length
+            ? this.beats[this.extraFinishOutIndices.aqua]
+            : null,
+      };
+      const firstExtraBeat =
+        extraBeats.violet ?? extraBeats.red ?? extraBeats.lime ?? extraBeats.aqua;
+      if (!otherBeat && !goldBeat && !pinkBeat && !firstExtraBeat) {
         this.stop();
         this.onEnded?.();
         return;
@@ -1456,19 +2013,34 @@ export class AutocanonizerController {
         otherBeat,
         goldBeat,
         pinkBeat,
+        extraBeats,
       );
+      const forcedExtras: Partial<
+        Record<AutocanonizerOctupleExtraKey, number | null>
+      > = {
+        violet: extraBeats.violet ? this.extraFinishOutIndices.violet : null,
+        red: extraBeats.red ? this.extraFinishOutIndices.red : null,
+        lime: extraBeats.lime ? this.extraFinishOutIndices.lime : null,
+        aqua: extraBeats.aqua ? this.extraFinishOutIndices.aqua : null,
+      };
       this.viz.setFinishOutIndices(
         otherBeat ? this.secondaryIndex : null,
         goldBeat ? this.tertiaryIndex : null,
         pinkBeat ? this.quaternaryIndex : null,
+        forcedExtras,
       );
       const finalMainStart = this.beats[this.beats.length - 1]?.start ?? 0;
-      const activeBeat = (otherBeat ?? goldBeat ?? pinkBeat)!;
+      const activeBeat = (otherBeat ?? goldBeat ?? pinkBeat ?? firstExtraBeat)!;
       const activeIndex = otherBeat
         ? this.secondaryIndex
         : goldBeat
           ? this.tertiaryIndex!
-          : this.quaternaryIndex!;
+          : pinkBeat
+            ? this.quaternaryIndex!
+            : (forcedExtras.violet ??
+              forcedExtras.red ??
+              forcedExtras.lime ??
+              forcedExtras.aqua)!;
       const cursorTimes: AutocanonizerCursorTimes = {
         mainSeconds: finalMainStart,
         otherSeconds: otherBeat ? otherBeat.start : finalMainStart,
@@ -1476,6 +2048,24 @@ export class AutocanonizerController {
       };
       if (isSingleQuad) {
         cursorTimes.pinkSeconds = pinkBeat ? pinkBeat.start : null;
+      }
+      if (this.singleVoiceCount >= 5) {
+        cursorTimes.violetSeconds = extraBeats.violet
+          ? extraBeats.violet.start
+          : null;
+      }
+      if (this.singleVoiceCount >= 6) {
+        cursorTimes.redSeconds = extraBeats.red ? extraBeats.red.start : null;
+      }
+      if (this.singleVoiceCount >= 7) {
+        cursorTimes.limeSeconds = extraBeats.lime
+          ? extraBeats.lime.start
+          : null;
+      }
+      if (this.singleVoiceCount >= 8) {
+        cursorTimes.aquaSeconds = extraBeats.aqua
+          ? extraBeats.aqua.start
+          : null;
       }
       this.onBeat?.(activeIndex, activeBeat, cursorTimes);
       if (otherBeat) {
@@ -1492,6 +2082,13 @@ export class AutocanonizerController {
           this.quaternaryIndex! + 1 < this.beats.length
             ? this.quaternaryIndex! + 1
             : null;
+      }
+      for (const key of ["violet", "red", "lime", "aqua"] as const) {
+        if (extraBeats[key]) {
+          const curIdx = this.extraFinishOutIndices[key]!;
+          this.extraFinishOutIndices[key] =
+            curIdx + 1 < this.beats.length ? curIdx + 1 : null;
+        }
       }
       const nextDelayMs = Math.max(0, delay * 1000);
       this.timerId = backgroundSetTimeout(
@@ -1525,6 +2122,18 @@ export class AutocanonizerController {
     }
     if (isSingleQuad) {
       cursorTimes.pinkSeconds = null;
+    }
+    if (isSingleSong && this.singleVoiceCount >= 5) {
+      cursorTimes.violetSeconds = null;
+    }
+    if (isSingleSong && this.singleVoiceCount >= 6) {
+      cursorTimes.redSeconds = null;
+    }
+    if (isSingleSong && this.singleVoiceCount >= 7) {
+      cursorTimes.limeSeconds = null;
+    }
+    if (isSingleSong && this.singleVoiceCount >= 8) {
+      cursorTimes.aquaSeconds = null;
     }
     this.onBeat?.(this.secondaryIndex, beat, cursorTimes);
     this.secondaryIndex += 1;
@@ -1722,6 +2331,17 @@ function pickSectionDelta(
   return pickFrom(false) ?? 0;
 }
 
+function clearOctupleExtraFields(beat: BeatWithSim) {
+  beat.violet = undefined;
+  beat.violetGain = undefined;
+  beat.aqua = undefined;
+  beat.aquaGain = undefined;
+  beat.red = undefined;
+  beat.redGain = undefined;
+  beat.lime = undefined;
+  beat.limeGain = undefined;
+}
+
 /**
  * Pairs every beat of `mainBeats` with a beat in `otherBeats` according to the
  * selected alignment mode and applies seam ducking across discontinuous jumps.
@@ -1736,6 +2356,7 @@ function applyDualAlignment(
     beat.pinkGain = undefined;
     beat.gold = undefined;
     beat.goldGain = undefined;
+    clearOctupleExtraFields(beat);
   }
   const featuresA = extractTrackBeatFeatures(mainBeats);
   const featuresB = extractTrackBeatFeatures(otherBeats);
@@ -1877,6 +2498,9 @@ function applyQuadAlignment(
   otherBeats: BeatWithSim[],
   branchMode: AutocanonizerQuadBranchMode,
 ) {
+  for (const beat of mainBeats) {
+    clearOctupleExtraFields(beat);
+  }
   const featuresA = extractTrackBeatFeatures(mainBeats);
   const featuresB = extractTrackBeatFeatures(otherBeats);
   const { indexMap: syncedOtherIndices, matchedMask } = buildCoverSyncIndexMap(
@@ -1908,44 +2532,27 @@ function applyQuadAlignment(
   );
 
   if (branchMode === "synced") {
-    // Synced mode: Gold mirrors Green's section-level canon offsets inside Song 2.
-    const sections = new Map<number, BeatWithSim[]>();
-    for (const beat of mainBeats) {
-      const list = sections.get(beat.section) ?? [];
-      list.push(beat);
-      sections.set(beat.section, list);
-    }
-    for (const [, list] of sections) {
-      if (!list.length) {
-        continue;
-      }
-      const counter = new Map<number, number>();
-      let matchedCanonCount = 0;
-      for (const beat of list) {
-        const canonIdx = beat.other.which;
-        if (matchedMask[canonIdx]) {
-          matchedCanonCount += 1;
+    const sections = groupBeatsBySection(mainBeats);
+    projectSectionBranchToOtherSong(
+      mainBeats,
+      sections,
+      otherBeats,
+      syncedOtherIndices,
+      matchedMask,
+      maxOtherIndex,
+      (beat) => beat.other,
+      (beat) => beat.otherGain,
+      (beat) => beat.gold,
+      (beat, target, gain) => {
+        beat.gold = target;
+        beat.goldGain = gain;
+      },
+      (beat, gain) => {
+        if ((beat.goldGain ?? 0) > 0) {
+          beat.goldGain = gain;
         }
-        const syncedTarget = syncedOtherIndices[canonIdx] ?? 0;
-        const delta = beat.which - syncedTarget;
-        counter.set(delta, (counter.get(delta) ?? 0) + 1);
-      }
-      const bestDelta = pickSectionDelta(
-        list,
-        counter,
-        maxOtherIndex,
-        syncedOtherIndices,
-        -1,
-      );
-      const sectionSolo = matchedCanonCount === 0;
-      for (const beat of list) {
-        const rawIdx = beat.which - bestDelta;
-        const inBounds = rawIdx >= 0 && rawIdx <= maxOtherIndex;
-        const clampedIdx = Math.max(0, Math.min(maxOtherIndex, rawIdx));
-        beat.gold = otherBeats[clampedIdx];
-        beat.goldGain = !sectionSolo && inBounds ? 1 : 0;
-      }
-    }
+      },
+    );
   } else {
     // Independent mode: Song 2 builds its own vanilla canon and Gold follows it.
     calculateNearestNeighbors(otherBeats);
@@ -1954,6 +2561,225 @@ function applyQuadAlignment(
       beat.gold = beat.pink?.other ?? otherBeats[0];
       beat.goldGain = beat.pinkGain ?? 1;
     }
+    applyStreamSeamDucking(
+      mainBeats,
+      (beat) => beat.gold,
+      (beat, gain) => {
+        if ((beat.goldGain ?? 0) > 0) {
+          beat.goldGain = gain;
+        }
+      },
+    );
+  }
+}
+
+/**
+ * Configures 8-voice octuple (4+4) canon targets on `mainBeats`:
+ * - Song 1: Blue (`beat`), Green (`beat.other`), Violet (`beat.violet`), Aqua (`beat.aqua`)
+ * - Song 2: Pink (DTW-synced to Blue), Gold (`beat.gold`), Red (`beat.red`), Lime (`beat.lime`)
+ */
+function applyOctupleAlignment(
+  mainBeats: BeatWithSim[],
+  otherBeats: BeatWithSim[],
+  branchMode: AutocanonizerQuadBranchMode,
+) {
+  const featuresA = extractTrackBeatFeatures(mainBeats);
+  const featuresB = extractTrackBeatFeatures(otherBeats);
+  const { indexMap: syncedOtherIndices, matchedMask } = buildCoverSyncIndexMap(
+    featuresA,
+    featuresB,
+    mainBeats.length,
+    otherBeats.length,
+  );
+  const maxOtherIndex = otherBeats.length - 1;
+
+  // Song 1 plays its own 4-voice canon (Blue + Green + Violet + Aqua).
+  const mainDistMatrix = calculateNearestNeighbors(mainBeats);
+  foldBySection(mainBeats);
+  assignRunnerUpBranches(mainBeats, mainDistMatrix, [
+    {
+      minSections: 3,
+      requiresPriorActive: false,
+      isExcluded: (beat, cand) =>
+        cand.section === beat.section || cand.section === beat.other.section,
+      getTarget: (beat) => beat.violet,
+      getGain: (beat) => beat.violetGain ?? 0,
+      assign: (beat, target, gain) => {
+        beat.violet = target;
+        beat.violetGain = gain;
+      },
+      setGain: (beat, gain) => {
+        beat.violetGain = gain;
+      },
+    },
+    {
+      minSections: 4,
+      requiresPriorActive: true,
+      hasPriorActive: (list) => list.some((b) => (b.violetGain ?? 0) > 0),
+      isExcluded: (beat, cand) =>
+        cand.section === beat.section ||
+        cand.section === beat.other.section ||
+        cand.section === beat.violet?.section,
+      getTarget: (beat) => beat.aqua,
+      getGain: (beat) => beat.aquaGain ?? 0,
+      assign: (beat, target, gain) => {
+        beat.aqua = target;
+        beat.aquaGain = gain;
+      },
+      setGain: (beat, gain) => {
+        beat.aquaGain = gain;
+      },
+    },
+  ]);
+
+  // Pink stays structurally synced to Song 1's Blue cursor, muting during unmatched sections.
+  for (let i = 0; i < mainBeats.length; i += 1) {
+    const beat = mainBeats[i];
+    beat.pink = otherBeats[syncedOtherIndices[i] ?? 0];
+    beat.pinkGain = matchedMask[i] ? 1 : 0;
+  }
+  applyStreamSeamDucking(
+    mainBeats,
+    (beat) => beat.pink,
+    (beat, gain) => {
+      if ((beat.pinkGain ?? 0) > 0) {
+        beat.pinkGain = gain;
+      }
+    },
+  );
+
+  if (branchMode === "synced") {
+    const sections = groupBeatsBySection(mainBeats);
+    projectSectionBranchToOtherSong(
+      mainBeats,
+      sections,
+      otherBeats,
+      syncedOtherIndices,
+      matchedMask,
+      maxOtherIndex,
+      (beat) => beat.other,
+      (beat) => beat.otherGain,
+      (beat) => beat.gold,
+      (beat, target, gain) => {
+        beat.gold = target;
+        beat.goldGain = gain;
+      },
+      (beat, gain) => {
+        if ((beat.goldGain ?? 0) > 0) {
+          beat.goldGain = gain;
+        }
+      },
+    );
+    projectSectionBranchToOtherSong(
+      mainBeats,
+      sections,
+      otherBeats,
+      syncedOtherIndices,
+      matchedMask,
+      maxOtherIndex,
+      (beat) => beat.violet,
+      (beat) => beat.violetGain ?? 0,
+      (beat) => beat.red,
+      (beat, target, gain) => {
+        beat.red = target;
+        beat.redGain = gain;
+      },
+      (beat, gain) => {
+        if ((beat.redGain ?? 0) > 0) {
+          beat.redGain = gain;
+        }
+      },
+    );
+    projectSectionBranchToOtherSong(
+      mainBeats,
+      sections,
+      otherBeats,
+      syncedOtherIndices,
+      matchedMask,
+      maxOtherIndex,
+      (beat) => beat.aqua,
+      (beat) => beat.aquaGain ?? 0,
+      (beat) => beat.lime,
+      (beat, target, gain) => {
+        beat.lime = target;
+        beat.limeGain = gain;
+      },
+      (beat, gain) => {
+        if ((beat.limeGain ?? 0) > 0) {
+          beat.limeGain = gain;
+        }
+      },
+    );
+    return;
+  }
+
+  // Independent mode: Song 2 builds its own 4-voice canon and Gold/Red/Lime follow it.
+  const otherDistMatrix = calculateNearestNeighbors(otherBeats);
+  foldBySection(otherBeats);
+  assignRunnerUpBranches(otherBeats, otherDistMatrix, [
+    {
+      minSections: 3,
+      requiresPriorActive: false,
+      isExcluded: (beat, cand) =>
+        cand.section === beat.section || cand.section === beat.other.section,
+      getTarget: (beat) => beat.violet,
+      getGain: (beat) => beat.violetGain ?? 0,
+      assign: (beat, target, gain) => {
+        beat.violet = target;
+        beat.violetGain = gain;
+      },
+      setGain: (beat, gain) => {
+        beat.violetGain = gain;
+      },
+    },
+    {
+      minSections: 4,
+      requiresPriorActive: true,
+      hasPriorActive: (list) => list.some((b) => (b.violetGain ?? 0) > 0),
+      isExcluded: (beat, cand) =>
+        cand.section === beat.section ||
+        cand.section === beat.other.section ||
+        cand.section === beat.violet?.section,
+      getTarget: (beat) => beat.aqua,
+      getGain: (beat) => beat.aquaGain ?? 0,
+      assign: (beat, target, gain) => {
+        beat.aqua = target;
+        beat.aquaGain = gain;
+      },
+      setGain: (beat, gain) => {
+        beat.aquaGain = gain;
+      },
+    },
+  ]);
+
+  for (const beat of mainBeats) {
+    const pinkGain = beat.pinkGain ?? 0;
+    const pinkTarget = beat.pink;
+    if (!pinkTarget || pinkGain === 0) {
+      beat.gold = otherBeats[0];
+      beat.goldGain = 0;
+      beat.red = otherBeats[0];
+      beat.redGain = 0;
+      beat.lime = otherBeats[0];
+      beat.limeGain = 0;
+      continue;
+    }
+    beat.gold = pinkTarget.other ?? otherBeats[0];
+    beat.goldGain = pinkGain;
+    const redTarget = pinkTarget.violet;
+    const redSourceGain = pinkTarget.violetGain ?? 0;
+    beat.red = redTarget ?? otherBeats[0];
+    beat.redGain =
+      redTarget && redSourceGain > 0
+        ? Math.min(pinkGain, redSourceGain)
+        : 0;
+    const limeTarget = pinkTarget.aqua;
+    const limeSourceGain = pinkTarget.aquaGain ?? 0;
+    beat.lime = limeTarget ?? otherBeats[0];
+    beat.limeGain =
+      limeTarget && limeSourceGain > 0
+        ? Math.min(pinkGain, limeSourceGain)
+        : 0;
   }
 
   applyStreamSeamDucking(
@@ -1965,6 +2791,100 @@ function applyQuadAlignment(
       }
     },
   );
+  applyStreamSeamDucking(
+    mainBeats,
+    (beat) => beat.red,
+    (beat, gain) => {
+      if ((beat.redGain ?? 0) > 0) {
+        beat.redGain = gain;
+      }
+    },
+  );
+  applyStreamSeamDucking(
+    mainBeats,
+    (beat) => beat.lime,
+    (beat, gain) => {
+      if ((beat.limeGain ?? 0) > 0) {
+        beat.limeGain = gain;
+      }
+    },
+  );
+}
+
+/**
+ * Groups beats into ordered lists keyed by section index.
+ */
+function groupBeatsBySection(beats: BeatWithSim[]): Map<number, BeatWithSim[]> {
+  const sections = new Map<number, BeatWithSim[]>();
+  for (const beat of beats) {
+    const list = sections.get(beat.section) ?? [];
+    list.push(beat);
+    sections.set(beat.section, list);
+  }
+  return sections;
+}
+
+/**
+ * Projects a Song 1 section-level canon branch onto matching sections of Song 2
+ * via `syncedOtherIndices`, muting unmatched or source-muted sections.
+ */
+function projectSectionBranchToOtherSong(
+  mainBeats: BeatWithSim[],
+  sections: Map<number, BeatWithSim[]>,
+  otherBeats: BeatWithSim[],
+  syncedOtherIndices: number[],
+  matchedMask: boolean[],
+  maxOtherIndex: number,
+  getSourceTarget: (beat: BeatWithSim) => CanonizerBeat | undefined,
+  getSourceGain: (beat: BeatWithSim) => number,
+  getAssignedTarget: (beat: BeatWithSim) => CanonizerBeat | undefined,
+  assignTarget: (beat: BeatWithSim, target: CanonizerBeat, gain: number) => void,
+  setGain: (beat: BeatWithSim, gain: number) => void,
+) {
+  for (const [, list] of sections) {
+    if (!list.length) {
+      continue;
+    }
+    const sourceActive = list.some(
+      (b) => Boolean(getSourceTarget(b)) && getSourceGain(b) > 0,
+    );
+    if (!sourceActive) {
+      for (const beat of list) {
+        assignTarget(beat, otherBeats[0], 0);
+      }
+      continue;
+    }
+    const counter = new Map<number, number>();
+    let matchedCanonCount = 0;
+    for (const beat of list) {
+      const sourceTarget = getSourceTarget(beat);
+      if (!sourceTarget) {
+        continue;
+      }
+      const canonIdx = sourceTarget.which;
+      if (matchedMask[canonIdx]) {
+        matchedCanonCount += 1;
+      }
+      const syncedTarget = syncedOtherIndices[canonIdx] ?? 0;
+      const delta = beat.which - syncedTarget;
+      counter.set(delta, (counter.get(delta) ?? 0) + 1);
+    }
+    const bestDelta = pickSectionDelta(
+      list,
+      counter,
+      maxOtherIndex,
+      syncedOtherIndices,
+      -1,
+    );
+    const sectionSolo = matchedCanonCount === 0;
+    for (const beat of list) {
+      const rawIdx = beat.which - bestDelta;
+      const inBounds = rawIdx >= 0 && rawIdx <= maxOtherIndex;
+      const clampedIdx = Math.max(0, Math.min(maxOtherIndex, rawIdx));
+      assignTarget(beat, otherBeats[clampedIdx], !sectionSolo && inBounds ? 1 : 0);
+    }
+  }
+  applyStreamSeamDucking(mainBeats, getAssignedTarget, setGain);
 }
 
 /**
@@ -2019,15 +2939,58 @@ function getSectionIndex(beat: QuantumBase) {
   return current?.which ?? 0;
 }
 
-function calculateNearestNeighbors(beats: BeatWithSim[]) {
-  for (const beat of beats) {
+/**
+ * Computes a directed pairwise beat distance matrix when beat count is within
+ * the fast lookup threshold, returning null for very large tracks.
+ */
+function computeBeatDistanceMatrix(beats: BeatWithSim[]): Float64Array | null {
+  const n = beats.length;
+  if (n > 4000) {
+    return null;
+  }
+  const matrix = new Float64Array(n * n);
+  for (let i = 0; i < n; i += 1) {
+    const beat = beats[i];
+    for (let j = 0; j < n; j += 1) {
+      if (i === j) {
+        matrix[i * n + j] = Number.POSITIVE_INFINITY;
+      } else {
+        matrix[i * n + j] = compareBeats(beat, beats[j]);
+      }
+    }
+  }
+  return matrix;
+}
+
+function createBeatDistanceLookup(
+  beats: BeatWithSim[],
+  distMatrix: Float64Array | null,
+): (a: BeatWithSim, b: BeatWithSim) => number {
+  const n = beats.length;
+  return distMatrix
+    ? (a, b) => distMatrix[a.which * n + b.which]
+    : compareBeats;
+}
+
+function calculateNearestNeighbors(beats: BeatWithSim[]): Float64Array | null {
+  const n = beats.length;
+  const distMatrix = n <= 4000 ? new Float64Array(n * n) : null;
+  for (let i = 0; i < n; i += 1) {
+    const beat = beats[i];
     let best: BeatWithSim | null = null;
     let bestDistance = Number.POSITIVE_INFINITY;
-    for (const other of beats) {
+    for (let j = 0; j < n; j += 1) {
+      const other = beats[j];
       if (beat === other) {
+        if (distMatrix) {
+          distMatrix[i * n + j] = Number.POSITIVE_INFINITY;
+        }
         continue;
       }
       const distance = compareBeats(beat, other);
+      if (distMatrix) {
+        distMatrix[i * n + j] = distance;
+      }
       if (distance > 0 && distance < bestDistance) {
         bestDistance = distance;
         best = other;
@@ -2036,6 +2999,7 @@ function calculateNearestNeighbors(beats: BeatWithSim[]) {
     beat.sim = best ?? undefined;
     beat.simDistance = Number.isFinite(bestDistance) ? bestDistance : undefined;
   }
+  return distMatrix;
 }
 
 function compareBeats(a: BeatWithSim, b: BeatWithSim) {
@@ -2131,11 +3095,12 @@ function assignRunnerUpSectionVoice(
   trackMedianSimDist: number,
   isSectionExcluded: (beat: BeatWithSim, cand: BeatWithSim) => boolean,
   assign: (beat: BeatWithSim, target: CanonizerBeat, gain: number) => void,
+  getDistance: (a: BeatWithSim, b: BeatWithSim) => number = compareBeats,
 ) {
   const sectionOtherDists: number[] = [];
   for (const beat of list) {
     if (beat.other !== beat) {
-      const d = compareBeats(beat, beat.other);
+      const d = getDistance(beat, beat.other as BeatWithSim);
       if (Number.isFinite(d)) {
         sectionOtherDists.push(d);
       }
@@ -2153,7 +3118,7 @@ function assignRunnerUpSectionVoice(
       if (cand === beat || isSectionExcluded(beat, cand)) {
         continue;
       }
-      const dist = compareBeats(beat, cand);
+      const dist = getDistance(beat, cand);
       if (Number.isFinite(dist) && dist >= 0 && dist < bestDist) {
         bestDist = dist;
         bestCand = cand;
@@ -2207,7 +3172,7 @@ function assignRunnerUpSectionVoice(
   for (const beat of list) {
     const rawIdx = beat.which - bestDelta;
     if (rawIdx >= 0 && rawIdx < beats.length) {
-      const d = compareBeats(beat, beats[rawIdx]);
+      const d = getDistance(beat, beats[rawIdx]);
       if (Number.isFinite(d)) {
         candDists.push(d);
       }
@@ -2231,19 +3196,27 @@ function assignRunnerUpSectionVoice(
   }
 }
 
-/**
- * Configures Voice 3 (`beat.gold`) and optional Voice 4 (`beat.pink`) for
- * single-song multi-voice mode by picking each section's distinct runner-up
- * matches, muting any section that lacks a distinct, musically similar match.
- */
-function applyMultiVoiceAlignment(beats: BeatWithSim[], voiceCount: 3 | 4) {
-  const sections = new Map<number, BeatWithSim[]>();
-  for (const beat of beats) {
-    const list = sections.get(beat.section) ?? [];
-    list.push(beat);
-    sections.set(beat.section, list);
-  }
+type RunnerUpBranchSpec = {
+  minSections: number;
+  requiresPriorActive: boolean;
+  hasPriorActive?: (sectionBeats: BeatWithSim[]) => boolean;
+  isExcluded: (beat: BeatWithSim, cand: BeatWithSim) => boolean;
+  getTarget: (beat: BeatWithSim) => CanonizerBeat | undefined;
+  getGain: (beat: BeatWithSim) => number;
+  assign: (beat: BeatWithSim, target: CanonizerBeat, gain: number) => void;
+  setGain: (beat: BeatWithSim, gain: number) => void;
+};
 
+/**
+ * Assigns an ordered sequence of runner-up section branches onto `beats`,
+ * reusing a cached pairwise beat distance matrix and applying seam ducking.
+ */
+function assignRunnerUpBranches(
+  beats: BeatWithSim[],
+  distMatrix: Float64Array | null,
+  passes: RunnerUpBranchSpec[],
+) {
+  const sections = groupBeatsBySection(beats);
   const allSimDists: number[] = [];
   for (const beat of beats) {
     if (beat.simDistance !== undefined && Number.isFinite(beat.simDistance)) {
@@ -2253,93 +3226,210 @@ function applyMultiVoiceAlignment(beats: BeatWithSim[], voiceCount: 3 | 4) {
   const trackMedianSimDist = allSimDists.length
     ? medianNumber(allSimDists)
     : Number.POSITIVE_INFINITY;
+  const getDistance = createBeatDistanceLookup(beats, distMatrix);
 
-  // Pass 1: assign Gold excluding own section and Voice 2's matched section.
-  if (sections.size < 3) {
-    for (const beat of beats) {
-      beat.gold = beat;
-      beat.goldGain = 0;
+  for (const pass of passes) {
+    if (sections.size < pass.minSections) {
+      for (const beat of beats) {
+        pass.assign(beat, beat, 0);
+      }
+      continue;
     }
-  } else {
     for (const [, list] of sections) {
       if (!list.length) {
+        continue;
+      }
+      if (
+        pass.requiresPriorActive &&
+        pass.hasPriorActive &&
+        !pass.hasPriorActive(list)
+      ) {
+        for (const beat of list) {
+          pass.assign(beat, beat, 0);
+        }
         continue;
       }
       assignRunnerUpSectionVoice(
         beats,
         list,
         trackMedianSimDist,
-        (beat, cand) =>
-          cand.section === beat.section || cand.section === beat.other.section,
-        (beat, target, gain) => {
-          beat.gold = target;
-          beat.goldGain = gain;
-        },
+        pass.isExcluded,
+        pass.assign,
+        getDistance,
       );
     }
-    applyStreamSeamDucking(
-      beats,
-      (beat) => beat.gold,
-      (beat, gain) => {
-        if ((beat.goldGain ?? 0) > 0) {
-          beat.goldGain = gain;
-        }
-      },
-    );
-  }
-
-  if (voiceCount < 4) {
-    for (const beat of beats) {
-      beat.pink = undefined;
-      beat.pinkGain = undefined;
-    }
-    return;
-  }
-
-  // Pass 2: assign Pink excluding own, Green, and Gold sections (or mute if Gold muted).
-  if (sections.size < 4) {
-    for (const beat of beats) {
-      beat.pink = beat;
-      beat.pinkGain = 0;
-    }
-    return;
-  }
-
-  for (const [, list] of sections) {
-    if (!list.length) {
-      continue;
-    }
-    if (!list.some((b) => (b.goldGain ?? 0) > 0)) {
-      for (const beat of list) {
-        beat.pink = beat;
-        beat.pinkGain = 0;
+    applyStreamSeamDucking(beats, pass.getTarget, (beat, gain) => {
+      if (pass.getGain(beat) > 0) {
+        pass.setGain(beat, gain);
       }
-      continue;
-    }
-    assignRunnerUpSectionVoice(
-      beats,
-      list,
-      trackMedianSimDist,
-      (beat, cand) =>
+    });
+  }
+}
+
+/**
+ * Configures runner-up single-song voices 3–8 (`gold`, `pink`, `violet`,
+ * `red`, `lime`, `aqua`) by picking each section's distinct runner-up matches,
+ * muting any voice when a section lacks a distinct, musically similar match.
+ */
+function applyMultiVoiceAlignment(
+  beats: BeatWithSim[],
+  voiceCount: AutocanonizerSingleVoiceCount,
+  distMatrix: Float64Array | null = null,
+) {
+  if (voiceCount < 3) {
+    return;
+  }
+  const passes: RunnerUpBranchSpec[] = [
+    {
+      minSections: 3,
+      requiresPriorActive: false,
+      isExcluded: (beat, cand) =>
+        cand.section === beat.section || cand.section === beat.other.section,
+      getTarget: (beat) => beat.gold,
+      getGain: (beat) => beat.goldGain ?? 0,
+      assign: (beat, target, gain) => {
+        beat.gold = target;
+        beat.goldGain = gain;
+      },
+      setGain: (beat, gain) => {
+        beat.goldGain = gain;
+      },
+    },
+  ];
+  if (voiceCount >= 4) {
+    passes.push({
+      minSections: 4,
+      requiresPriorActive: true,
+      hasPriorActive: (list) => list.some((b) => (b.goldGain ?? 0) > 0),
+      isExcluded: (beat, cand) =>
         cand.section === beat.section ||
         cand.section === beat.other.section ||
         cand.section === beat.gold?.section,
-      (beat, target, gain) => {
+      getTarget: (beat) => beat.pink,
+      getGain: (beat) => beat.pinkGain ?? 0,
+      assign: (beat, target, gain) => {
         beat.pink = target;
         beat.pinkGain = gain;
       },
-    );
-  }
-
-  applyStreamSeamDucking(
-    beats,
-    (beat) => beat.pink,
-    (beat, gain) => {
-      if ((beat.pinkGain ?? 0) > 0) {
+      setGain: (beat, gain) => {
         beat.pinkGain = gain;
-      }
-    },
-  );
+      },
+    });
+  }
+  if (voiceCount >= 5) {
+    passes.push({
+      minSections: 5,
+      requiresPriorActive: true,
+      hasPriorActive: (list) => list.some((b) => (b.pinkGain ?? 0) > 0),
+      isExcluded: (beat, cand) =>
+        cand.section === beat.section ||
+        cand.section === beat.other.section ||
+        cand.section === beat.gold?.section ||
+        cand.section === beat.pink?.section,
+      getTarget: (beat) => beat.violet,
+      getGain: (beat) => beat.violetGain ?? 0,
+      assign: (beat, target, gain) => {
+        beat.violet = target;
+        beat.violetGain = gain;
+      },
+      setGain: (beat, gain) => {
+        beat.violetGain = gain;
+      },
+    });
+  }
+  if (voiceCount >= 6) {
+    passes.push({
+      minSections: 6,
+      requiresPriorActive: true,
+      hasPriorActive: (list) => list.some((b) => (b.violetGain ?? 0) > 0),
+      isExcluded: (beat, cand) =>
+        cand.section === beat.section ||
+        cand.section === beat.other.section ||
+        cand.section === beat.gold?.section ||
+        cand.section === beat.pink?.section ||
+        cand.section === beat.violet?.section,
+      getTarget: (beat) => beat.red,
+      getGain: (beat) => beat.redGain ?? 0,
+      assign: (beat, target, gain) => {
+        beat.red = target;
+        beat.redGain = gain;
+      },
+      setGain: (beat, gain) => {
+        beat.redGain = gain;
+      },
+    });
+  }
+  if (voiceCount >= 7) {
+    passes.push({
+      minSections: 7,
+      requiresPriorActive: true,
+      hasPriorActive: (list) => list.some((b) => (b.redGain ?? 0) > 0),
+      isExcluded: (beat, cand) =>
+        cand.section === beat.section ||
+        cand.section === beat.other.section ||
+        cand.section === beat.gold?.section ||
+        cand.section === beat.pink?.section ||
+        cand.section === beat.violet?.section ||
+        cand.section === beat.red?.section,
+      getTarget: (beat) => beat.lime,
+      getGain: (beat) => beat.limeGain ?? 0,
+      assign: (beat, target, gain) => {
+        beat.lime = target;
+        beat.limeGain = gain;
+      },
+      setGain: (beat, gain) => {
+        beat.limeGain = gain;
+      },
+    });
+  }
+  if (voiceCount >= 8) {
+    passes.push({
+      minSections: 8,
+      requiresPriorActive: true,
+      hasPriorActive: (list) => list.some((b) => (b.limeGain ?? 0) > 0),
+      isExcluded: (beat, cand) =>
+        cand.section === beat.section ||
+        cand.section === beat.other.section ||
+        cand.section === beat.gold?.section ||
+        cand.section === beat.pink?.section ||
+        cand.section === beat.violet?.section ||
+        cand.section === beat.red?.section ||
+        cand.section === beat.lime?.section,
+      getTarget: (beat) => beat.aqua,
+      getGain: (beat) => beat.aquaGain ?? 0,
+      assign: (beat, target, gain) => {
+        beat.aqua = target;
+        beat.aquaGain = gain;
+      },
+      setGain: (beat, gain) => {
+        beat.aquaGain = gain;
+      },
+    });
+  }
+  assignRunnerUpBranches(beats, distMatrix, passes);
+
+  for (const beat of beats) {
+    if (voiceCount < 4) {
+      beat.pink = undefined;
+      beat.pinkGain = undefined;
+    }
+    if (voiceCount < 5) {
+      beat.violet = undefined;
+      beat.violetGain = undefined;
+    }
+    if (voiceCount < 6) {
+      beat.red = undefined;
+      beat.redGain = undefined;
+    }
+    if (voiceCount < 7) {
+      beat.lime = undefined;
+      beat.limeGain = undefined;
+    }
+    if (voiceCount < 8) {
+      beat.aqua = undefined;
+      beat.aquaGain = undefined;
+    }
+  }
 }
 
 function assignNormalizedVolumes(beats: BeatWithSim[]) {
