@@ -18,12 +18,15 @@ import { setLoadingStep, showToast } from "./ui";
 export type BpmMultiplier = 0.5 | 1 | 2;
 
 export const BPM_MULTIPLIER_OPTIONS: readonly BpmMultiplier[] = [0.5, 1, 2];
+export const MIN_FORCED_BPM = 20;
+export const MAX_FORCED_BPM = 300;
 
 export type PendingReanalyze = {
   jobId: string;
   trackId: string | null;
   currentTempoBpm: number | null;
   currentMultiplier: BpmMultiplier;
+  currentForcedBpm: number | null;
   bpmLocked: boolean;
   adminKey: string | null;
 };
@@ -41,6 +44,26 @@ export function normalizeBpmMultiplier(value: unknown): BpmMultiplier {
     }
   }
   return 1;
+}
+
+/**
+ * Validates and rounds a forced steady BPM value within [MIN_FORCED_BPM, MAX_FORCED_BPM].
+ */
+export function normalizeForcedBpm(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return null;
+  }
+  if (value < MIN_FORCED_BPM || value > MAX_FORCED_BPM) {
+    return null;
+  }
+  return Math.round(value * 1000) / 1000;
+}
+
+/**
+ * Formats a forced steady BPM number without trailing fractional zeros.
+ */
+export function formatForcedBpm(bpm: number): string {
+  return String(Number(bpm.toFixed(3)));
 }
 
 /**
@@ -76,6 +99,7 @@ export function getPendingReanalyze(): PendingReanalyze | null {
     trackId: state.lastTrackId,
     currentTempoBpm: state.trackTempoBpm,
     currentMultiplier: normalizeBpmMultiplier(state.trackBpmMultiplier),
+    currentForcedBpm: normalizeForcedBpm(state.trackForcedBpm),
     bpmLocked: Boolean(state.trackBpmLocked),
     adminKey: getAdminKey(),
   };
@@ -87,14 +111,26 @@ export function getPendingReanalyze(): PendingReanalyze | null {
 export async function performReanalyze(
   context: AppContext,
   pending: PendingReanalyze,
-  next: { bpmMultiplier?: BpmMultiplier; bpmLocked?: boolean },
+  next: { bpmMultiplier?: BpmMultiplier; forcedBpm?: number | null; bpmLocked?: boolean },
 ): Promise<boolean> {
-  if (next.bpmMultiplier === undefined && next.bpmLocked === undefined) {
+  const hasBpmChange = next.bpmMultiplier !== undefined || next.forcedBpm !== undefined;
+  if (!hasBpmChange && next.bpmLocked === undefined) {
     return false;
   }
 
-  const requestPayload: { bpm_multiplier?: BpmMultiplier; bpm_locked?: boolean } = {};
-  if (next.bpmMultiplier !== undefined) {
+  const requestPayload: {
+    bpm_multiplier?: BpmMultiplier;
+    forced_bpm?: number | null;
+    bpm_locked?: boolean;
+  } = {};
+  if (next.forcedBpm !== undefined) {
+    requestPayload.forced_bpm = next.forcedBpm;
+    if (next.forcedBpm !== null) {
+      requestPayload.bpm_multiplier = next.bpmMultiplier ?? 1;
+    } else if (next.bpmMultiplier !== undefined) {
+      requestPayload.bpm_multiplier = next.bpmMultiplier;
+    }
+  } else if (next.bpmMultiplier !== undefined) {
     requestPayload.bpm_multiplier = next.bpmMultiplier;
   }
   if (next.bpmLocked !== undefined) {
@@ -111,7 +147,7 @@ export async function performReanalyze(
     const stillViewingJob = liveState.lastJobId === pending.jobId;
 
     // Lock-only update: update the store flag without interrupting playback or re-polling.
-    if (next.bpmMultiplier === undefined) {
+    if (!hasBpmChange) {
       const nextLocked = Boolean(response?.bpm_locked ?? next.bpmLocked);
       if (stillViewingJob) {
         useAppStore.setState({ trackBpmLocked: nextLocked });
@@ -143,13 +179,17 @@ export async function performReanalyze(
     discardCustomAnchorEdit(context);
     context.engine.clearDeletedEdges();
     context.jukebox?.setSelectedEdge(null);
+    const nextMultiplier: BpmMultiplier =
+      next.forcedBpm != null ? 1 : (next.bpmMultiplier ?? 1);
+    const nextForcedBpm = next.forcedBpm ?? null;
     useAppStore.setState({
       analysisLoaded: false,
       vizData: null,
       selectedEdge: null,
       branchStats: null,
       deletedEdgeIds: [],
-      trackBpmMultiplier: next.bpmMultiplier,
+      trackBpmMultiplier: nextMultiplier,
+      trackForcedBpm: nextForcedBpm,
       trackBpmLocked: Boolean(response?.bpm_locked ?? next.bpmLocked ?? pending.bpmLocked),
     });
 

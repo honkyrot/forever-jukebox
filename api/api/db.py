@@ -42,6 +42,7 @@ class Job:
     updated_at: str
     bpm_multiplier: float = 1.0
     bpm_locked: bool = False
+    forced_bpm: Optional[float] = None
 
 
 JOB_SELECT_COLUMNS = (
@@ -50,7 +51,7 @@ JOB_SELECT_COLUMNS = (
     "CASE WHEN s.provider = 'youtube' THEN s.source_id ELSE NULL END AS source_id, "
     "s.provider AS source_provider, s.source_url, "
     "j.progress, s.play_count, j.created_at, j.updated_at, "
-    "j.bpm_multiplier, j.bpm_locked"
+    "j.bpm_multiplier, j.bpm_locked, j.forced_bpm"
 )
 
 TRACKS_BASE_FILTER = """
@@ -78,7 +79,8 @@ def _job_from_row(row: tuple | None) -> Optional[Job]:
     base = row[:12]
     bpm_multiplier = float(row[12]) if len(row) > 12 and row[12] is not None else 1.0
     bpm_locked = bool(row[13]) if len(row) > 13 and row[13] is not None else False
-    return Job(*base, bpm_multiplier=bpm_multiplier, bpm_locked=bpm_locked)
+    forced_bpm = float(row[14]) if len(row) > 14 and row[14] is not None else None
+    return Job(*base, bpm_multiplier=bpm_multiplier, bpm_locked=bpm_locked, forced_bpm=forced_bpm)
 
 
 def _top_track_from_row(row: tuple) -> dict[str, object]:
@@ -574,6 +576,7 @@ def requeue_job_for_reanalysis(
     expected_updated_at: str,
     *,
     bpm_multiplier: float,
+    forced_bpm: Optional[float] = None,
     status: str = "queued",
     progress: int = 25,
     bpm_locked: Optional[bool] = None,
@@ -585,6 +588,7 @@ def requeue_job_for_reanalysis(
         "error = NULL",
         "progress = ?",
         "bpm_multiplier = ?",
+        "forced_bpm = ?",
         "created_at = ?",
         "updated_at = ?",
     ]
@@ -592,6 +596,7 @@ def requeue_job_for_reanalysis(
         status,
         _clamp_progress(progress),
         float(bpm_multiplier),
+        float(forced_bpm) if forced_bpm is not None else None,
         now,
         now,
     ]

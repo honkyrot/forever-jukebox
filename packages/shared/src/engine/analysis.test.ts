@@ -62,6 +62,16 @@ describe("parseAnalysis", () => {
     expect(parsed.track?.artist).toBe("true");
   });
 
+  it("parses optional track.forced_bpm when present and ignores null", () => {
+    const withForced = clone(happyPathAnalysis());
+    (withForced.track as Record<string, unknown>).forced_bpm = 140.5;
+    expect(parseAnalysis(withForced).track?.forced_bpm).toBe(140.5);
+
+    const withNull = clone(happyPathAnalysis());
+    (withNull.track as Record<string, unknown>).forced_bpm = null;
+    expect(parseAnalysis(withNull).track?.forced_bpm).toBeUndefined();
+  });
+
   it("allows missing quantum confidence while requiring segment confidence", () => {
     const payload = clone(happyPathAnalysis());
     delete (payload.beats[0] as { confidence?: number }).confidence;

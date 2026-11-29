@@ -22,6 +22,12 @@ def parse_args() -> argparse.Namespace:
         default=1.0,
         help="Optional beat-grid multiplier (0.5, 1.0, or 2.0).",
     )
+    parser.add_argument(
+        "--forced-bpm",
+        type=float,
+        default=None,
+        help="Optional fixed steady BPM override (20-300).",
+    )
     return parser.parse_args()
 
 
@@ -35,13 +41,21 @@ def main() -> None:
     progress_cb = progress_printer if os.environ.get("ENGINE_PROGRESS") == "true" else None
 
     try:
-        from .analysis import AnalysisError, analyze_audio, normalize_bpm_multiplier
+        from .analysis import (
+            AnalysisError,
+            analyze_audio,
+            normalize_bpm_multiplier,
+            normalize_forced_bpm,
+        )
 
         multiplier = normalize_bpm_multiplier(getattr(args, "bpm_multiplier", 1.0))
+        forced_bpm = normalize_forced_bpm(getattr(args, "forced_bpm", None))
+        kwargs: dict[str, object] = {"progress_cb": progress_cb}
         if multiplier != 1.0:
-            data = analyze_audio(args.input, progress_cb=progress_cb, bpm_multiplier=multiplier)
-        else:
-            data = analyze_audio(args.input, progress_cb=progress_cb)
+            kwargs["bpm_multiplier"] = multiplier
+        if forced_bpm is not None:
+            kwargs["forced_bpm"] = forced_bpm
+        data = analyze_audio(args.input, **kwargs)  # type: ignore[arg-type]
         if args.title:
             data["track"]["title"] = args.title
         if args.artist:

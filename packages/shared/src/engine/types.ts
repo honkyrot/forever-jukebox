@@ -5,6 +5,7 @@ export interface TrackMeta {
   tempo?: number;
   time_signature?: number;
   bpm_multiplier?: number;
+  forced_bpm?: number;
 }
 
 export interface TrackSliceMeta {

@@ -113,6 +113,9 @@ function parseTrackMeta(value: unknown): TrackMeta | undefined {
       "track.bpm_multiplier"
     );
   }
+  if (value.forced_bpm !== undefined && value.forced_bpm !== null) {
+    meta.forced_bpm = assertNumber(value.forced_bpm, "track.forced_bpm");
+  }
   if (value.title !== undefined) {
     meta.title = String(value.title);
   }

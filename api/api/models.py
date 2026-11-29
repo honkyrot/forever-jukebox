@@ -13,6 +13,7 @@ class JobBase(BaseModel):
     created_at: str | None = None
     bpm_multiplier: float = 1.0
     bpm_locked: bool = False
+    forced_bpm: float | None = None
 
 
 class JobProgress(JobBase):
@@ -111,6 +112,7 @@ class TrackMetadataResponse(BaseModel):
 
 class JobReanalyzeRequest(BaseModel):
     bpm_multiplier: float | None = None
+    forced_bpm: float | None = None
     bpm_locked: bool | None = None
 
 

@@ -15,6 +15,7 @@ type AnalysisBase = {
   created_at?: string;
   bpm_multiplier?: number;
   bpm_locked?: boolean;
+  forced_bpm?: number | null;
 };
 
 export type AnalysisInProgress = AnalysisBase & {
@@ -186,6 +187,16 @@ function parseAnalysisResponse(data: unknown): AnalysisResponse | null {
       : undefined;
   const bpmLocked =
     typeof data.bpm_locked === "boolean" ? data.bpm_locked : undefined;
+  let forcedBpm: number | null | undefined;
+  if (
+    typeof data.forced_bpm === "number" &&
+    Number.isFinite(data.forced_bpm) &&
+    data.forced_bpm > 0
+  ) {
+    forcedBpm = data.forced_bpm;
+  } else if (data.forced_bpm === null) {
+    forcedBpm = null;
+  }
   const progress = typeof data.progress === "number" ? data.progress : undefined;
   const message = typeof data.message === "string" ? data.message : undefined;
   if (status === "downloading" || status === "queued" || status === "processing") {
@@ -202,6 +213,7 @@ function parseAnalysisResponse(data: unknown): AnalysisResponse | null {
       created_at: createdAt,
       bpm_multiplier: bpmMultiplier,
       bpm_locked: bpmLocked,
+      forced_bpm: forcedBpm,
     };
   }
   if (status === "failed") {
@@ -213,6 +225,7 @@ function parseAnalysisResponse(data: unknown): AnalysisResponse | null {
       created_at: createdAt,
       bpm_multiplier: bpmMultiplier,
       bpm_locked: bpmLocked,
+      forced_bpm: forcedBpm,
       error: typeof data.error === "string" ? data.error : undefined,
       error_code: typeof data.error_code === "string" ? data.error_code : undefined,
     };
@@ -230,6 +243,7 @@ function parseAnalysisResponse(data: unknown): AnalysisResponse | null {
       created_at: createdAt,
       bpm_multiplier: bpmMultiplier,
       bpm_locked: bpmLocked,
+      forced_bpm: forcedBpm,
       track: isRecord(data.track) ? (data.track as TrackMeta) : undefined,
     };
   }
@@ -243,6 +257,7 @@ function parseAnalysisResponse(data: unknown): AnalysisResponse | null {
       created_at: createdAt,
       bpm_multiplier: bpmMultiplier,
       bpm_locked: bpmLocked,
+      forced_bpm: forcedBpm,
       track: isRecord(data.track) ? (data.track as TrackMeta) : undefined,
     };
   }
@@ -444,11 +459,11 @@ export async function renameTrack(
 }
 
 /**
- * Triggers server-side BPM reanalysis (0.5x/1x/2x) or updates the admin BPM lock for a job.
+ * Triggers server-side BPM reanalysis (0.5x/1x/2x or forced steady BPM) or updates the admin BPM lock for a job.
  */
 export async function reanalyzeJob(
   jobId: string,
-  payload: { bpm_multiplier?: 0.5 | 1 | 2; bpm_locked?: boolean },
+  payload: { bpm_multiplier?: 0.5 | 1 | 2; forced_bpm?: number | null; bpm_locked?: boolean },
   adminKey?: string | null,
 ): Promise<AnalysisResponse | null> {
   const headers: Record<string, string> = {

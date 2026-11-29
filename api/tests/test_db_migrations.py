@@ -128,13 +128,16 @@ class DropJobPathsMigrationTests(unittest.TestCase):
             cols = _job_columns(db_path)
             self.assertIn("bpm_multiplier", cols)
             self.assertIn("bpm_locked", cols)
+            self.assertIn("forced_bpm", cols)
             self.assertIn("0003_job_bpm_reanalysis", _applied_migrations(db_path))
+            self.assertIn("0004_job_forced_bpm", _applied_migrations(db_path))
 
             job = get_job(db_path, "job1")
             self.assertIsNotNone(job)
             assert job is not None
             self.assertEqual(job.bpm_multiplier, 1.0)
             self.assertFalse(job.bpm_locked)
+            self.assertIsNone(job.forced_bpm)
 
     def test_is_idempotent_on_rerun(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

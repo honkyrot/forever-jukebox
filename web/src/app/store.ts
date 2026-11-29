@@ -635,6 +635,7 @@ const createTrackSlice: Slice<
     | "trackDurationSec"
     | "trackBpmMultiplier"
     | "trackBpmLocked"
+    | "trackForcedBpm"
     | "lastPlayCountedJobId"
     | "deleteEligible"
     | "deleteEligibilityJobId"
@@ -653,6 +654,7 @@ const createTrackSlice: Slice<
   trackDurationSec: null,
   trackBpmMultiplier: 1,
   trackBpmLocked: false,
+  trackForcedBpm: null,
   lastPlayCountedJobId: null,
   deleteEligible: false,
   deleteEligibilityJobId: null,

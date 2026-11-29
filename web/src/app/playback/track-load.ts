@@ -309,6 +309,7 @@ export function resetForNewTrack(
   useAppStore.setState({
     trackBpmMultiplier: 1,
     trackBpmLocked: false,
+    trackForcedBpm: null,
     reanalyzeModalOpen: false,
   });
   useAppStore.setState({ deleteEligible: false });
@@ -498,6 +499,15 @@ export function applyAnalysisResult(
         ? resultTrack.bpm_multiplier
         : 1),
     trackBpmLocked: Boolean(response.bpm_locked),
+    trackForcedBpm:
+      typeof response.forced_bpm === "number" && Number.isFinite(response.forced_bpm)
+        ? response.forced_bpm
+        : response.forced_bpm === null
+          ? null
+          : typeof resultTrack?.forced_bpm === "number" &&
+              Number.isFinite(resultTrack.forced_bpm)
+            ? resultTrack.forced_bpm
+            : null,
   });
   updateTrackInfo(context);
   const lyricsTrackKey =
@@ -705,6 +715,14 @@ function normalizeTrackIdentityFromResponse(
   }
   if (typeof response.bpm_locked === "boolean") {
     useAppStore.setState({ trackBpmLocked: response.bpm_locked });
+  }
+  if (response.forced_bpm !== undefined) {
+    useAppStore.setState({
+      trackForcedBpm:
+        typeof response.forced_bpm === "number" && Number.isFinite(response.forced_bpm)
+          ? response.forced_bpm
+          : null,
+    });
   }
   if (previousTrackId !== response.id) {
     deps.onTrackChange?.(response.id);

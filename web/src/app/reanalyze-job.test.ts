@@ -11,8 +11,10 @@ import { applyAnalysisResult, pollAnalysis } from "./playback/track-load";
 import { stopPlayback } from "./playback/transport";
 import {
   estimateReanalyzedBpm,
+  formatForcedBpm,
   getPendingReanalyze,
   normalizeBpmMultiplier,
+  normalizeForcedBpm,
   performReanalyze,
 } from "./reanalyze-job";
 import { useAppStore } from "./store";
@@ -97,6 +99,18 @@ describe("reanalyze-job", () => {
     expect(estimateReanalyzedBpm(186, 2, 1)).toBe(93);
     expect(estimateReanalyzedBpm(186, 2, 0.5)).toBe(47);
     expect(estimateReanalyzedBpm(null, 1, 2)).toBeNull();
+
+    expect(normalizeForcedBpm(140)).toBe(140);
+    expect(normalizeForcedBpm(140.1234)).toBe(140.123);
+    expect(normalizeForcedBpm(20)).toBe(20);
+    expect(normalizeForcedBpm(300)).toBe(300);
+    expect(normalizeForcedBpm(19.9)).toBeNull();
+    expect(normalizeForcedBpm(300.1)).toBeNull();
+    expect(normalizeForcedBpm(Number.NaN)).toBeNull();
+    expect(normalizeForcedBpm("140")).toBeNull();
+
+    expect(formatForcedBpm(140)).toBe("140");
+    expect(formatForcedBpm(140.5)).toBe("140.5");
   });
 
   it("captures pending reanalysis state from the store", () => {
@@ -108,6 +122,7 @@ describe("reanalyze-job", () => {
       lastTrackId: "track1",
       trackTempoBpm: 93,
       trackBpmMultiplier: 1,
+      trackForcedBpm: 140,
       trackBpmLocked: true,
     });
 
@@ -116,6 +131,7 @@ describe("reanalyze-job", () => {
       trackId: "track1",
       currentTempoBpm: 93,
       currentMultiplier: 1,
+      currentForcedBpm: 140,
       bpmLocked: true,
       adminKey: "secret",
     });
@@ -141,6 +157,7 @@ describe("reanalyze-job", () => {
         trackId: "job1",
         currentTempoBpm: 93,
         currentMultiplier: 1,
+        currentForcedBpm: null,
         bpmLocked: false,
         adminKey: "secret",
       },
@@ -183,6 +200,7 @@ describe("reanalyze-job", () => {
         trackId: "track1",
         currentTempoBpm: 93,
         currentMultiplier: 1,
+        currentForcedBpm: null,
         bpmLocked: false,
         adminKey: null,
       },
@@ -205,6 +223,79 @@ describe("reanalyze-job", () => {
     expect(applyAnalysisResult).not.toHaveBeenCalled();
   });
 
+  it("submits forcedBpm and clears forcedBpm when reverting to multiplier mode", async () => {
+    vi.mocked(reanalyzeJob)
+      .mockResolvedValueOnce({
+        status: "queued",
+        id: "job1",
+        bpm_multiplier: 1,
+        forced_bpm: 140,
+        bpm_locked: false,
+      })
+      .mockResolvedValueOnce({
+        status: "queued",
+        id: "job1",
+        bpm_multiplier: 1,
+        forced_bpm: null,
+        bpm_locked: false,
+      });
+
+    useAppStore.setState({
+      lastJobId: "job1",
+      lastTrackId: "track1",
+      analysisLoaded: true,
+      trackBpmMultiplier: 2,
+      trackForcedBpm: null,
+      trackBpmLocked: false,
+    });
+
+    const ctx = createFakeContext();
+    const applied = await performReanalyze(
+      ctx,
+      {
+        jobId: "job1",
+        trackId: "track1",
+        currentTempoBpm: 186,
+        currentMultiplier: 2,
+        currentForcedBpm: null,
+        bpmLocked: false,
+        adminKey: null,
+      },
+      { forcedBpm: 140 },
+    );
+    expect(applied).toBe(true);
+    expect(reanalyzeJob).toHaveBeenNthCalledWith(
+      1,
+      "job1",
+      { forced_bpm: 140, bpm_multiplier: 1 },
+      null,
+    );
+    expect(useAppStore.getState().trackBpmMultiplier).toBe(1);
+    expect(useAppStore.getState().trackForcedBpm).toBe(140);
+
+    const reverted = await performReanalyze(
+      ctx,
+      {
+        jobId: "job1",
+        trackId: "track1",
+        currentTempoBpm: 140,
+        currentMultiplier: 1,
+        currentForcedBpm: 140,
+        bpmLocked: false,
+        adminKey: null,
+      },
+      { bpmMultiplier: 1, forcedBpm: null },
+    );
+    expect(reverted).toBe(true);
+    expect(reanalyzeJob).toHaveBeenNthCalledWith(
+      2,
+      "job1",
+      { forced_bpm: null, bpm_multiplier: 1 },
+      null,
+    );
+    expect(useAppStore.getState().trackForcedBpm).toBeNull();
+  });
+
   it("shows specific error toasts for 403 lock and 409 conflict", async () => {
     useAppStore.setState({ lastJobId: "job1" });
     const ctx = createFakeContext();
@@ -219,6 +310,7 @@ describe("reanalyze-job", () => {
           trackId: "job1",
           currentTempoBpm: 93,
           currentMultiplier: 1,
+          currentForcedBpm: null,
           bpmLocked: false,
           adminKey: null,
         },
@@ -240,6 +332,7 @@ describe("reanalyze-job", () => {
           trackId: "job1",
           currentTempoBpm: 93,
           currentMultiplier: 1,
+          currentForcedBpm: null,
           bpmLocked: false,
           adminKey: null,
         },

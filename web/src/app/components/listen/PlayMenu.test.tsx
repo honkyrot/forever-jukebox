@@ -70,6 +70,7 @@ describe("PlayMenu", () => {
       trackId: "track1",
       currentTempoBpm: 93,
       currentMultiplier: 1,
+      currentForcedBpm: null,
       bpmLocked: false,
       adminKey: null,
     });
@@ -96,6 +97,7 @@ describe("PlayMenu", () => {
         reanalyzeModalOpen: false,
         trackBpmMultiplier: 1,
         trackBpmLocked: false,
+        trackForcedBpm: null,
         multiTrackEnabled: false,
         autocanonizerMixEnabled: false,
         songSyncEnabled: false,
@@ -541,6 +543,7 @@ describe("PlayMenu", () => {
       trackId: "track1",
       currentTempoBpm: 93,
       currentMultiplier: 1,
+      currentForcedBpm: null,
       bpmLocked: true,
       adminKey: null,
     });
@@ -548,6 +551,10 @@ describe("PlayMenu", () => {
     expect(document.getElementById("reanalyze-locked-notice")).not.toBeNull();
     expect(
       (document.getElementById("reanalyze-multiplier-2") as HTMLInputElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (document.getElementById("reanalyze-forced-bpm") as HTMLInputElement)
         .disabled,
     ).toBe(true);
     expect(
@@ -564,6 +571,7 @@ describe("PlayMenu", () => {
       trackId: "track1",
       currentTempoBpm: 93,
       currentMultiplier: 1,
+      currentForcedBpm: null,
       bpmLocked: false,
       adminKey: "secret",
     });
@@ -593,6 +601,7 @@ describe("PlayMenu", () => {
       trackId: "track2",
       currentTempoBpm: 120,
       currentMultiplier: 1,
+      currentForcedBpm: null,
       bpmLocked: false,
       adminKey: "secret",
     });
@@ -608,6 +617,7 @@ describe("PlayMenu", () => {
       trackId: "track1",
       currentTempoBpm: 93,
       currentMultiplier: 1,
+      currentForcedBpm: null,
       bpmLocked: false,
       adminKey: "secret",
     });
@@ -615,5 +625,87 @@ describe("PlayMenu", () => {
     expect(useAppStore.getState().reanalyzeModalOpen).toBe(true);
     await user.keyboard("{Escape}");
     expect(useAppStore.getState().reanalyzeModalOpen).toBe(false);
+  });
+
+  it("supports forcing a steady BPM, validates range, and reverts to multiplier mode", async () => {
+    const user = userEvent.setup();
+    render(<PlayMenu />);
+
+    await user.click(document.getElementById("reanalyze-bpm")!);
+    const steadyRadio = document.getElementById(
+      "reanalyze-mode-steady",
+    ) as HTMLInputElement;
+    const steadyInput = document.getElementById(
+      "reanalyze-forced-bpm",
+    ) as HTMLInputElement;
+    const submit = document.getElementById(
+      "reanalyze-bpm-submit",
+    ) as HTMLButtonElement;
+
+    // Selecting the steady radio pre-fills the rounded current tempo.
+    await user.click(steadyRadio);
+    expect(steadyRadio.checked).toBe(true);
+    expect(steadyInput.value).toBe("93");
+    expect(submit.disabled).toBe(false);
+
+    // Out-of-range value displays an inline error and disables submit.
+    await user.clear(steadyInput);
+    await user.type(steadyInput, "500");
+    expect(document.getElementById("reanalyze-forced-bpm-error")).not.toBeNull();
+    expect(submit.disabled).toBe(true);
+
+    // Valid custom decimal BPM submits cleanly.
+    await user.clear(steadyInput);
+    await user.type(steadyInput, "140.5");
+    expect(document.getElementById("reanalyze-forced-bpm-error")).toBeNull();
+    expect(submit.disabled).toBe(false);
+    await user.click(submit);
+
+    await waitFor(() => {
+      expect(h.performReanalyze).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ jobId: "job1", currentForcedBpm: null }),
+        { forcedBpm: 140.5, bpmLocked: undefined },
+      );
+      expect(useAppStore.getState().reanalyzeModalOpen).toBe(false);
+    });
+
+    // When already in steady BPM mode, reverting to 1x passes forcedBpm: null.
+    act(() => {
+      useAppStore.setState({ trackForcedBpm: 140.5 });
+    });
+    expect(
+      document.getElementById("reanalyze-bpm")?.classList.contains("is-scaled"),
+    ).toBe(true);
+    h.getPendingReanalyze.mockReturnValue({
+      jobId: "job1",
+      trackId: "track1",
+      currentTempoBpm: 140.5,
+      currentMultiplier: 1,
+      currentForcedBpm: 140.5,
+      bpmLocked: false,
+      adminKey: null,
+    });
+    await user.click(document.getElementById("reanalyze-bpm")!);
+    expect(document.getElementById("reanalyze-current-bpm")?.textContent).toBe(
+      "140.5 BPM (Steady)",
+    );
+    expect(
+      (document.getElementById("reanalyze-forced-bpm") as HTMLInputElement).value,
+    ).toBe("140.5");
+    await user.click(document.getElementById("reanalyze-multiplier-1")!);
+    const revertSubmit = document.getElementById(
+      "reanalyze-bpm-submit",
+    ) as HTMLButtonElement;
+    expect(revertSubmit.disabled).toBe(false);
+    await user.click(revertSubmit);
+
+    await waitFor(() => {
+      expect(h.performReanalyze).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ jobId: "job1", currentForcedBpm: 140.5 }),
+        { bpmMultiplier: 1, forcedBpm: null, bpmLocked: undefined },
+      );
+    });
   });
 });

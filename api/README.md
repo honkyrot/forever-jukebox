@@ -113,10 +113,11 @@ curl -X POST /api/jobs/<id>/retry
 The backend restarts retryable source failures in place and otherwise returns
 the job's current state unchanged.
 
-Reanalyze a track at `0.5x`, `1x`, or `2x` BPM (or toggle per-track admin BPM lock):
+Reanalyze a track at `0.5x`, `1x`, or `2x` BPM, force a steady BPM (`20`–`300`), or toggle per-track admin BPM lock:
 
 ```bash
 curl -X POST /api/jobs/<id>/reanalyze -H "Content-Type: application/json" -d '{"bpm_multiplier":2}'
+curl -X POST /api/jobs/<id>/reanalyze -H "Content-Type: application/json" -d '{"forced_bpm":140}'
 ```
 
 Set `REANALYZE_ADMIN_ONLY=true` to require `X-Admin-Key` for all reanalysis requests, or pass `{"bpm_locked":true}` with `X-Admin-Key` to lock a single track.

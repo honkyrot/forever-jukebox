@@ -19,6 +19,7 @@ SOURCE_HOST_PROVIDER = (
 MIGRATION_ID_0001 = "0001_sources_jobs_unification"
 MIGRATION_ID_0002 = "0002_drop_job_paths"
 MIGRATION_ID_0003 = "0003_job_bpm_reanalysis"
+MIGRATION_ID_0004 = "0004_job_forced_bpm"
 
 
 @dataclass
@@ -187,6 +188,7 @@ def _create_schema(conn: sqlite3.Connection) -> None:
             progress INTEGER NOT NULL DEFAULT 0,
             bpm_multiplier REAL NOT NULL DEFAULT 1.0,
             bpm_locked INTEGER NOT NULL DEFAULT 0,
+            forced_bpm REAL,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             FOREIGN KEY(source_ref) REFERENCES sources(id)
@@ -633,6 +635,15 @@ def _add_job_bpm_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE jobs ADD COLUMN bpm_locked INTEGER NOT NULL DEFAULT 0")
 
 
+def _add_job_forced_bpm_column(conn: sqlite3.Connection) -> None:
+    """Add forced_bpm column to jobs when migrating from pre-0004 schemas."""
+    if not _table_exists(conn, "jobs"):
+        return
+    columns = _columns_for(conn, "jobs")
+    if "forced_bpm" not in columns:
+        conn.execute("ALTER TABLE jobs ADD COLUMN forced_bpm REAL")
+
+
 def _ensure_migrations_table(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
@@ -697,6 +708,10 @@ def run_migrations(conn: sqlite3.Connection) -> None:
         if MIGRATION_ID_0003 not in applied:
             _add_job_bpm_columns(conn)
             _mark_migration_applied(conn, MIGRATION_ID_0003)
+
+        if MIGRATION_ID_0004 not in applied:
+            _add_job_forced_bpm_column(conn)
+            _mark_migration_applied(conn, MIGRATION_ID_0004)
 
         _create_schema(conn)
         conn.execute("COMMIT")

@@ -113,6 +113,44 @@ class ReanalyzeDbHelperTests(unittest.TestCase):
         )
         self.assertIsNone(second)
 
+    def test_requeue_job_for_reanalysis_sets_and_clears_forced_bpm(self) -> None:
+        from api.db import set_job_status
+
+        job = get_job(self.db_path, "job-1")
+        assert job is not None
+        owner = requeue_job_for_reanalysis(
+            self.db_path,
+            "job-1",
+            job.updated_at,
+            bpm_multiplier=1.0,
+            forced_bpm=140.0,
+            status="queued",
+            progress=25,
+        )
+        self.assertIsNotNone(owner)
+        requeued = get_job(self.db_path, "job-1")
+        assert requeued is not None
+        self.assertEqual(requeued.forced_bpm, 140.0)
+        self.assertEqual(requeued.bpm_multiplier, 1.0)
+
+        set_job_status(self.db_path, "job-1", "complete", None)
+        refreshed = get_job(self.db_path, "job-1")
+        assert refreshed is not None
+        owner_clear = requeue_job_for_reanalysis(
+            self.db_path,
+            "job-1",
+            refreshed.updated_at,
+            bpm_multiplier=2.0,
+            forced_bpm=None,
+            status="queued",
+            progress=25,
+        )
+        self.assertIsNotNone(owner_clear)
+        cleared = get_job(self.db_path, "job-1")
+        assert cleared is not None
+        self.assertIsNone(cleared.forced_bpm)
+        self.assertEqual(cleared.bpm_multiplier, 2.0)
+
 
 @unittest.skipIf(not HAS_FASTAPI_ROUTES, "fastapi and python-multipart are required for route tests")
 class ReanalyzeRouteTests(unittest.TestCase):
@@ -308,6 +346,84 @@ class ReanalyzeRouteTests(unittest.TestCase):
             )
             self.assertEqual(env_admin_ok.status_code, 202)
 
+    def test_reanalyze_forced_bpm_lifecycle_validation_and_clearing(self) -> None:
+        from api.db import set_job_status
+
+        # Out-of-range forced_bpm or non-1x multiplier + forced_bpm are rejected with 400.
+        for bad_bpm in (10.0, 350.0, float("nan")):
+            with self.assertRaises(HTTPException) as bad_bpm_ctx:
+                jobs_routes.reanalyze_job_by_id(
+                    "job-1",
+                    JobReanalyzeRequest(forced_bpm=bad_bpm),
+                    BackgroundTasks(),
+                )
+            self.assertEqual(bad_bpm_ctx.exception.status_code, 400)
+
+        with self.assertRaises(HTTPException) as combo_ctx:
+            jobs_routes.reanalyze_job_by_id(
+                "job-1",
+                JobReanalyzeRequest(bpm_multiplier=2, forced_bpm=140),
+                BackgroundTasks(),
+            )
+        self.assertEqual(combo_ctx.exception.status_code, 400)
+
+        # Setting forced_bpm=140 queues reanalysis and exposes forced_bpm on job & result.track.
+        res = jobs_routes.reanalyze_job_by_id(
+            "job-1",
+            JobReanalyzeRequest(forced_bpm=140.1234),
+            BackgroundTasks(),
+        )
+        self.assertEqual(res.status_code, 202)
+        payload = json.loads(res.body)
+        self.assertEqual(payload["bpm_multiplier"], 1.0)
+        self.assertEqual(payload["forced_bpm"], 140.123)
+
+        set_job_status(self.db_path, "job-1", "complete", None)
+        complete_res = jobs_routes._job_response(get_job(self.db_path, "job-1"))
+        complete_payload = json.loads(complete_res.body)
+        self.assertEqual(complete_payload["forced_bpm"], 140.123)
+        self.assertEqual(complete_payload["result"]["track"]["forced_bpm"], 140.123)
+
+        # Admin lock-only update preserves forced_bpm.
+        lock_res = jobs_routes.reanalyze_job_by_id(
+            "job-1",
+            JobReanalyzeRequest(bpm_locked=True),
+            BackgroundTasks(),
+            admin_key="secret",
+        )
+        self.assertEqual(lock_res.status_code, 200)
+        self.assertEqual(json.loads(lock_res.body)["forced_bpm"], 140.123)
+
+        # Explicit forced_bpm=None with bpm_multiplier=1 clears forced_bpm.
+        clear_res = jobs_routes.reanalyze_job_by_id(
+            "job-1",
+            JobReanalyzeRequest(bpm_multiplier=1, forced_bpm=None),
+            BackgroundTasks(),
+            admin_key="secret",
+        )
+        self.assertEqual(clear_res.status_code, 202)
+        self.assertIsNone(json.loads(clear_res.body)["forced_bpm"])
+
+        set_job_status(self.db_path, "job-1", "complete", None)
+        # Re-applying forced_bpm=142 with bpm_multiplier=1 succeeds, then multiplier=2 clears it.
+        reapply_res = jobs_routes.reanalyze_job_by_id(
+            "job-1",
+            JobReanalyzeRequest(bpm_multiplier=1, forced_bpm=142),
+            BackgroundTasks(),
+            admin_key="secret",
+        )
+        self.assertEqual(json.loads(reapply_res.body)["forced_bpm"], 142.0)
+
+        set_job_status(self.db_path, "job-1", "complete", None)
+        switch_res = jobs_routes.reanalyze_job_by_id(
+            "job-1",
+            JobReanalyzeRequest(bpm_multiplier=2),
+            BackgroundTasks(),
+            admin_key="secret",
+        )
+        self.assertEqual(json.loads(switch_res.body)["bpm_multiplier"], 2.0)
+        self.assertIsNone(json.loads(switch_res.body)["forced_bpm"])
+
 
 class WorkerBpmMultiplierTests(unittest.TestCase):
     """Tests that worker passes `--bpm-multiplier` to the engine when != 1.0."""
@@ -350,6 +466,29 @@ class WorkerBpmMultiplierTests(unittest.TestCase):
 
         cmd = popen.call_args.args[0]
         self.assertNotIn("--bpm-multiplier", cmd)
+        self.assertNotIn("--forced-bpm", cmd)
+
+    def test_run_engine_appends_forced_bpm_flag_when_set(self) -> None:
+        mock_proc = MagicMock()
+        mock_proc.stdout = iter([])
+        mock_proc.wait.return_value = 0
+
+        with patch.object(worker_module.subprocess, "Popen", return_value=mock_proc) as popen:
+            worker_module._run_engine(
+                "job-1",
+                Path("/tmp/in.m4a"),
+                Path("/tmp/out.json"),
+                {},
+                "Title",
+                "Artist",
+                forced_bpm=140.0,
+            )
+
+        cmd = popen.call_args.args[0]
+        self.assertNotIn("--bpm-multiplier", cmd)
+        self.assertIn("--forced-bpm", cmd)
+        idx = cmd.index("--forced-bpm")
+        self.assertEqual(cmd[idx + 1], "140.0")
 
 
 if __name__ == "__main__":

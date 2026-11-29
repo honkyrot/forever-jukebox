@@ -87,6 +87,7 @@ def run_job(
     title: str | None = None,
     artist: str | None = None,
     bpm_multiplier: float = 1.0,
+    forced_bpm: float | None = None,
 ) -> float | None:
     """Analyse the job's audio and store the result; returns the track duration if known."""
     if not ENGINE_REPO.exists():
@@ -99,9 +100,14 @@ def run_job(
             raise JobFailure("Audio file is missing")
         output_abs = store.analysis_output_path(job_id)
         output_abs.parent.mkdir(parents=True, exist_ok=True)
-        # Preserve the 6-argument signature when multiplier is 1.0 for existing test mocks.
-        if bpm_multiplier != 1.0:
-            _run_engine(job_id, input_abs, output_abs, env, title, artist, bpm_multiplier=bpm_multiplier)
+        # Preserve the 6-argument signature when multiplier is 1.0 and forced_bpm is unset for existing test mocks.
+        if bpm_multiplier != 1.0 or forced_bpm is not None:
+            engine_kwargs: dict[str, object] = {}
+            if bpm_multiplier != 1.0:
+                engine_kwargs["bpm_multiplier"] = bpm_multiplier
+            if forced_bpm is not None:
+                engine_kwargs["forced_bpm"] = forced_bpm
+            _run_engine(job_id, input_abs, output_abs, env, title, artist, **engine_kwargs)  # type: ignore[arg-type]
         else:
             _run_engine(job_id, input_abs, output_abs, env, title, artist)
     if not output_abs.is_file():
@@ -119,6 +125,7 @@ def _run_engine(
     title: str | None,
     artist: str | None,
     bpm_multiplier: float = 1.0,
+    forced_bpm: float | None = None,
 ) -> None:
     def map_engine_progress(value: int) -> int:
         return max(0, min(API_PROGRESS_END, int(value)))
@@ -137,6 +144,8 @@ def _run_engine(
         cmd.extend(["--artist", artist])
     if bpm_multiplier != 1.0:
         cmd.extend(["--bpm-multiplier", str(bpm_multiplier)])
+    if forced_bpm is not None:
+        cmd.extend(["--forced-bpm", str(forced_bpm)])
 
     proc = subprocess.Popen(
         cmd,
@@ -272,12 +281,17 @@ def run_worker_loop() -> None:
             time.sleep(1.0)
             continue
         try:
+            job_kwargs: dict[str, object] = {}
             if job.bpm_multiplier != 1.0:
+                job_kwargs["bpm_multiplier"] = job.bpm_multiplier
+            if job.forced_bpm is not None:
+                job_kwargs["forced_bpm"] = job.forced_bpm
+            if job_kwargs:
                 duration_s = run_job(
                     job.id,
                     job.track_title,
                     job.track_artist,
-                    bpm_multiplier=job.bpm_multiplier,
+                    **job_kwargs,  # type: ignore[arg-type]
                 )
             else:
                 duration_s = run_job(job.id, job.track_title, job.track_artist)

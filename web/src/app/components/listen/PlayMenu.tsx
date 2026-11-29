@@ -20,8 +20,12 @@ import {
 } from "../../rename-job";
 import {
   BPM_MULTIPLIER_OPTIONS,
+  MAX_FORCED_BPM,
+  MIN_FORCED_BPM,
   estimateReanalyzedBpm,
+  formatForcedBpm,
   getPendingReanalyze,
+  normalizeForcedBpm,
   performReanalyze,
   type BpmMultiplier,
   type PendingReanalyze,
@@ -337,7 +341,7 @@ function ReportTrackModal({
 }
 
 /**
- * Modal for server-side 0.5x / 1x / 2x BPM reanalysis and optional admin locking.
+ * Modal for server-side 0.5x / 1x / 2x or forced steady BPM reanalysis and optional admin locking.
  */
 function ReanalyzeBpmModal({
   pending,
@@ -350,13 +354,24 @@ function ReanalyzeBpmModal({
 }) {
   const { t } = useTranslation();
   const open = useAppStore((s) => s.reanalyzeModalOpen);
+  const [mode, setMode] = useState<"multiplier" | "steady">("multiplier");
   const [multiplier, setMultiplier] = useState<BpmMultiplier>(1);
+  const [forcedBpmInput, setForcedBpmInput] = useState("");
   const [locked, setLocked] = useState(false);
   const [busy, setBusy] = useState(false);
+  const forcedBpmInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (open) {
-      setMultiplier(pending?.currentMultiplier ?? 1);
+      if (pending?.currentForcedBpm !== null && pending?.currentForcedBpm !== undefined) {
+        setMode("steady");
+        setForcedBpmInput(formatForcedBpm(pending.currentForcedBpm));
+        setMultiplier(1);
+      } else {
+        setMode("multiplier");
+        setMultiplier(pending?.currentMultiplier ?? 1);
+        setForcedBpmInput("");
+      }
       setLocked(pending?.bpmLocked ?? false);
     }
   }, [open, pending]);
@@ -370,9 +385,57 @@ function ReanalyzeBpmModal({
   };
 
   const isLockedForUser = !adminMode && locked;
-  const multiplierChanged = pending ? multiplier !== pending.currentMultiplier : false;
+  const trimmedForcedBpm = forcedBpmInput.trim();
+  const parsedForcedBpm =
+    trimmedForcedBpm !== "" ? normalizeForcedBpm(Number(trimmedForcedBpm)) : null;
+  const showSteadyRangeError =
+    mode === "steady" && trimmedForcedBpm !== "" && parsedForcedBpm === null;
+
+  const bpmChanged = useMemo(() => {
+    if (!pending) {
+      return false;
+    }
+    if (mode === "steady") {
+      if (parsedForcedBpm === null) {
+        return false;
+      }
+      return (
+        pending.currentForcedBpm === null ||
+        Math.abs(parsedForcedBpm - pending.currentForcedBpm) > 1e-6
+      );
+    }
+    return (
+      pending.currentForcedBpm !== null ||
+      multiplier !== pending.currentMultiplier
+    );
+  }, [mode, multiplier, parsedForcedBpm, pending]);
+
   const lockChanged = adminMode && pending ? locked !== pending.bpmLocked : false;
-  const canSubmit = !busy && !isLockedForUser && (multiplierChanged || lockChanged);
+  const canSubmit =
+    !busy &&
+    !isLockedForUser &&
+    !(mode === "steady" && parsedForcedBpm === null) &&
+    (bpmChanged || lockChanged);
+
+  const selectSteadyMode = (focusInput: boolean) => {
+    setMode("steady");
+    if (
+      trimmedForcedBpm === "" &&
+      pending?.currentTempoBpm !== null &&
+      pending?.currentTempoBpm !== undefined &&
+      Number.isFinite(pending.currentTempoBpm) &&
+      pending.currentTempoBpm > 0
+    ) {
+      const clamped = Math.min(
+        MAX_FORCED_BPM,
+        Math.max(MIN_FORCED_BPM, Math.round(pending.currentTempoBpm)),
+      );
+      setForcedBpmInput(String(clamped));
+    }
+    if (focusInput) {
+      queueMicrotask(() => forcedBpmInputRef.current?.focus());
+    }
+  };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -388,10 +451,30 @@ function ReanalyzeBpmModal({
     setBusy(true);
     let ok = false;
     try {
-      ok = await performReanalyze(getAppContext(), current, {
-        bpmMultiplier: multiplierChanged ? multiplier : undefined,
-        bpmLocked: lockChanged ? locked : undefined,
-      });
+      if (bpmChanged && mode === "steady" && parsedForcedBpm !== null) {
+        ok = await performReanalyze(getAppContext(), current, {
+          forcedBpm: parsedForcedBpm,
+          bpmLocked: lockChanged ? locked : undefined,
+        });
+      } else if (bpmChanged && mode === "multiplier") {
+        const nextPayload: {
+          bpmMultiplier: BpmMultiplier;
+          forcedBpm?: null;
+          bpmLocked?: boolean;
+        } = {
+          bpmMultiplier: multiplier,
+          bpmLocked: lockChanged ? locked : undefined,
+        };
+        if (current.currentForcedBpm !== null) {
+          nextPayload.forcedBpm = null;
+        }
+        ok = await performReanalyze(getAppContext(), current, nextPayload);
+      } else {
+        ok = await performReanalyze(getAppContext(), current, {
+          bpmMultiplier: undefined,
+          bpmLocked: lockChanged ? locked : undefined,
+        });
+      }
     } finally {
       setBusy(false);
     }
@@ -402,12 +485,16 @@ function ReanalyzeBpmModal({
   };
 
   const currentBpmText =
-    pending?.currentTempoBpm !== null && pending?.currentTempoBpm !== undefined
-      ? t("reanalyze.currentBpmValue", {
-          bpm: Math.round(pending.currentTempoBpm),
-          multiplier: `${pending.currentMultiplier}x`,
+    pending?.currentForcedBpm !== null && pending?.currentForcedBpm !== undefined
+      ? t("reanalyze.currentBpmSteadyValue", {
+          bpm: formatForcedBpm(pending.currentForcedBpm),
         })
-      : `${pending?.currentMultiplier ?? 1}x`;
+      : pending?.currentTempoBpm !== null && pending?.currentTempoBpm !== undefined
+        ? t("reanalyze.currentBpmValue", {
+            bpm: Math.round(pending.currentTempoBpm),
+            multiplier: `${pending.currentMultiplier}x`,
+          })
+        : `${pending?.currentMultiplier ?? 1}x`;
 
   return (
     <Modal
@@ -459,9 +546,12 @@ function ReanalyzeBpmModal({
                     type="radio"
                     name="reanalyze-bpm-multiplier"
                     value={String(option)}
-                    checked={multiplier === option}
+                    checked={mode === "multiplier" && multiplier === option}
                     disabled={busy || isLockedForUser}
-                    onChange={() => setMultiplier(option)}
+                    onChange={() => {
+                      setMode("multiplier");
+                      setMultiplier(option);
+                    }}
                   />
                   <span>{t(labelKey)}</span>
                   {estimated !== null ? (
@@ -472,6 +562,55 @@ function ReanalyzeBpmModal({
                 </label>
               );
             })}
+            <div className="reanalyze-bpm-steady-block">
+              <div className="reanalyze-bpm-steady-row">
+                <label className="reanalyze-bpm-option reanalyze-bpm-steady-radio">
+                  <input
+                    id="reanalyze-mode-steady"
+                    type="radio"
+                    name="reanalyze-bpm-multiplier"
+                    value="steady"
+                    checked={mode === "steady"}
+                    disabled={busy || isLockedForUser}
+                    onChange={() => selectSteadyMode(true)}
+                  />
+                  <span>{t("reanalyze.steadyBpmOption")}</span>
+                </label>
+                <div className="reanalyze-bpm-steady-input-wrap">
+                  <input
+                    id="reanalyze-forced-bpm"
+                    ref={forcedBpmInputRef}
+                    className="reanalyze-bpm-steady-input"
+                    type="number"
+                    min={MIN_FORCED_BPM}
+                    max={MAX_FORCED_BPM}
+                    step="0.1"
+                    inputMode="decimal"
+                    aria-label={t("reanalyze.steadyBpmInputLabel")}
+                    placeholder={t("reanalyze.steadyBpmPlaceholder")}
+                    value={forcedBpmInput}
+                    disabled={busy || isLockedForUser}
+                    onFocus={() => selectSteadyMode(false)}
+                    onChange={(event) => {
+                      setMode("steady");
+                      setForcedBpmInput(event.target.value);
+                    }}
+                  />
+                  <span className="hint reanalyze-bpm-unit">BPM</span>
+                </div>
+              </div>
+              <p className="hint reanalyze-bpm-steady-hint">
+                {t("reanalyze.steadyBpmHint")}
+              </p>
+              {showSteadyRangeError ? (
+                <p id="reanalyze-forced-bpm-error" className="reanalyze-bpm-error">
+                  {t("reanalyze.steadyBpmRangeError", {
+                    min: MIN_FORCED_BPM,
+                    max: MAX_FORCED_BPM,
+                  })}
+                </p>
+              ) : null}
+            </div>
           </div>
           {adminMode ? (
             <label className="reanalyze-bpm-lock">
@@ -502,7 +641,7 @@ function ReanalyzeBpmModal({
             disabled={!canSubmit}
             aria-busy={busy}
           >
-            {!multiplierChanged && lockChanged
+            {!bpmChanged && lockChanged
               ? t("reanalyze.saveLock")
               : t("reanalyze.submit")}
           </button>
@@ -535,6 +674,7 @@ export function PlayMenu() {
   );
   const trackBpmMultiplier = useAppStore((s) => s.trackBpmMultiplier);
   const trackBpmLocked = useAppStore((s) => s.trackBpmLocked);
+  const trackForcedBpm = useAppStore((s) => s.trackForcedBpm);
   const multiTrackEnabled = useAppStore((s) => s.multiTrackEnabled);
   const autocanonizerMixEnabled = useAppStore((s) => s.autocanonizerMixEnabled);
   const songSyncEnabled = useAppStore((s) => s.songSyncEnabled);
@@ -571,11 +711,15 @@ export function PlayMenu() {
     (reanalyzeAdminOnly && !adminMode);
   const reanalyzeTitle = trackBpmLocked
     ? t("reanalyze.buttonLockedTitle")
-    : trackBpmMultiplier !== 1
-      ? t("reanalyze.buttonActiveTitle", {
-          multiplier: `${trackBpmMultiplier}x`,
+    : trackForcedBpm !== null
+      ? t("reanalyze.buttonSteadyTitle", {
+          bpm: formatForcedBpm(trackForcedBpm),
         })
-      : t("reanalyze.buttonTitle");
+      : trackBpmMultiplier !== 1
+        ? t("reanalyze.buttonActiveTitle", {
+            multiplier: `${trackBpmMultiplier}x`,
+          })
+        : t("reanalyze.buttonTitle");
   const displayTitle =
     trackTitle || trackArtist
       ? (() => {
@@ -680,7 +824,7 @@ export function PlayMenu() {
                 ? "reanalyze-toggle hidden"
                 : trackBpmLocked
                   ? "reanalyze-toggle is-locked"
-                  : trackBpmMultiplier !== 1
+                  : trackBpmMultiplier !== 1 || trackForcedBpm !== null
                     ? "reanalyze-toggle is-scaled"
                     : "reanalyze-toggle"
             }

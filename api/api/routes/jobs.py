@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -98,6 +99,8 @@ SUPPORTED_USER_SOURCE_PROVIDERS = {"youtube", "soundcloud", "bandcamp"}
 SUPPORTED_SOURCE_PROVIDERS = {"youtube", "soundcloud", "bandcamp", "upload"}
 JOB_NOT_FOUND_DETAIL = "Job not found"
 VALID_BPM_MULTIPLIERS = {0.5, 1.0, 2.0}
+MIN_FORCED_BPM = 20.0
+MAX_FORCED_BPM = 300.0
 
 
 def _allow_user_url() -> bool:
@@ -453,6 +456,7 @@ def _job_response(job, analysis: Any | None = None) -> JSONResponse:
         "created_at": job.created_at,
         "bpm_multiplier": job.bpm_multiplier,
         "bpm_locked": job.bpm_locked,
+        "forced_bpm": job.forced_bpm,
     }
     if job.status in {"queued", "processing", "downloading"}:
         progress = job.progress if job.status == "processing" else None
@@ -492,14 +496,20 @@ def _job_response(job, analysis: Any | None = None) -> JSONResponse:
         job.track_title is not None
         or job.track_artist is not None
         or job.bpm_multiplier != 1.0
+        or job.forced_bpm is not None
+        or (isinstance(data.get("track"), dict) and "forced_bpm" in data["track"])
     ):
         track = data.get("track")
         if not isinstance(track, dict):
             track = {}
             data["track"] = track
-        # Prefer database metadata so admin renames and non-default BPM multiplier state stay authoritative.
+        # Prefer database metadata so admin renames, multiplier, and forced BPM state stay authoritative.
         if job.bpm_multiplier != 1.0 or "bpm_multiplier" in track:
             track["bpm_multiplier"] = job.bpm_multiplier
+        if job.forced_bpm is not None:
+            track["forced_bpm"] = job.forced_bpm
+        elif "forced_bpm" in track:
+            track.pop("forced_bpm", None)
         if job.track_title:
             track["title"] = job.track_title
         if job.track_artist is not None:
@@ -892,13 +902,14 @@ def reanalyze_job_by_id(
     background_tasks: BackgroundTasks,
     admin_key: str | None = Header(None, alias=ADMIN_KEY_HEADER),
 ) -> JSONResponse:
-    """Reanalyze an existing track at 0.5x/1x/2x BPM or update its admin BPM lock."""
+    """Reanalyze an existing track at 0.5x/1x/2x BPM, a forced steady BPM, or update its admin BPM lock."""
     job = get_job(DB_PATH, job_id)
     if not job:
         raise HTTPException(status_code=404, detail=JOB_NOT_FOUND_DETAIL)
 
-    if payload.bpm_multiplier is None and payload.bpm_locked is None:
-        raise HTTPException(status_code=400, detail="bpm_multiplier or bpm_locked is required")
+    forced_bpm_provided = "forced_bpm" in payload.model_fields_set
+    if payload.bpm_multiplier is None and not forced_bpm_provided and payload.bpm_locked is None:
+        raise HTTPException(status_code=400, detail="bpm_multiplier, forced_bpm, or bpm_locked is required")
 
     multiplier: float | None = None
     if payload.bpm_multiplier is not None:
@@ -910,11 +921,25 @@ def reanalyze_job_by_id(
             raise HTTPException(status_code=400, detail="bpm_multiplier must be 0.5, 1, or 2")
         multiplier = candidate
 
+    forced_bpm: float | None = None
+    if payload.forced_bpm is not None:
+        try:
+            candidate_bpm = float(payload.forced_bpm)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="forced_bpm must be between 20 and 300") from exc
+        if not math.isfinite(candidate_bpm) or candidate_bpm < MIN_FORCED_BPM or candidate_bpm > MAX_FORCED_BPM:
+            raise HTTPException(status_code=400, detail="forced_bpm must be between 20 and 300")
+        forced_bpm = round(candidate_bpm, 3)
+
+    if forced_bpm is not None and multiplier is not None and multiplier != 1.0:
+        raise HTTPException(status_code=400, detail="Cannot combine non-1x bpm_multiplier with forced_bpm")
+
     is_admin = admin_key_matches(admin_key)
     if payload.bpm_locked is not None and not is_admin:
         require_admin_key(admin_key)
 
-    if multiplier is not None:
+    reanalyze_requested = multiplier is not None or forced_bpm_provided
+    if reanalyze_requested:
         if _reanalyze_admin_only() and not is_admin:
             require_admin_key(admin_key)
         if job.bpm_locked and not is_admin:
@@ -924,7 +949,7 @@ def reanalyze_job_by_id(
             )
 
     # Lock-only update: update the flag in SQLite without touching audio/analysis or queue state.
-    if multiplier is None and payload.bpm_locked is not None:
+    if not reanalyze_requested and payload.bpm_locked is not None:
         updated = set_job_bpm_lock(DB_PATH, job_id, payload.bpm_locked)
         if not updated:
             raise HTTPException(status_code=404, detail=JOB_NOT_FOUND_DETAIL)
@@ -935,7 +960,9 @@ def reanalyze_job_by_id(
         )
         return _job_response(updated)
 
-    assert multiplier is not None
+    effective_multiplier = 1.0 if forced_bpm is not None else (multiplier if multiplier is not None else 1.0)
+    effective_forced_bpm = forced_bpm
+
     if job.status in {"downloading", "queued", "processing"}:
         raise HTTPException(status_code=409, detail="Job is already in progress")
 
@@ -945,7 +972,8 @@ def reanalyze_job_by_id(
             DB_PATH,
             job.id,
             job.updated_at,
-            bpm_multiplier=multiplier,
+            bpm_multiplier=effective_multiplier,
+            forced_bpm=effective_forced_bpm,
             status="queued",
             progress=25,
             bpm_locked=payload.bpm_locked,
@@ -963,7 +991,8 @@ def reanalyze_job_by_id(
             DB_PATH,
             job.id,
             job.updated_at,
-            bpm_multiplier=multiplier,
+            bpm_multiplier=effective_multiplier,
+            forced_bpm=effective_forced_bpm,
             status="downloading",
             progress=0,
             bpm_locked=payload.bpm_locked,
@@ -983,7 +1012,8 @@ def reanalyze_job_by_id(
         "job_reanalyze_started",
         job_id=job.id,
         source=refreshed.source_provider or "unknown",
-        bpm_multiplier=multiplier,
+        bpm_multiplier=effective_multiplier,
+        forced_bpm=effective_forced_bpm,
         bpm_locked=refreshed.bpm_locked,
     )
     return _job_response(refreshed)

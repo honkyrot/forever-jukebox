@@ -129,6 +129,7 @@ export type AppState = {
   trackArtist: string | null;
   trackBpmMultiplier: number;
   trackBpmLocked: boolean;
+  trackForcedBpm: number | null;
   deleteEligible: boolean;
   deleteEligibilityJobId: string | null;
   appConfig: AppConfig | null;
