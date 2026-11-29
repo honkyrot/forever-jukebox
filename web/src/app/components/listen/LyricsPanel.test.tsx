@@ -16,6 +16,10 @@ const h = vi.hoisted(() => ({
     otherSeconds: number | null;
     goldSeconds?: number | null;
     pinkSeconds?: number | null;
+    violetSeconds?: number | null;
+    redSeconds?: number | null;
+    limeSeconds?: number | null;
+    aquaSeconds?: number | null;
     inUnison: boolean;
   } | null,
   findBeatIndexByTime: vi.fn(() => 6),
@@ -474,5 +478,104 @@ describe("LyricsPanel", () => {
     lines = panel.querySelectorAll(".lyrics-panel-line");
     expect(lines[0]?.classList.contains("is-canon-all")).toBe(true);
     expect(lines[0]?.querySelectorAll(".lyrics-voice-dot")).toHaveLength(4);
+  });
+
+  it("shows Canon 4-7 legend items and highlights voices 5-8, pairs, and 8-voice overlaps in 8-Voice mode", () => {
+    const lyrics = normalizeSpicyLyrics({
+      Body: {
+        Type: "Line",
+        Content: [
+          { Type: "Vocal", Text: "Line 1", StartTime: 2.0, EndTime: 5.0 },
+          { Type: "Vocal", Text: "Line 2", StartTime: 8.0, EndTime: 11.0 },
+          { Type: "Vocal", Text: "Line 3", StartTime: 14.0, EndTime: 17.0 },
+          { Type: "Vocal", Text: "Line 4", StartTime: 20.0, EndTime: 23.0 },
+          { Type: "Vocal", Text: "Line 5", StartTime: 26.0, EndTime: 29.0 },
+          { Type: "Vocal", Text: "Line 6", StartTime: 32.0, EndTime: 35.0 },
+          { Type: "Vocal", Text: "Line 7", StartTime: 38.0, EndTime: 41.0 },
+          { Type: "Vocal", Text: "Line 8", StartTime: 44.0, EndTime: 47.0 },
+        ],
+      },
+    });
+
+    h.canonizerCursor = {
+      mainSeconds: 3.0,
+      otherSeconds: 9.0,
+      goldSeconds: 15.0,
+      pinkSeconds: 21.0,
+      violetSeconds: 27.0,
+      redSeconds: 33.0,
+      limeSeconds: 39.0,
+      aquaSeconds: 45.0,
+      inUnison: false,
+    };
+
+    act(() => {
+      useAppStore.setState({
+        activeTabId: "play",
+        appConfig: { allow_user_upload: false, allow_user_url: false, allow_lyrics: true },
+        playMode: "autocanonizer",
+        autocanonizerMixEnabled: false,
+        autocanonizerSingleVoiceCount: 8,
+        audioLoaded: true,
+        analysisLoaded: true,
+        lyricsPanelOpen: true,
+        lyricsStatus: "loaded",
+        lyricsData: lyrics,
+        lyricsOffsetSec: 0,
+        isRunning: true,
+      });
+    });
+
+    render(<LyricsPanel />);
+    const panel = document.getElementById("lyrics-side-panel")!;
+    expect(panel.querySelectorAll(".lyrics-legend-item")).toHaveLength(8);
+    expect(panel.querySelector(".lyrics-legend-item .lyrics-voice-dot.is-violet")).not.toBeNull();
+    expect(panel.querySelector(".lyrics-legend-item .lyrics-voice-dot.is-red")).not.toBeNull();
+    expect(panel.querySelector(".lyrics-legend-item .lyrics-voice-dot.is-lime")).not.toBeNull();
+    expect(panel.querySelector(".lyrics-legend-item .lyrics-voice-dot.is-aqua")).not.toBeNull();
+
+    let lines = panel.querySelectorAll(".lyrics-panel-line");
+    expect(lines[4]?.classList.contains("is-canon-violet")).toBe(true);
+    expect(lines[5]?.classList.contains("is-canon-red")).toBe(true);
+    expect(lines[6]?.classList.contains("is-canon-lime")).toBe(true);
+    expect(lines[7]?.classList.contains("is-canon-aqua")).toBe(true);
+
+    // 2-voice pair involving voices 5-8 uses .is-canon-multi.
+    h.canonizerCursor = {
+      mainSeconds: 3.0,
+      otherSeconds: 9.0,
+      goldSeconds: 15.0,
+      pinkSeconds: 21.0,
+      violetSeconds: 3.2,
+      redSeconds: 33.0,
+      limeSeconds: 39.0,
+      aquaSeconds: 45.0,
+      inUnison: false,
+    };
+    act(() => {
+      useAppStore.setState({ lyricsOffsetSec: 0.05 });
+    });
+    lines = panel.querySelectorAll(".lyrics-panel-line");
+    expect(lines[0]?.classList.contains("is-canon-multi")).toBe(true);
+    expect(lines[0]?.querySelectorAll(".lyrics-voice-dot")).toHaveLength(2);
+
+    // All 8 voices overlapping on Line 1 shows 8 dots + .is-canon-all.
+    h.canonizerCursor = {
+      mainSeconds: 3.0,
+      otherSeconds: 3.1,
+      goldSeconds: 3.2,
+      pinkSeconds: 3.3,
+      violetSeconds: 3.4,
+      redSeconds: 3.5,
+      limeSeconds: 3.6,
+      aquaSeconds: 3.7,
+      inUnison: false,
+    };
+    act(() => {
+      useAppStore.setState({ lyricsOffsetSec: 0.1 });
+    });
+    lines = panel.querySelectorAll(".lyrics-panel-line");
+    expect(lines[0]?.classList.contains("is-canon-all")).toBe(true);
+    expect(lines[0]?.querySelectorAll(".lyrics-voice-dot")).toHaveLength(8);
   });
 });

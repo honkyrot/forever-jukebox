@@ -42,6 +42,7 @@ import { loadAppConfig, saveAppConfig } from "./cache";
 import {
   applyAnalysisResult,
   loadAudioFromJob,
+  loadStoredAutocanonizerAlignmentTuning,
   pollAnalysis,
   resetForNewTrack,
   updateVizVisibility,
@@ -227,6 +228,19 @@ export function initRuntime(): void {
     }
     vizAttached = true;
     const autocanonizer = new AutocanonizerController(nodes.canonizerLayer);
+    const storedAlignment = loadStoredAutocanonizerAlignmentTuning();
+    useAppStore.setState({
+      autocanonizerBarLockEnabled: storedAlignment.barLockEnabled,
+      autocanonizerPhraseMatchEnabled: storedAlignment.phraseMatchEnabled,
+      autocanonizerBarLockBeatsPerBar: storedAlignment.beatsPerBar,
+      autocanonizerPhraseBars: storedAlignment.phraseBars,
+      autocanonizerLocalQualityGateEnabled:
+        storedAlignment.localQualityGateEnabled,
+      autocanonizerTempoSpreadEnabled: storedAlignment.tempoSpreadEnabled,
+      autocanonizerStaggeredRoundEnabled: storedAlignment.staggeredRoundEnabled,
+      autocanonizerRoundStepBars: storedAlignment.roundStepBars,
+    });
+    autocanonizer.setAlignmentTuning(storedAlignment);
     const songsync = nodes.songSyncLayer
       ? new SongSyncController(nodes.songSyncLayer)
       : null;

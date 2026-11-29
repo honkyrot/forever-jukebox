@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import type { LyricsLine } from "@forever-jukebox/shared/lyrics";
 import { useLyricsSync } from "../../hooks/useLyricsSync";
@@ -16,6 +16,120 @@ import { useAppStore } from "../../store";
 import { getDisplayLineText, renderSyncedLyricsLine } from "./LyricsSyllables";
 
 const MANUAL_SCROLL_PAUSE_MS = 4000;
+
+type CanonPanelVoiceKey =
+  | "main"
+  | "other"
+  | "gold"
+  | "pink"
+  | "violet"
+  | "red"
+  | "lime"
+  | "aqua";
+
+type CanonPanelVoiceLabelKey =
+  | "lyrics.canonMain"
+  | "lyrics.canonOther"
+  | "lyrics.canonGold"
+  | "lyrics.canonPink"
+  | "lyrics.canonViolet"
+  | "lyrics.canonRed"
+  | "lyrics.canonLime"
+  | "lyrics.canonAqua";
+
+type CanonPanelVoiceSpec = {
+  key: CanonPanelVoiceKey;
+  minVoices: number;
+  labelKey: CanonPanelVoiceLabelKey;
+  dotClass: string;
+  voiceClass: string;
+  lineClass: string;
+  colorVar: string;
+};
+
+const CANON_PANEL_VOICES: readonly CanonPanelVoiceSpec[] = [
+  {
+    key: "main",
+    minVoices: 2,
+    labelKey: "lyrics.canonMain",
+    dotClass: "is-main",
+    voiceClass: "lyrics-voice-main",
+    lineClass: "is-canon-main",
+    colorVar: "var(--lyrics-canon-main, #4f8fff)",
+  },
+  {
+    key: "other",
+    minVoices: 2,
+    labelKey: "lyrics.canonOther",
+    dotClass: "is-other",
+    voiceClass: "lyrics-voice-other",
+    lineClass: "is-canon-other",
+    colorVar: "var(--lyrics-canon-other, #10df00)",
+  },
+  {
+    key: "gold",
+    minVoices: 3,
+    labelKey: "lyrics.canonGold",
+    dotClass: "is-gold",
+    voiceClass: "lyrics-voice-gold",
+    lineClass: "is-canon-gold",
+    colorVar: "var(--lyrics-canon-gold, #ffbf4f)",
+  },
+  {
+    key: "pink",
+    minVoices: 4,
+    labelKey: "lyrics.canonPink",
+    dotClass: "is-pink",
+    voiceClass: "lyrics-voice-pink",
+    lineClass: "is-canon-pink",
+    colorVar: "var(--lyrics-canon-pink, #ff4fe7)",
+  },
+  {
+    key: "violet",
+    minVoices: 5,
+    labelKey: "lyrics.canonViolet",
+    dotClass: "is-violet",
+    voiceClass: "lyrics-voice-violet",
+    lineClass: "is-canon-violet",
+    colorVar: "var(--lyrics-canon-violet, #934fff)",
+  },
+  {
+    key: "red",
+    minVoices: 6,
+    labelKey: "lyrics.canonRed",
+    dotClass: "is-red",
+    voiceClass: "lyrics-voice-red",
+    lineClass: "is-canon-red",
+    colorVar: "var(--lyrics-canon-red, #ff4f63)",
+  },
+  {
+    key: "lime",
+    minVoices: 7,
+    labelKey: "lyrics.canonLime",
+    dotClass: "is-lime",
+    voiceClass: "lyrics-voice-lime",
+    lineClass: "is-canon-lime",
+    colorVar: "var(--lyrics-canon-lime, #bbff4f)",
+  },
+  {
+    key: "aqua",
+    minVoices: 8,
+    labelKey: "lyrics.canonAqua",
+    dotClass: "is-aqua",
+    voiceClass: "lyrics-voice-aqua",
+    lineClass: "is-canon-aqua",
+    colorVar: "var(--lyrics-canon-aqua, #4fffeb)",
+  },
+];
+
+const LEGACY_TWO_VOICE_CLASSES: Record<string, string> = {
+  "main+other": "is-canon-both lyrics-voice-main",
+  "main+gold": "is-canon-main-gold lyrics-voice-main",
+  "main+pink": "is-canon-main-pink lyrics-voice-main",
+  "other+gold": "is-canon-other-gold lyrics-voice-other",
+  "other+pink": "is-canon-other-pink lyrics-voice-other",
+  "gold+pink": "is-canon-gold-pink lyrics-voice-gold",
+};
 
 function formatSignedOffset(offsetSec: number): string {
   const formatted = Math.abs(offsetSec).toFixed(1);
@@ -64,8 +178,9 @@ export function LyricsPanel() {
 
   const sync = useLyricsSync();
   const isCanonizer = sync.mode === "autocanonizer";
-  const isMultiCanonizer = isCanonizer && singleVoiceCount >= 3;
-  const isQuadCanonizer = isCanonizer && singleVoiceCount >= 4;
+  const enabledVoices = isCanonizer
+    ? CANON_PANEL_VOICES.filter((voice) => singleVoiceCount >= voice.minVoices)
+    : [];
   const [collapsed, setCollapsed] = useState(false);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
   const manualScrollUntilRef = useRef<number>(0);
@@ -91,15 +206,13 @@ export function LyricsPanel() {
   }, [lyricsPanelOpen]);
 
   const scrollTargetIndex = isCanonizer
-    ? sync.canonizer.main.activeLineIndex >= 0
-      ? sync.canonizer.main.activeLineIndex
-      : sync.canonizer.other.activeLineIndex >= 0
-        ? sync.canonizer.other.activeLineIndex
-        : isMultiCanonizer && sync.canonizer.gold.activeLineIndex >= 0
-          ? sync.canonizer.gold.activeLineIndex
-          : isQuadCanonizer
-            ? sync.canonizer.pink.activeLineIndex
-            : -1
+    ? enabledVoices.reduce((found, voice) => {
+        if (found >= 0) {
+          return found;
+        }
+        const idx = sync.canonizer[voice.key].activeLineIndex;
+        return idx >= 0 ? idx : -1;
+      }, -1)
     : sync.karaoke.activeLineIndex;
 
   // Auto-scroll active lyric line into view unless the user scrolled recently.
@@ -312,26 +425,15 @@ export function LyricsPanel() {
 
       {isCanonizer && lyricsData && lyricsData.type !== "static" ? (
         <div className="lyrics-panel-legend">
-          <span className="lyrics-legend-item">
-            <span className="lyrics-voice-dot is-main" aria-hidden="true" />
-            <span>{t("lyrics.canonMain")}</span>
-          </span>
-          <span className="lyrics-legend-item">
-            <span className="lyrics-voice-dot is-other" aria-hidden="true" />
-            <span>{t("lyrics.canonOther")}</span>
-          </span>
-          {isMultiCanonizer ? (
-            <span className="lyrics-legend-item">
-              <span className="lyrics-voice-dot is-gold" aria-hidden="true" />
-              <span>{t("lyrics.canonGold")}</span>
+          {enabledVoices.map((voice) => (
+            <span key={voice.key} className="lyrics-legend-item">
+              <span
+                className={`lyrics-voice-dot ${voice.dotClass}`}
+                aria-hidden="true"
+              />
+              <span>{t(voice.labelKey)}</span>
             </span>
-          ) : null}
-          {isQuadCanonizer ? (
-            <span className="lyrics-legend-item">
-              <span className="lyrics-voice-dot is-pink" aria-hidden="true" />
-              <span>{t("lyrics.canonPink")}</span>
-            </span>
-          ) : null}
+          ))}
         </div>
       ) : null}
 
@@ -353,28 +455,16 @@ export function LyricsPanel() {
           <div className="lyrics-panel-lines">
             {lyricsData.lines.map((line) => {
               const isTimed = line.startTime !== null;
-              const isMain =
-                isTimed &&
-                isCanonizer &&
-                sync.canonizer.main.activeLineIndex === line.index;
-              const isOther =
-                isTimed &&
-                isCanonizer &&
-                sync.canonizer.other.activeLineIndex === line.index;
-              const isGold =
-                isTimed &&
-                isMultiCanonizer &&
-                sync.canonizer.gold.activeLineIndex === line.index;
-              const isPink =
-                isTimed &&
-                isQuadCanonizer &&
-                sync.canonizer.pink.activeLineIndex === line.index;
-              const isBoth = isMain && isOther;
-              const activeVoiceCount =
-                (isMain ? 1 : 0) +
-                (isOther ? 1 : 0) +
-                (isGold ? 1 : 0) +
-                (isPink ? 1 : 0);
+              const activeVoices =
+                isTimed && isCanonizer
+                  ? enabledVoices.filter(
+                      (voice) =>
+                        sync.canonizer[voice.key].activeLineIndex ===
+                        line.index,
+                    )
+                  : [];
+              const activeVoiceCount = activeVoices.length;
+              const leadVoice = activeVoices[0] ?? null;
               const isActive = isCanonizer
                 ? activeVoiceCount > 0
                 : isTimed && sync.karaoke.activeLineIndex === line.index;
@@ -389,37 +479,25 @@ export function LyricsPanel() {
                 sync.karaoke.isBranchPreview &&
                 sync.karaoke.nextLineIndex === line.index;
 
-              const leadVoiceClass = isMain
-                ? "lyrics-voice-main"
-                : isOther
-                  ? "lyrics-voice-other"
-                  : isGold
-                    ? "lyrics-voice-gold"
-                    : "lyrics-voice-pink";
-              const voiceClass =
-                activeVoiceCount >= 3
-                  ? `is-canon-all ${leadVoiceClass}`
-                  : isBoth
-                    ? "is-canon-both lyrics-voice-main"
-                    : isMain && isGold
-                      ? "is-canon-main-gold lyrics-voice-main"
-                      : isMain && isPink
-                        ? "is-canon-main-pink lyrics-voice-main"
-                        : isOther && isGold
-                          ? "is-canon-other-gold lyrics-voice-other"
-                          : isOther && isPink
-                            ? "is-canon-other-pink lyrics-voice-other"
-                            : isGold && isPink
-                              ? "is-canon-gold-pink lyrics-voice-gold"
-                              : isMain
-                                ? "is-canon-main lyrics-voice-main"
-                                : isOther
-                                  ? "is-canon-other lyrics-voice-other"
-                                  : isGold
-                                    ? "is-canon-gold lyrics-voice-gold"
-                                    : isPink
-                                      ? "is-canon-pink lyrics-voice-pink"
-                                      : "";
+              let voiceClass = "";
+              let multiVoiceStyle: CSSProperties | undefined;
+              if (activeVoiceCount >= 3 && leadVoice) {
+                voiceClass = `is-canon-all ${leadVoice.voiceClass}`;
+              } else if (activeVoiceCount === 2) {
+                const pairKey = `${activeVoices[0].key}+${activeVoices[1].key}`;
+                const legacyPair = LEGACY_TWO_VOICE_CLASSES[pairKey];
+                if (legacyPair) {
+                  voiceClass = legacyPair;
+                } else {
+                  voiceClass = `is-canon-multi ${activeVoices[0].voiceClass}`;
+                  multiVoiceStyle = {
+                    "--lyrics-multi-a": activeVoices[0].colorVar,
+                    "--lyrics-multi-b": activeVoices[1].colorVar,
+                  } as CSSProperties;
+                }
+              } else if (activeVoiceCount === 1 && leadVoice) {
+                voiceClass = `${leadVoice.lineClass} ${leadVoice.voiceClass}`;
+              }
 
               const className = [
                 "lyrics-panel-line",
@@ -441,33 +519,18 @@ export function LyricsPanel() {
                 );
               }
 
-              const activeSylIndex = isCanonizer
-                ? isMain
-                  ? sync.canonizer.main.activeSyllableIndex
-                  : isOther
-                    ? sync.canonizer.other.activeSyllableIndex
-                    : isGold
-                      ? sync.canonizer.gold.activeSyllableIndex
-                      : sync.canonizer.pink.activeSyllableIndex
+              const leadCursor = leadVoice
+                ? sync.canonizer[leadVoice.key]
+                : null;
+              const activeSylIndex = leadCursor
+                ? leadCursor.activeSyllableIndex
                 : sync.karaoke.activeSyllableIndex;
-              const activeSylProgress = isCanonizer
-                ? isMain
-                  ? sync.canonizer.main.activeSyllableProgress
-                  : isOther
-                    ? sync.canonizer.other.activeSyllableProgress
-                    : isGold
-                      ? sync.canonizer.gold.activeSyllableProgress
-                      : sync.canonizer.pink.activeSyllableProgress
+              const activeSylProgress = leadCursor
+                ? leadCursor.activeSyllableProgress
                 : sync.karaoke.activeSyllableProgress;
               const activeBgStates = isActive
-                ? isCanonizer
-                  ? isMain
-                    ? sync.canonizer.main.backgroundStates
-                    : isOther
-                      ? sync.canonizer.other.backgroundStates
-                      : isGold
-                        ? sync.canonizer.gold.backgroundStates
-                        : sync.canonizer.pink.backgroundStates
+                ? leadCursor
+                  ? leadCursor.backgroundStates
                   : sync.karaoke.backgroundStates
                 : [];
 
@@ -477,6 +540,7 @@ export function LyricsPanel() {
                   ref={scrollTargetIndex === line.index ? activeLineRef : undefined}
                   type="button"
                   className={className}
+                  style={multiVoiceStyle}
                   title={t("lyrics.seekToLine")}
                   onClick={() => handleSeekLine(line)}
                 >
@@ -491,10 +555,12 @@ export function LyricsPanel() {
                   ) : null}
                   {activeVoiceCount > 0 ? (
                     <span className="lyrics-voice-dots" aria-hidden="true">
-                      {isMain ? <span className="lyrics-voice-dot is-main" /> : null}
-                      {isOther ? <span className="lyrics-voice-dot is-other" /> : null}
-                      {isGold ? <span className="lyrics-voice-dot is-gold" /> : null}
-                      {isPink ? <span className="lyrics-voice-dot is-pink" /> : null}
+                      {activeVoices.map((voice) => (
+                        <span
+                          key={voice.key}
+                          className={`lyrics-voice-dot ${voice.dotClass}`}
+                        />
+                      ))}
                     </span>
                   ) : null}
                   <span className="lyrics-panel-line-content">

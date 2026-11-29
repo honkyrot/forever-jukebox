@@ -36,6 +36,41 @@ export type AutocanonizerQuadBranchMode = "synced" | "independent";
 export type AutocanonizerDualVoiceCount = 2 | 4 | 8;
 export type AutocanonizerSingleVoiceCount = 2 | 3 | 4 | 5 | 6 | 7 | 8;
 export type AutocanonizerOctupleExtraKey = "violet" | "aqua" | "red" | "lime";
+export type AutocanonizerPhraseGridBars = 1 | 2 | 4 | 8;
+export type AutocanonizerRoundStepBars = 1 | 2 | 4 | 8;
+
+export type AutocanonizerBarLockOptions = {
+  barLockEnabled: boolean;
+  phraseMatchEnabled: boolean;
+  beatsPerBar?: number;
+  phraseBars?: AutocanonizerPhraseGridBars;
+  localQualityGateEnabled?: boolean;
+  tempoSpreadEnabled?: boolean;
+  staggeredRoundEnabled?: boolean;
+  roundStepBars?: AutocanonizerRoundStepBars;
+};
+
+export type AutocanonizerAlignmentTuning = {
+  barLockEnabled: boolean;
+  phraseMatchEnabled: boolean;
+  beatsPerBar: number;
+  phraseBars: AutocanonizerPhraseGridBars;
+  localQualityGateEnabled: boolean;
+  tempoSpreadEnabled: boolean;
+  staggeredRoundEnabled: boolean;
+  roundStepBars: AutocanonizerRoundStepBars;
+};
+
+const DEFAULT_ALIGNMENT_TUNING: AutocanonizerAlignmentTuning = {
+  barLockEnabled: false,
+  phraseMatchEnabled: false,
+  beatsPerBar: 4,
+  phraseBars: 4,
+  localQualityGateEnabled: false,
+  tempoSpreadEnabled: false,
+  staggeredRoundEnabled: false,
+  roundStepBars: 4,
+};
 
 export type AutocanonizerDualAnalysisOptions = {
   mainDuration?: number | null;
@@ -1120,6 +1155,15 @@ export class AutocanonizerController {
   private dualVoiceCount: AutocanonizerDualVoiceCount = 2;
   private quadBranchMode: AutocanonizerQuadBranchMode = "synced";
   private singleVoiceCount: AutocanonizerSingleVoiceCount = 2;
+  private barLockEnabled = false;
+  private phraseMatchEnabled = false;
+  private barLockBeatsPerBar = 4;
+  private phraseMatchBars: AutocanonizerPhraseGridBars = 4;
+  private localQualityGateEnabled = false;
+  private tempoSpreadEnabled = false;
+  private staggeredRoundEnabled = false;
+  private roundStepBars: AutocanonizerRoundStepBars = 4;
+  private mainDistMatrix: Float64Array | null = null;
   private player: AutocanonizerPlayer | null = null;
   private running = false;
   private timerId: number | null = null;
@@ -1330,6 +1374,138 @@ export class AutocanonizerController {
   }
 
   /**
+   * Returns the active Autocanonizer bar-lock and phrase-matching configuration.
+   */
+  getAlignmentTuning(): AutocanonizerAlignmentTuning {
+    return {
+      barLockEnabled: this.barLockEnabled,
+      phraseMatchEnabled: this.phraseMatchEnabled,
+      beatsPerBar: this.barLockBeatsPerBar,
+      phraseBars: this.phraseMatchBars,
+      localQualityGateEnabled: this.localQualityGateEnabled,
+      tempoSpreadEnabled: this.tempoSpreadEnabled,
+      staggeredRoundEnabled: this.staggeredRoundEnabled,
+      roundStepBars: this.roundStepBars,
+    };
+  }
+
+  /**
+   * Updates 4/4 bar-lock, phrase matching, tempo spread, and staggered round
+   * alignment options and recalculates the active solo or dual-song canon.
+   */
+  setAlignmentTuning(options: Partial<AutocanonizerBarLockOptions>) {
+    if (options.barLockEnabled !== undefined) {
+      this.barLockEnabled = Boolean(options.barLockEnabled);
+    }
+    if (options.phraseMatchEnabled !== undefined) {
+      this.phraseMatchEnabled = Boolean(options.phraseMatchEnabled);
+    }
+    if (
+      options.beatsPerBar !== undefined &&
+      Number.isFinite(options.beatsPerBar)
+    ) {
+      this.barLockBeatsPerBar = Math.max(
+        2,
+        Math.min(16, Math.round(options.beatsPerBar)),
+      );
+    }
+    if (
+      options.phraseBars === 1 ||
+      options.phraseBars === 2 ||
+      options.phraseBars === 4 ||
+      options.phraseBars === 8
+    ) {
+      this.phraseMatchBars = options.phraseBars;
+    }
+    if (options.localQualityGateEnabled !== undefined) {
+      this.localQualityGateEnabled = Boolean(options.localQualityGateEnabled);
+    }
+    if (options.tempoSpreadEnabled !== undefined) {
+      this.tempoSpreadEnabled = Boolean(options.tempoSpreadEnabled);
+    }
+    if (options.staggeredRoundEnabled !== undefined) {
+      this.staggeredRoundEnabled = Boolean(options.staggeredRoundEnabled);
+    }
+    if (
+      options.roundStepBars === 1 ||
+      options.roundStepBars === 2 ||
+      options.roundStepBars === 4 ||
+      options.roundStepBars === 8
+    ) {
+      this.roundStepBars = options.roundStepBars;
+    }
+
+    if (!this.beats.length) {
+      return;
+    }
+    if (this.otherBeats.length > 0) {
+      this.applyActiveDualOrQuadAlignment();
+      this.refreshDualVizAndPlayback();
+      return;
+    }
+    this.realignSingleSong();
+  }
+
+  private realignSingleSong() {
+    const tuning = this.getAlignmentTuning();
+    for (const beat of this.beats) {
+      clearOctupleExtraFields(beat);
+    }
+    if (tuning.staggeredRoundEnabled) {
+      applyStaggeredRoundAlignment(this.beats, this.singleVoiceCount, tuning);
+    } else {
+      const sectionDurations = tuning.tempoSpreadEnabled
+        ? computeSectionMedianDurations(this.beats)
+        : null;
+      const distMatrix = calculateNearestNeighbors(
+        this.beats,
+        tuning,
+        this.mainDistMatrix,
+        sectionDurations,
+      );
+      if (distMatrix && !this.mainDistMatrix) {
+        this.mainDistMatrix = distMatrix;
+      }
+      foldBySection(this.beats, distMatrix, tuning, sectionDurations);
+      if (this.singleVoiceCount >= 3) {
+        applyMultiVoiceAlignment(
+          this.beats,
+          this.singleVoiceCount,
+          distMatrix,
+          tuning,
+          sectionDurations,
+        );
+      } else {
+        for (const beat of this.beats) {
+          beat.gold = undefined;
+          beat.goldGain = undefined;
+          beat.pink = undefined;
+          beat.pinkGain = undefined;
+        }
+      }
+    }
+    this.viz.setData(
+      this.beats,
+      this.mainDuration,
+      this.mainSections,
+      this.singleVoiceCount,
+    );
+    if (this.running && !this.secondaryOnly) {
+      if (this.timerId !== null) {
+        backgroundClearTimeout(this.timerId);
+        this.timerId = null;
+      }
+      this.player?.reset();
+      this.tick();
+    } else if (
+      this.currentIndex >= 0 &&
+      this.currentIndex < this.beats.length
+    ) {
+      this.viz.update(this.currentIndex);
+    }
+  }
+
+  /**
    * Sets the single-song Autocanonizer voice count (2–8) and updates playback
    * and visuals live without affecting 2-song mix sessions.
    */
@@ -1343,9 +1519,25 @@ export class AutocanonizerController {
     for (const beat of this.beats) {
       clearOctupleExtraFields(beat);
     }
-    if (count >= 3) {
-      const distMatrix = computeBeatDistanceMatrix(this.beats);
-      applyMultiVoiceAlignment(this.beats, count, distMatrix);
+    const tuning = this.getAlignmentTuning();
+    if (tuning.staggeredRoundEnabled) {
+      applyStaggeredRoundAlignment(this.beats, count, tuning);
+    } else if (count >= 3) {
+      const distMatrix =
+        this.mainDistMatrix ?? computeBeatDistanceMatrix(this.beats);
+      if (distMatrix && !this.mainDistMatrix) {
+        this.mainDistMatrix = distMatrix;
+      }
+      const sectionDurations = tuning.tempoSpreadEnabled
+        ? computeSectionMedianDurations(this.beats)
+        : null;
+      applyMultiVoiceAlignment(
+        this.beats,
+        count,
+        distMatrix,
+        tuning,
+        sectionDurations,
+      );
     } else {
       for (const beat of this.beats) {
         beat.gold = undefined;
@@ -1461,6 +1653,7 @@ export class AutocanonizerController {
     this.otherDuration = 0;
     this.dualVoiceCount = 2;
     this.quadMode = false;
+    this.mainDistMatrix = null;
     this.player?.setDualVoiceCount(2);
     this.player?.setSingleSongVoiceCount(this.singleVoiceCount);
     if (!beats.length) {
@@ -1473,10 +1666,30 @@ export class AutocanonizerController {
       durationOverride ??
       analysis.track?.duration ??
       beats[beats.length - 1].start + beats[beats.length - 1].duration;
-    const distMatrix = calculateNearestNeighbors(beats);
-    foldBySection(beats);
-    if (this.singleVoiceCount >= 3) {
-      applyMultiVoiceAlignment(beats, this.singleVoiceCount, distMatrix);
+    const tuning = this.getAlignmentTuning();
+    if (tuning.staggeredRoundEnabled) {
+      applyStaggeredRoundAlignment(beats, this.singleVoiceCount, tuning);
+    } else {
+      const sectionDurations = tuning.tempoSpreadEnabled
+        ? computeSectionMedianDurations(beats)
+        : null;
+      const distMatrix = calculateNearestNeighbors(
+        beats,
+        tuning,
+        null,
+        sectionDurations,
+      );
+      this.mainDistMatrix = distMatrix;
+      foldBySection(beats, distMatrix, tuning, sectionDurations);
+      if (this.singleVoiceCount >= 3) {
+        applyMultiVoiceAlignment(
+          beats,
+          this.singleVoiceCount,
+          distMatrix,
+          tuning,
+          sectionDurations,
+        );
+      }
     }
     this.beats = beats;
     this.mainDuration = trackDuration;
@@ -1554,6 +1767,7 @@ export class AutocanonizerController {
     this.otherBeats = otherBeats;
     this.mainDuration = mainDuration;
     this.otherDuration = otherDuration;
+    this.mainDistMatrix = null;
     this.mainSections = mainAnalysis.sections.map((section) => ({
       start: section.start,
       duration: section.duration,
@@ -1589,12 +1803,28 @@ export class AutocanonizerController {
   }
 
   private applyActiveDualOrQuadAlignment() {
+    const tuning = this.getAlignmentTuning();
     if (this.dualVoiceCount === 8) {
-      applyOctupleAlignment(this.beats, this.otherBeats, this.quadBranchMode);
+      applyOctupleAlignment(
+        this.beats,
+        this.otherBeats,
+        this.quadBranchMode,
+        tuning,
+      );
     } else if (this.dualVoiceCount === 4) {
-      applyQuadAlignment(this.beats, this.otherBeats, this.quadBranchMode);
+      applyQuadAlignment(
+        this.beats,
+        this.otherBeats,
+        this.quadBranchMode,
+        tuning,
+      );
     } else {
-      applyDualAlignment(this.beats, this.otherBeats, this.dualAlignmentMode);
+      applyDualAlignment(
+        this.beats,
+        this.otherBeats,
+        this.dualAlignmentMode,
+        tuning,
+      );
     }
   }
 
@@ -1631,6 +1861,7 @@ export class AutocanonizerController {
     this.otherSections = [];
     this.mainDuration = 0;
     this.otherDuration = 0;
+    this.mainDistMatrix = null;
     this.viz.reset();
   }
 
@@ -1646,6 +1877,7 @@ export class AutocanonizerController {
     this.otherSections = [];
     this.mainDuration = 0;
     this.otherDuration = 0;
+    this.mainDistMatrix = null;
     this.viz.destroy();
     this.player = null;
   }
@@ -2287,11 +2519,18 @@ function pickSectionDelta(
   maxOtherIndex: number,
   syncedOtherIndices: number[],
   minSyncSeparation: number,
+  barBeats = 1,
 ): number {
-  const pickFrom = (requireSeparation: boolean): number | null => {
+  const pickFrom = (
+    requireSeparation: boolean,
+    requireBarAligned: boolean,
+  ): number | null => {
     let bestDelta: number | null = null;
     let bestCount = -1;
     for (const [delta, count] of counter) {
+      if (requireBarAligned && barBeats > 1 && Math.abs(delta) % barBeats !== 0) {
+        continue;
+      }
       const hasInBoundsBeat = list.some((beat) => {
         const target = beat.which - delta;
         return target >= 0 && target <= maxOtherIndex;
@@ -2322,13 +2561,25 @@ function pickSectionDelta(
     return bestDelta;
   };
 
+  if (barBeats > 1) {
+    if (minSyncSeparation >= 0) {
+      const barSeparated = pickFrom(true, true);
+      if (barSeparated !== null) {
+        return barSeparated;
+      }
+    }
+    const barAligned = pickFrom(false, true);
+    if (barAligned !== null) {
+      return barAligned;
+    }
+  }
   if (minSyncSeparation >= 0) {
-    const separated = pickFrom(true);
+    const separated = pickFrom(true, false);
     if (separated !== null) {
       return separated;
     }
   }
-  return pickFrom(false) ?? 0;
+  return pickFrom(false, false) ?? 0;
 }
 
 function clearOctupleExtraFields(beat: BeatWithSim) {
@@ -2350,6 +2601,7 @@ function applyDualAlignment(
   mainBeats: BeatWithSim[],
   otherBeats: BeatWithSim[],
   mode: AutocanonizerMixAlignmentMode,
+  tuning: AutocanonizerAlignmentTuning = DEFAULT_ALIGNMENT_TUNING,
 ) {
   for (const beat of mainBeats) {
     beat.pink = undefined;
@@ -2367,6 +2619,7 @@ function applyDualAlignment(
     otherBeats.length,
   );
   const maxOtherIndex = otherBeats.length - 1;
+  const barBeats = tuning.barLockEnabled ? tuning.beatsPerBar : 1;
   const sections = new Map<number, BeatWithSim[]>();
   for (const beat of mainBeats) {
     const list = sections.get(beat.section) ?? [];
@@ -2378,8 +2631,8 @@ function applyDualAlignment(
     // Compute Song 1's self-similarity canon first, then project those canon
     // targets onto Song 2 through the DTW cover-sync map so covers canonize
     // across sections rather than playing in unison.
-    calculateNearestNeighbors(mainBeats);
-    foldBySection(mainBeats);
+    const mainDistMatrix = calculateNearestNeighbors(mainBeats, tuning);
+    foldBySection(mainBeats, mainDistMatrix, tuning);
 
     for (const [, list] of sections) {
       if (!list.length) {
@@ -2402,6 +2655,7 @@ function applyDualAlignment(
         maxOtherIndex,
         syncedOtherIndices,
         -1,
+        barBeats,
       );
       const sectionSolo = matchedCanonCount === 0;
       for (const beat of list) {
@@ -2472,6 +2726,7 @@ function applyDualAlignment(
       maxOtherIndex,
       syncedOtherIndices,
       exclusionRadius,
+      barBeats,
     );
     for (const beat of list) {
       const clampedIdx = Math.max(
@@ -2497,6 +2752,7 @@ function applyQuadAlignment(
   mainBeats: BeatWithSim[],
   otherBeats: BeatWithSim[],
   branchMode: AutocanonizerQuadBranchMode,
+  tuning: AutocanonizerAlignmentTuning = DEFAULT_ALIGNMENT_TUNING,
 ) {
   for (const beat of mainBeats) {
     clearOctupleExtraFields(beat);
@@ -2510,10 +2766,42 @@ function applyQuadAlignment(
     otherBeats.length,
   );
   const maxOtherIndex = otherBeats.length - 1;
+  const barBeats = tuning.barLockEnabled ? tuning.beatsPerBar : 1;
 
   // Song 1 plays its own vanilla autocanonizer (Blue + Green).
-  calculateNearestNeighbors(mainBeats);
-  foldBySection(mainBeats);
+  if (tuning.staggeredRoundEnabled) {
+    const mainDurations = tuning.tempoSpreadEnabled
+      ? computeSectionMedianDurations(mainBeats)
+      : null;
+    const stepBeats = Math.max(2, tuning.beatsPerBar) * tuning.roundStepBars;
+    assignStaggeredVoiceLane(
+      mainBeats,
+      stepBeats,
+      tuning.tempoSpreadEnabled,
+      mainDurations,
+      (b) => b.other,
+      (b, target, gain) => {
+        b.other = target;
+        b.otherGain = gain;
+      },
+      (b, gain) => {
+        if (b.otherGain > 0) {
+          b.otherGain = gain;
+        }
+      },
+    );
+  } else {
+    const mainDurations = tuning.tempoSpreadEnabled
+      ? computeSectionMedianDurations(mainBeats)
+      : null;
+    const mainDistMatrix = calculateNearestNeighbors(
+      mainBeats,
+      tuning,
+      null,
+      mainDurations,
+    );
+    foldBySection(mainBeats, mainDistMatrix, tuning, mainDurations);
+  }
 
   // Pink stays structurally synced to Song 1's Blue cursor, muting during unmatched sections.
   for (let i = 0; i < mainBeats.length; i += 1) {
@@ -2552,11 +2840,43 @@ function applyQuadAlignment(
           beat.goldGain = gain;
         }
       },
+      barBeats,
     );
   } else {
     // Independent mode: Song 2 builds its own vanilla canon and Gold follows it.
-    calculateNearestNeighbors(otherBeats);
-    foldBySection(otherBeats);
+    if (tuning.staggeredRoundEnabled) {
+      const otherDurations = tuning.tempoSpreadEnabled
+        ? computeSectionMedianDurations(otherBeats)
+        : null;
+      const stepBeats = Math.max(2, tuning.beatsPerBar) * tuning.roundStepBars;
+      assignStaggeredVoiceLane(
+        otherBeats,
+        stepBeats,
+        tuning.tempoSpreadEnabled,
+        otherDurations,
+        (b) => b.other,
+        (b, target, gain) => {
+          b.other = target;
+          b.otherGain = gain;
+        },
+        (b, gain) => {
+          if (b.otherGain > 0) {
+            b.otherGain = gain;
+          }
+        },
+      );
+    } else {
+      const otherDurations = tuning.tempoSpreadEnabled
+        ? computeSectionMedianDurations(otherBeats)
+        : null;
+      const otherDistMatrix = calculateNearestNeighbors(
+        otherBeats,
+        tuning,
+        null,
+        otherDurations,
+      );
+      foldBySection(otherBeats, otherDistMatrix, tuning, otherDurations);
+    }
     for (const beat of mainBeats) {
       beat.gold = beat.pink?.other ?? otherBeats[0];
       beat.goldGain = beat.pinkGain ?? 1;
@@ -2582,6 +2902,7 @@ function applyOctupleAlignment(
   mainBeats: BeatWithSim[],
   otherBeats: BeatWithSim[],
   branchMode: AutocanonizerQuadBranchMode,
+  tuning: AutocanonizerAlignmentTuning = DEFAULT_ALIGNMENT_TUNING,
 ) {
   const featuresA = extractTrackBeatFeatures(mainBeats);
   const featuresB = extractTrackBeatFeatures(otherBeats);
@@ -2592,45 +2913,136 @@ function applyOctupleAlignment(
     otherBeats.length,
   );
   const maxOtherIndex = otherBeats.length - 1;
+  const barBeats = tuning.barLockEnabled ? tuning.beatsPerBar : 1;
 
   // Song 1 plays its own 4-voice canon (Blue + Green + Violet + Aqua).
-  const mainDistMatrix = calculateNearestNeighbors(mainBeats);
-  foldBySection(mainBeats);
-  assignRunnerUpBranches(mainBeats, mainDistMatrix, [
-    {
-      minSections: 3,
-      requiresPriorActive: false,
-      isExcluded: (beat, cand) =>
-        cand.section === beat.section || cand.section === beat.other.section,
-      getTarget: (beat) => beat.violet,
-      getGain: (beat) => beat.violetGain ?? 0,
-      assign: (beat, target, gain) => {
-        beat.violet = target;
-        beat.violetGain = gain;
-      },
-      setGain: (beat, gain) => {
-        beat.violetGain = gain;
-      },
-    },
-    {
-      minSections: 4,
-      requiresPriorActive: true,
-      hasPriorActive: (list) => list.some((b) => (b.violetGain ?? 0) > 0),
-      isExcluded: (beat, cand) =>
-        cand.section === beat.section ||
-        cand.section === beat.other.section ||
-        cand.section === beat.violet?.section,
-      getTarget: (beat) => beat.aqua,
-      getGain: (beat) => beat.aquaGain ?? 0,
-      assign: (beat, target, gain) => {
-        beat.aqua = target;
-        beat.aquaGain = gain;
-      },
-      setGain: (beat, gain) => {
-        beat.aquaGain = gain;
-      },
-    },
-  ]);
+  const runFourVoiceTrackCanon = (trackBeats: BeatWithSim[]) => {
+    const durations = tuning.tempoSpreadEnabled
+      ? computeSectionMedianDurations(trackBeats)
+      : null;
+    if (tuning.staggeredRoundEnabled) {
+      const stepBeats = Math.max(2, tuning.beatsPerBar) * tuning.roundStepBars;
+      assignStaggeredVoiceLane(
+        trackBeats,
+        stepBeats,
+        tuning.tempoSpreadEnabled,
+        durations,
+        (b) => b.other,
+        (b, target, gain) => {
+          b.other = target;
+          b.otherGain = gain;
+        },
+        (b, gain) => {
+          if (b.otherGain > 0) {
+            b.otherGain = gain;
+          }
+        },
+      );
+      assignStaggeredVoiceLane(
+        trackBeats,
+        stepBeats * 2,
+        tuning.tempoSpreadEnabled,
+        durations,
+        (b) => b.violet,
+        (b, target, gain) => {
+          b.violet = target;
+          b.violetGain = gain;
+        },
+        (b, gain) => {
+          if ((b.violetGain ?? 0) > 0) {
+            b.violetGain = gain;
+          }
+        },
+      );
+      assignStaggeredVoiceLane(
+        trackBeats,
+        stepBeats * 3,
+        tuning.tempoSpreadEnabled,
+        durations,
+        (b) => b.aqua,
+        (b, target, gain) => {
+          b.aqua = target;
+          b.aquaGain = gain;
+        },
+        (b, gain) => {
+          if ((b.aquaGain ?? 0) > 0) {
+            b.aquaGain = gain;
+          }
+        },
+      );
+      return;
+    }
+
+    const distMatrix = calculateNearestNeighbors(
+      trackBeats,
+      tuning,
+      null,
+      durations,
+    );
+    foldBySection(trackBeats, distMatrix, tuning, durations);
+    const useOffsetExclusion =
+      tuning.phraseMatchEnabled || tuning.tempoSpreadEnabled;
+    const minGap = Math.max(2, tuning.beatsPerBar);
+    const otherAcc = {
+      getTarget: (b: BeatWithSim) => (b.other !== b ? b.other : undefined),
+      getGain: (b: BeatWithSim) => b.otherGain,
+    };
+    const violetAcc = {
+      getTarget: (b: BeatWithSim) => b.violet,
+      getGain: (b: BeatWithSim) => b.violetGain ?? 0,
+    };
+    assignRunnerUpBranches(
+      trackBeats,
+      distMatrix,
+      [
+        {
+          minSections: useOffsetExclusion ? 1 : 3,
+          requiresPriorActive: false,
+          isExcluded: (beat, cand) =>
+            cand.section === beat.section || cand.section === beat.other.section,
+          getUsedDeltas: useOffsetExclusion
+            ? (list) => collectUsedSectionDeltas(list, [otherAcc])
+            : undefined,
+          minGapBeats: minGap,
+          getTarget: (beat) => beat.violet,
+          getGain: (beat) => beat.violetGain ?? 0,
+          assign: (beat, target, gain) => {
+            beat.violet = target;
+            beat.violetGain = gain;
+          },
+          setGain: (beat, gain) => {
+            beat.violetGain = gain;
+          },
+        },
+        {
+          minSections: useOffsetExclusion ? 1 : 4,
+          requiresPriorActive: !useOffsetExclusion,
+          hasPriorActive: (list) => list.some((b) => (b.violetGain ?? 0) > 0),
+          isExcluded: (beat, cand) =>
+            cand.section === beat.section ||
+            cand.section === beat.other.section ||
+            cand.section === beat.violet?.section,
+          getUsedDeltas: useOffsetExclusion
+            ? (list) => collectUsedSectionDeltas(list, [otherAcc, violetAcc])
+            : undefined,
+          minGapBeats: minGap,
+          getTarget: (beat) => beat.aqua,
+          getGain: (beat) => beat.aquaGain ?? 0,
+          assign: (beat, target, gain) => {
+            beat.aqua = target;
+            beat.aquaGain = gain;
+          },
+          setGain: (beat, gain) => {
+            beat.aquaGain = gain;
+          },
+        },
+      ],
+      tuning,
+      durations,
+    );
+  };
+
+  runFourVoiceTrackCanon(mainBeats);
 
   // Pink stays structurally synced to Song 1's Blue cursor, muting during unmatched sections.
   for (let i = 0; i < mainBeats.length; i += 1) {
@@ -2669,6 +3081,7 @@ function applyOctupleAlignment(
           beat.goldGain = gain;
         }
       },
+      barBeats,
     );
     projectSectionBranchToOtherSong(
       mainBeats,
@@ -2689,6 +3102,7 @@ function applyOctupleAlignment(
           beat.redGain = gain;
         }
       },
+      barBeats,
     );
     projectSectionBranchToOtherSong(
       mainBeats,
@@ -2709,48 +3123,13 @@ function applyOctupleAlignment(
           beat.limeGain = gain;
         }
       },
+      barBeats,
     );
     return;
   }
 
   // Independent mode: Song 2 builds its own 4-voice canon and Gold/Red/Lime follow it.
-  const otherDistMatrix = calculateNearestNeighbors(otherBeats);
-  foldBySection(otherBeats);
-  assignRunnerUpBranches(otherBeats, otherDistMatrix, [
-    {
-      minSections: 3,
-      requiresPriorActive: false,
-      isExcluded: (beat, cand) =>
-        cand.section === beat.section || cand.section === beat.other.section,
-      getTarget: (beat) => beat.violet,
-      getGain: (beat) => beat.violetGain ?? 0,
-      assign: (beat, target, gain) => {
-        beat.violet = target;
-        beat.violetGain = gain;
-      },
-      setGain: (beat, gain) => {
-        beat.violetGain = gain;
-      },
-    },
-    {
-      minSections: 4,
-      requiresPriorActive: true,
-      hasPriorActive: (list) => list.some((b) => (b.violetGain ?? 0) > 0),
-      isExcluded: (beat, cand) =>
-        cand.section === beat.section ||
-        cand.section === beat.other.section ||
-        cand.section === beat.violet?.section,
-      getTarget: (beat) => beat.aqua,
-      getGain: (beat) => beat.aquaGain ?? 0,
-      assign: (beat, target, gain) => {
-        beat.aqua = target;
-        beat.aquaGain = gain;
-      },
-      setGain: (beat, gain) => {
-        beat.aquaGain = gain;
-      },
-    },
-  ]);
+  runFourVoiceTrackCanon(otherBeats);
 
   for (const beat of mainBeats) {
     const pinkGain = beat.pinkGain ?? 0;
@@ -2840,6 +3219,7 @@ function projectSectionBranchToOtherSong(
   getAssignedTarget: (beat: BeatWithSim) => CanonizerBeat | undefined,
   assignTarget: (beat: BeatWithSim, target: CanonizerBeat, gain: number) => void,
   setGain: (beat: BeatWithSim, gain: number) => void,
+  barBeats = 1,
 ) {
   for (const [, list] of sections) {
     if (!list.length) {
@@ -2875,6 +3255,7 @@ function projectSectionBranchToOtherSong(
       maxOtherIndex,
       syncedOtherIndices,
       -1,
+      barBeats,
     );
     const sectionSolo = matchedCanonCount === 0;
     for (const beat of list) {
@@ -2972,9 +3353,378 @@ function createBeatDistanceLookup(
     : compareBeats;
 }
 
-function calculateNearestNeighbors(beats: BeatWithSim[]): Float64Array | null {
+const MAX_TEMPO_COMPATIBLE_RATIO = 1.18;
+
+/**
+ * Computes median beat duration per section so tempo-zone checks remain stable
+ * across single expressive beats.
+ */
+function computeSectionMedianDurations(beats: BeatWithSim[]): Map<number, number> {
+  const grouped = new Map<number, number[]>();
+  for (const beat of beats) {
+    if (beat.duration > 0) {
+      const list = grouped.get(beat.section) ?? [];
+      list.push(beat.duration);
+      grouped.set(beat.section, list);
+    }
+  }
+  const medians = new Map<number, number>();
+  for (const [section, durations] of grouped) {
+    if (durations.length) {
+      medians.set(section, medianNumber(durations));
+    }
+  }
+  return medians;
+}
+
+/**
+ * Returns true when `beat` and `cand` belong to tempo regions within ±18% BPM.
+ */
+function isTempoCompatible(
+  beat: BeatWithSim,
+  cand: BeatWithSim,
+  sectionDurations: Map<number, number> | null,
+): boolean {
+  const durA = sectionDurations?.get(beat.section) ?? beat.duration;
+  const durB = sectionDurations?.get(cand.section) ?? cand.duration;
+  if (!(durA > 0 && durB > 0)) {
+    return true;
+  }
+  return Math.max(durA, durB) / Math.min(durA, durB) <= MAX_TEMPO_COMPATIBLE_RATIO;
+}
+
+function getPhraseScoreMultiplier(
+  delta: number,
+  tuning: AutocanonizerAlignmentTuning,
+): number {
+  if (!tuning.phraseMatchEnabled) {
+    return 1;
+  }
+  const absDelta = Math.abs(delta);
+  const phraseBeats = tuning.beatsPerBar * tuning.phraseBars;
+  if (absDelta % phraseBeats === 0) {
+    return 0.85;
+  }
+  if (absDelta % tuning.beatsPerBar === 0) {
+    return 0.95;
+  }
+  return 1.15;
+}
+
+function getSpreadScoreMultiplier(
+  delta: number,
+  usedDeltas: readonly number[],
+  spreadGapBeats: number,
+  enabled: boolean,
+): number {
+  if (!enabled || usedDeltas.length === 0) {
+    return 1;
+  }
+  let minGap = Number.POSITIVE_INFINITY;
+  for (const used of usedDeltas) {
+    const gap = Math.abs(delta - used);
+    if (gap < minGap) {
+      minGap = gap;
+    }
+  }
+  if (!Number.isFinite(minGap)) {
+    return 1;
+  }
+  return 1 - 0.08 * Math.min(1, minGap / Math.max(1, spreadGapBeats * 3));
+}
+
+function collectPhraseGridDeltas(
+  beatsLength: number,
+  list: BeatWithSim[],
+  tuning: AutocanonizerAlignmentTuning,
+): number[] {
+  if (
+    (!tuning.phraseMatchEnabled && !tuning.tempoSpreadEnabled) ||
+    beatsLength <= 1
+  ) {
+    return [];
+  }
+  const barBeats = Math.max(2, tuning.beatsPerBar);
+  const phraseBeats = barBeats * tuning.phraseBars;
+  const out = new Set<number>();
+  const addStep = (step: number) => {
+    for (let offset = step; offset < beatsLength; offset += step) {
+      for (const sign of [-1, 1]) {
+        const d = sign * offset;
+        let inBoundsCount = 0;
+        for (const beat of list) {
+          const idx = beat.which - d;
+          if (idx >= 0 && idx < beatsLength) {
+            inBoundsCount += 1;
+          }
+        }
+        if (inBoundsCount * 2 >= list.length) {
+          out.add(d);
+        }
+      }
+    }
+  };
+  addStep(phraseBeats);
+  if (out.size < 16 || tuning.tempoSpreadEnabled) {
+    addStep(barBeats);
+  }
+  return [...out];
+}
+
+function computeSectionVoiceDelta(
+  list: BeatWithSim[],
+  getTarget: (beat: BeatWithSim) => CanonizerBeat | undefined,
+  getGain: (beat: BeatWithSim) => number,
+): number | null {
+  for (const beat of list) {
+    if (getGain(beat) <= 0) {
+      continue;
+    }
+    const target = getTarget(beat);
+    if (target) {
+      return beat.which - target.which;
+    }
+  }
+  return null;
+}
+
+function collectUsedSectionDeltas(
+  list: BeatWithSim[],
+  accessors: ReadonlyArray<{
+    getTarget: (beat: BeatWithSim) => CanonizerBeat | undefined;
+    getGain: (beat: BeatWithSim) => number;
+  }>,
+): number[] {
+  const used = [0];
+  for (const acc of accessors) {
+    const d = computeSectionVoiceDelta(list, acc.getTarget, acc.getGain);
+    if (d !== null) {
+      used.push(d);
+    }
+  }
+  return used;
+}
+
+function computeSpreadMinGapForSection(
+  beats: BeatWithSim[],
+  list: BeatWithSim[],
+  voiceCount: number,
+  tuning: AutocanonizerAlignmentTuning,
+  sectionDurations: Map<number, number> | null,
+): number {
+  const barBeats = Math.max(2, tuning.beatsPerBar);
+  if (!tuning.tempoSpreadEnabled) {
+    return barBeats;
+  }
+  const ref = list[0];
+  let compatibleBeats = 0;
+  for (const b of beats) {
+    if (isTempoCompatible(ref, b, sectionDurations)) {
+      compatibleBeats += 1;
+    }
+  }
+  const desiredBars = Math.floor(
+    compatibleBeats / (barBeats * Math.max(8, voiceCount + 1)),
+  );
+  return Math.max(barBeats, Math.min(barBeats * 4, desiredBars * barBeats));
+}
+
+function assignStaggeredVoiceLane(
+  beats: BeatWithSim[],
+  lagBeats: number,
+  tempoSpreadEnabled: boolean,
+  sectionDurations: Map<number, number> | null,
+  getTarget: (beat: BeatWithSim) => CanonizerBeat | undefined,
+  assign: (beat: BeatWithSim, target: CanonizerBeat, gain: number) => void,
+  setGain: (beat: BeatWithSim, gain: number) => void,
+) {
+  for (let i = 0; i < beats.length; i += 1) {
+    const beat = beats[i];
+    const targetIdx = i - lagBeats;
+    if (targetIdx < 0) {
+      assign(beat, beat, 0);
+      continue;
+    }
+    const target = beats[targetIdx];
+    const compatible =
+      !tempoSpreadEnabled || isTempoCompatible(beat, target, sectionDurations);
+    assign(beat, target, compatible ? 1 : 0);
+  }
+  applyStreamSeamDucking(beats, getTarget, setGain);
+}
+
+/**
+ * Configures voices 2–`voiceCount` as a fixed trailing bar cascade behind
+ * Main (`+1×`, `+2×`, `+3×` ... `roundStepBars` measures), holding each voice
+ * silent until Main passes its entry beat (and masking incompatible tempos
+ * when `tempoSpreadEnabled` is enabled).
+ */
+function applyStaggeredRoundAlignment(
+  beats: BeatWithSim[],
+  voiceCount: AutocanonizerSingleVoiceCount,
+  tuning: AutocanonizerAlignmentTuning,
+) {
+  const stepBeats = Math.max(2, tuning.beatsPerBar) * tuning.roundStepBars;
+  const sectionDurations = tuning.tempoSpreadEnabled
+    ? computeSectionMedianDurations(beats)
+    : null;
+
+  assignStaggeredVoiceLane(
+    beats,
+    stepBeats,
+    tuning.tempoSpreadEnabled,
+    sectionDurations,
+    (b) => b.other,
+    (b, target, gain) => {
+      b.other = target;
+      b.otherGain = gain;
+    },
+    (b, gain) => {
+      if (b.otherGain > 0) {
+        b.otherGain = gain;
+      }
+    },
+  );
+
+  const extraLanes: ReadonlyArray<{
+    minVoices: number;
+    lagMultiplier: number;
+    getTarget: (b: BeatWithSim) => CanonizerBeat | undefined;
+    assign: (b: BeatWithSim, target: CanonizerBeat, gain: number) => void;
+    clear: (b: BeatWithSim) => void;
+    setGain: (b: BeatWithSim, gain: number) => void;
+  }> = [
+    {
+      minVoices: 3,
+      lagMultiplier: 2,
+      getTarget: (b) => b.gold,
+      assign: (b, target, gain) => {
+        b.gold = target;
+        b.goldGain = gain;
+      },
+      clear: (b) => {
+        b.gold = undefined;
+        b.goldGain = undefined;
+      },
+      setGain: (b, gain) => {
+        if ((b.goldGain ?? 0) > 0) b.goldGain = gain;
+      },
+    },
+    {
+      minVoices: 4,
+      lagMultiplier: 3,
+      getTarget: (b) => b.pink,
+      assign: (b, target, gain) => {
+        b.pink = target;
+        b.pinkGain = gain;
+      },
+      clear: (b) => {
+        b.pink = undefined;
+        b.pinkGain = undefined;
+      },
+      setGain: (b, gain) => {
+        if ((b.pinkGain ?? 0) > 0) b.pinkGain = gain;
+      },
+    },
+    {
+      minVoices: 5,
+      lagMultiplier: 4,
+      getTarget: (b) => b.violet,
+      assign: (b, target, gain) => {
+        b.violet = target;
+        b.violetGain = gain;
+      },
+      clear: (b) => {
+        b.violet = undefined;
+        b.violetGain = undefined;
+      },
+      setGain: (b, gain) => {
+        if ((b.violetGain ?? 0) > 0) b.violetGain = gain;
+      },
+    },
+    {
+      minVoices: 6,
+      lagMultiplier: 5,
+      getTarget: (b) => b.red,
+      assign: (b, target, gain) => {
+        b.red = target;
+        b.redGain = gain;
+      },
+      clear: (b) => {
+        b.red = undefined;
+        b.redGain = undefined;
+      },
+      setGain: (b, gain) => {
+        if ((b.redGain ?? 0) > 0) b.redGain = gain;
+      },
+    },
+    {
+      minVoices: 7,
+      lagMultiplier: 6,
+      getTarget: (b) => b.lime,
+      assign: (b, target, gain) => {
+        b.lime = target;
+        b.limeGain = gain;
+      },
+      clear: (b) => {
+        b.lime = undefined;
+        b.limeGain = undefined;
+      },
+      setGain: (b, gain) => {
+        if ((b.limeGain ?? 0) > 0) b.limeGain = gain;
+      },
+    },
+    {
+      minVoices: 8,
+      lagMultiplier: 7,
+      getTarget: (b) => b.aqua,
+      assign: (b, target, gain) => {
+        b.aqua = target;
+        b.aquaGain = gain;
+      },
+      clear: (b) => {
+        b.aqua = undefined;
+        b.aquaGain = undefined;
+      },
+      setGain: (b, gain) => {
+        if ((b.aquaGain ?? 0) > 0) b.aquaGain = gain;
+      },
+    },
+  ];
+
+  for (const lane of extraLanes) {
+    if (voiceCount >= lane.minVoices) {
+      assignStaggeredVoiceLane(
+        beats,
+        stepBeats * lane.lagMultiplier,
+        tuning.tempoSpreadEnabled,
+        sectionDurations,
+        lane.getTarget,
+        lane.assign,
+        lane.setGain,
+      );
+    } else {
+      for (const beat of beats) {
+        lane.clear(beat);
+      }
+    }
+  }
+}
+
+function calculateNearestNeighbors(
+  beats: BeatWithSim[],
+  tuning: AutocanonizerAlignmentTuning = DEFAULT_ALIGNMENT_TUNING,
+  cachedDistMatrix: Float64Array | null = null,
+  sectionDurations: Map<number, number> | null = null,
+): Float64Array | null {
   const n = beats.length;
-  const distMatrix = n <= 4000 ? new Float64Array(n * n) : null;
+  const distMatrix =
+    cachedDistMatrix && cachedDistMatrix.length === n * n
+      ? cachedDistMatrix
+      : n <= 4000
+        ? new Float64Array(n * n)
+        : null;
+  const hasCached = Boolean(cachedDistMatrix && cachedDistMatrix.length === n * n);
   for (let i = 0; i < n; i += 1) {
     const beat = beats[i];
     let best: BeatWithSim | null = null;
@@ -2982,14 +3732,29 @@ function calculateNearestNeighbors(beats: BeatWithSim[]): Float64Array | null {
     for (let j = 0; j < n; j += 1) {
       const other = beats[j];
       if (beat === other) {
-        if (distMatrix) {
+        if (distMatrix && !hasCached) {
           distMatrix[i * n + j] = Number.POSITIVE_INFINITY;
         }
         continue;
       }
-      const distance = compareBeats(beat, other);
-      if (distMatrix) {
+      const distance =
+        hasCached && distMatrix
+          ? distMatrix[i * n + j]
+          : compareBeats(beat, other);
+      if (distMatrix && !hasCached) {
         distMatrix[i * n + j] = distance;
+      }
+      if (
+        tuning.barLockEnabled &&
+        Math.abs(beat.which - other.which) % tuning.beatsPerBar !== 0
+      ) {
+        continue;
+      }
+      if (
+        tuning.tempoSpreadEnabled &&
+        !isTempoCompatible(beat, other, sectionDurations)
+      ) {
+        continue;
       }
       if (distance > 0 && distance < bestDistance) {
         bestDistance = distance;
@@ -3037,13 +3802,19 @@ function euclideanDistance(v1: number[], v2: number[]) {
   return Math.sqrt(sum);
 }
 
-function foldBySection(beats: BeatWithSim[]) {
+function foldBySection(
+  beats: BeatWithSim[],
+  distMatrix: Float64Array | null = null,
+  tuning: AutocanonizerAlignmentTuning = DEFAULT_ALIGNMENT_TUNING,
+  sectionDurations: Map<number, number> | null = null,
+) {
   const sections = new Map<number, BeatWithSim[]>();
   for (const beat of beats) {
     const list = sections.get(beat.section) ?? [];
     list.push(beat);
     sections.set(beat.section, list);
   }
+  const getDistance = createBeatDistanceLookup(beats, distMatrix);
   for (const [, list] of sections) {
     if (!list.length) {
       continue;
@@ -3054,14 +3825,84 @@ function foldBySection(beats: BeatWithSim[]) {
         continue;
       }
       const delta = beat.which - beat.sim.which;
+      if (delta === 0) {
+        continue;
+      }
+      if (
+        tuning.barLockEnabled &&
+        Math.abs(delta) % tuning.beatsPerBar !== 0
+      ) {
+        continue;
+      }
+      if (
+        tuning.tempoSpreadEnabled &&
+        !isTempoCompatible(beat, beat.sim as BeatWithSim, sectionDurations)
+      ) {
+        continue;
+      }
       counter.set(delta, (counter.get(delta) ?? 0) + 1);
     }
     let bestDelta = 0;
-    let bestCount = -1;
-    for (const [delta, count] of counter) {
-      if (count > bestCount) {
-        bestCount = count;
-        bestDelta = delta;
+    if (tuning.phraseMatchEnabled) {
+      const candidateDeltas = new Set<number>(counter.keys());
+      for (const gridDelta of collectPhraseGridDeltas(
+        beats.length,
+        list,
+        tuning,
+      )) {
+        if (gridDelta !== 0) {
+          candidateDeltas.add(gridDelta);
+        }
+      }
+      let bestScore = Number.POSITIVE_INFINITY;
+      for (const requireFull of [true, false]) {
+        for (const delta of candidateDeltas) {
+          const dists: number[] = [];
+          let tempoCompatibleCount = 0;
+          for (const beat of list) {
+            const otherIndex = beat.which - delta;
+            if (otherIndex >= 0 && otherIndex < beats.length) {
+              const target = beats[otherIndex];
+              if (
+                !tuning.tempoSpreadEnabled ||
+                isTempoCompatible(beat, target, sectionDurations)
+              ) {
+                tempoCompatibleCount += 1;
+              }
+              const d = getDistance(beat, target);
+              if (Number.isFinite(d)) {
+                dists.push(d);
+              }
+            }
+          }
+          if (
+            dists.length === 0 ||
+            (requireFull
+              ? dists.length < list.length
+              : dists.length * 2 < list.length) ||
+            (tuning.tempoSpreadEnabled &&
+              tempoCompatibleCount * 2 < dists.length)
+          ) {
+            continue;
+          }
+          const score =
+            medianNumber(dists) * getPhraseScoreMultiplier(delta, tuning);
+          if (score < bestScore) {
+            bestScore = score;
+            bestDelta = delta;
+          }
+        }
+        if (bestDelta !== 0) {
+          break;
+        }
+      }
+    } else {
+      let bestCount = -1;
+      for (const [delta, count] of counter) {
+        if (count > bestCount) {
+          bestCount = count;
+          bestDelta = delta;
+        }
       }
     }
     for (const beat of list) {
@@ -3087,7 +3928,8 @@ function medianNumber(values: number[]): number {
 
 /**
  * Selects a runner-up section match for one section of beats, excluding any
- * sections already claimed by prior voices, and applies the strict quality gate.
+ * sections (or offset bands in phrase-match / tempo-spread mode) already claimed
+ * by prior voices, and applies either the global or section-local quality gate.
  */
 function assignRunnerUpSectionVoice(
   beats: BeatWithSim[],
@@ -3096,6 +3938,10 @@ function assignRunnerUpSectionVoice(
   isSectionExcluded: (beat: BeatWithSim, cand: BeatWithSim) => boolean,
   assign: (beat: BeatWithSim, target: CanonizerBeat, gain: number) => void,
   getDistance: (a: BeatWithSim, b: BeatWithSim) => number = compareBeats,
+  tuning: AutocanonizerAlignmentTuning = DEFAULT_ALIGNMENT_TUNING,
+  getUsedDeltas?: (list: BeatWithSim[]) => number[],
+  minGapBeats = tuning.beatsPerBar,
+  sectionDurations: Map<number, number> | null = null,
 ) {
   const sectionOtherDists: number[] = [];
   for (const beat of list) {
@@ -3109,13 +3955,29 @@ function assignRunnerUpSectionVoice(
   const sectionOtherDist = sectionOtherDists.length
     ? medianNumber(sectionOtherDists)
     : trackMedianSimDist;
+  const usedDeltas = getUsedDeltas ? getUsedDeltas(list) : null;
 
   const counter = new Map<number, number>();
   for (const beat of list) {
     let bestCand: BeatWithSim | null = null;
     let bestDist = Number.POSITIVE_INFINITY;
     for (const cand of beats) {
-      if (cand === beat || isSectionExcluded(beat, cand)) {
+      if (cand === beat) {
+        continue;
+      }
+      if (
+        tuning.barLockEnabled &&
+        Math.abs(beat.which - cand.which) % tuning.beatsPerBar !== 0
+      ) {
+        continue;
+      }
+      if (
+        tuning.tempoSpreadEnabled &&
+        !isTempoCompatible(beat, cand, sectionDurations)
+      ) {
+        continue;
+      }
+      if (!usedDeltas && isSectionExcluded(beat, cand)) {
         continue;
       }
       const dist = getDistance(beat, cand);
@@ -3131,33 +3993,130 @@ function assignRunnerUpSectionVoice(
   }
 
   let bestDelta: number | null = null;
-  let bestCount = -1;
-  for (const [delta, count] of counter) {
-    if (delta === 0) {
-      continue;
+  const useScoredGridSelection =
+    tuning.phraseMatchEnabled || tuning.tempoSpreadEnabled;
+  if (useScoredGridSelection) {
+    const candidateDeltas = new Set<number>(counter.keys());
+    for (const gridDelta of collectPhraseGridDeltas(
+      beats.length,
+      list,
+      tuning,
+    )) {
+      candidateDeltas.add(gridDelta);
     }
-    let inBoundsCount = 0;
-    let distinctCount = 0;
-    for (const beat of list) {
-      const rawIdx = beat.which - delta;
-      if (rawIdx >= 0 && rawIdx < beats.length) {
-        inBoundsCount += 1;
-        const target = beats[rawIdx];
-        if (!isSectionExcluded(beat, target)) {
-          distinctCount += 1;
+    const barLockOnly = tuning.barLockEnabled || tuning.tempoSpreadEnabled;
+    const minSeparation = Math.max(2, minGapBeats);
+    for (const enforceGap of usedDeltas
+      ? [minSeparation, Math.max(2, tuning.beatsPerBar)]
+      : [0]) {
+      let bestScore = Number.POSITIVE_INFINITY;
+      for (const requireFull of [true, false]) {
+        for (const delta of candidateDeltas) {
+          if (delta === 0) {
+            continue;
+          }
+          if (barLockOnly && Math.abs(delta) % tuning.beatsPerBar !== 0) {
+            continue;
+          }
+          if (
+            usedDeltas &&
+            usedDeltas.some((used) => Math.abs(delta - used) < enforceGap)
+          ) {
+            continue;
+          }
+          let inBoundsCount = 0;
+          let distinctCount = 0;
+          let tempoCompatibleCount = 0;
+          const dists: number[] = [];
+          for (const beat of list) {
+            const rawIdx = beat.which - delta;
+            if (rawIdx >= 0 && rawIdx < beats.length) {
+              inBoundsCount += 1;
+              const target = beats[rawIdx];
+              if (!isSectionExcluded(beat, target)) {
+                distinctCount += 1;
+              }
+              if (
+                !tuning.tempoSpreadEnabled ||
+                isTempoCompatible(beat, target, sectionDurations)
+              ) {
+                tempoCompatibleCount += 1;
+              }
+              const d = getDistance(beat, target);
+              if (Number.isFinite(d)) {
+                dists.push(d);
+              }
+            }
+          }
+          if (
+            inBoundsCount === 0 ||
+            (requireFull
+              ? inBoundsCount < list.length
+              : inBoundsCount * 2 < list.length) ||
+            (!usedDeltas && distinctCount * 2 <= inBoundsCount) ||
+            (tuning.tempoSpreadEnabled &&
+              tempoCompatibleCount * 2 < inBoundsCount) ||
+            dists.length === 0
+          ) {
+            continue;
+          }
+          const score =
+            medianNumber(dists) *
+            getPhraseScoreMultiplier(delta, tuning) *
+            getSpreadScoreMultiplier(
+              delta,
+              usedDeltas ?? [],
+              minSeparation,
+              tuning.tempoSpreadEnabled,
+            );
+          if (score < bestScore) {
+            bestScore = score;
+            bestDelta = delta;
+          }
+        }
+        if (bestDelta !== null) {
+          break;
         }
       }
+      if (bestDelta !== null) {
+        break;
+      }
     }
-    if (
-      inBoundsCount === 0 ||
-      inBoundsCount * 2 < list.length ||
-      distinctCount * 2 <= inBoundsCount
-    ) {
-      continue;
-    }
-    if (count > bestCount) {
-      bestCount = count;
-      bestDelta = delta;
+  } else {
+    let bestCount = -1;
+    for (const [delta, count] of counter) {
+      if (delta === 0) {
+        continue;
+      }
+      if (
+        tuning.barLockEnabled &&
+        Math.abs(delta) % tuning.beatsPerBar !== 0
+      ) {
+        continue;
+      }
+      let inBoundsCount = 0;
+      let distinctCount = 0;
+      for (const beat of list) {
+        const rawIdx = beat.which - delta;
+        if (rawIdx >= 0 && rawIdx < beats.length) {
+          inBoundsCount += 1;
+          const target = beats[rawIdx];
+          if (!isSectionExcluded(beat, target)) {
+            distinctCount += 1;
+          }
+        }
+      }
+      if (
+        inBoundsCount === 0 ||
+        inBoundsCount * 2 < list.length ||
+        distinctCount * 2 <= inBoundsCount
+      ) {
+        continue;
+      }
+      if (count > bestCount) {
+        bestCount = count;
+        bestDelta = delta;
+      }
     }
   }
 
@@ -3181,10 +4140,16 @@ function assignRunnerUpSectionVoice(
   const sectionCandDist = candDists.length
     ? medianNumber(candDists)
     : Number.POSITIVE_INFINITY;
-  const maxAcceptableDist = Math.min(
-    sectionOtherDist * 1.5 + 15,
-    trackMedianSimDist * 1.75 + 20,
-  );
+  const localBase = Number.isFinite(sectionOtherDist)
+    ? sectionOtherDist
+    : trackMedianSimDist;
+  const maxAcceptableDist = tuning.localQualityGateEnabled
+    ? useScoredGridSelection
+      ? localBase * 1.75 + 25
+      : localBase * 1.5 + 20
+    : useScoredGridSelection
+      ? Math.min(sectionOtherDist * 1.75 + 20, trackMedianSimDist * 2.0 + 25)
+      : Math.min(sectionOtherDist * 1.5 + 15, trackMedianSimDist * 1.75 + 20);
   const acceptMatch =
     Number.isFinite(sectionCandDist) && sectionCandDist <= maxAcceptableDist;
 
@@ -3192,7 +4157,11 @@ function assignRunnerUpSectionVoice(
     const rawIdx = beat.which - bestDelta;
     const inBounds = rawIdx >= 0 && rawIdx < beats.length;
     const clampedIdx = Math.max(0, Math.min(beats.length - 1, rawIdx));
-    assign(beat, beats[clampedIdx], acceptMatch && inBounds ? 1 : 0);
+    const target = beats[clampedIdx];
+    const tempoOk =
+      !tuning.tempoSpreadEnabled ||
+      isTempoCompatible(beat, target, sectionDurations);
+    assign(beat, target, acceptMatch && inBounds && tempoOk ? 1 : 0);
   }
 }
 
@@ -3201,6 +4170,8 @@ type RunnerUpBranchSpec = {
   requiresPriorActive: boolean;
   hasPriorActive?: (sectionBeats: BeatWithSim[]) => boolean;
   isExcluded: (beat: BeatWithSim, cand: BeatWithSim) => boolean;
+  getUsedDeltas?: (sectionBeats: BeatWithSim[]) => number[];
+  minGapBeats?: number | ((sectionBeats: BeatWithSim[]) => number);
   getTarget: (beat: BeatWithSim) => CanonizerBeat | undefined;
   getGain: (beat: BeatWithSim) => number;
   assign: (beat: BeatWithSim, target: CanonizerBeat, gain: number) => void;
@@ -3215,6 +4186,8 @@ function assignRunnerUpBranches(
   beats: BeatWithSim[],
   distMatrix: Float64Array | null,
   passes: RunnerUpBranchSpec[],
+  tuning: AutocanonizerAlignmentTuning = DEFAULT_ALIGNMENT_TUNING,
+  sectionDurations: Map<number, number> | null = null,
 ) {
   const sections = groupBeatsBySection(beats);
   const allSimDists: number[] = [];
@@ -3249,6 +4222,10 @@ function assignRunnerUpBranches(
         }
         continue;
       }
+      const gapBeats =
+        typeof pass.minGapBeats === "function"
+          ? pass.minGapBeats(list)
+          : (pass.minGapBeats ?? tuning.beatsPerBar);
       assignRunnerUpSectionVoice(
         beats,
         list,
@@ -3256,6 +4233,10 @@ function assignRunnerUpBranches(
         pass.isExcluded,
         pass.assign,
         getDistance,
+        tuning,
+        pass.getUsedDeltas,
+        gapBeats,
+        sectionDurations,
       );
     }
     applyStreamSeamDucking(beats, pass.getTarget, (beat, gain) => {
@@ -3269,22 +4250,72 @@ function assignRunnerUpBranches(
 /**
  * Configures runner-up single-song voices 3–8 (`gold`, `pink`, `violet`,
  * `red`, `lime`, `aqua`) by picking each section's distinct runner-up matches,
- * muting any voice when a section lacks a distinct, musically similar match.
+ * or phrase/tempo-spread bar matches when enabled.
  */
 function applyMultiVoiceAlignment(
   beats: BeatWithSim[],
   voiceCount: AutocanonizerSingleVoiceCount,
   distMatrix: Float64Array | null = null,
+  tuning: AutocanonizerAlignmentTuning = DEFAULT_ALIGNMENT_TUNING,
+  sectionDurations: Map<number, number> | null = null,
 ) {
   if (voiceCount < 3) {
     return;
   }
+  const useOffsetExclusion =
+    tuning.phraseMatchEnabled || tuning.tempoSpreadEnabled;
+  const minGapResolver = (list: BeatWithSim[]) =>
+    computeSpreadMinGapForSection(
+      beats,
+      list,
+      voiceCount,
+      tuning,
+      sectionDurations,
+    );
+
+  const otherAccessor = {
+    getTarget: (b: BeatWithSim) => (b.other !== b ? b.other : undefined),
+    getGain: (b: BeatWithSim) => b.otherGain,
+  };
+  const goldAccessor = {
+    getTarget: (b: BeatWithSim) => b.gold,
+    getGain: (b: BeatWithSim) => b.goldGain ?? 0,
+  };
+  const pinkAccessor = {
+    getTarget: (b: BeatWithSim) => b.pink,
+    getGain: (b: BeatWithSim) => b.pinkGain ?? 0,
+  };
+  const violetAccessor = {
+    getTarget: (b: BeatWithSim) => b.violet,
+    getGain: (b: BeatWithSim) => b.violetGain ?? 0,
+  };
+  const redAccessor = {
+    getTarget: (b: BeatWithSim) => b.red,
+    getGain: (b: BeatWithSim) => b.redGain ?? 0,
+  };
+  const limeAccessor = {
+    getTarget: (b: BeatWithSim) => b.lime,
+    getGain: (b: BeatWithSim) => b.limeGain ?? 0,
+  };
+
+  const makeUsedDeltas = (
+    accessors: ReadonlyArray<{
+      getTarget: (beat: BeatWithSim) => CanonizerBeat | undefined;
+      getGain: (beat: BeatWithSim) => number;
+    }>,
+  ) =>
+    useOffsetExclusion
+      ? (list: BeatWithSim[]) => collectUsedSectionDeltas(list, accessors)
+      : undefined;
+
   const passes: RunnerUpBranchSpec[] = [
     {
-      minSections: 3,
+      minSections: useOffsetExclusion ? 1 : 3,
       requiresPriorActive: false,
       isExcluded: (beat, cand) =>
         cand.section === beat.section || cand.section === beat.other.section,
+      getUsedDeltas: makeUsedDeltas([otherAccessor]),
+      minGapBeats: minGapResolver,
       getTarget: (beat) => beat.gold,
       getGain: (beat) => beat.goldGain ?? 0,
       assign: (beat, target, gain) => {
@@ -3298,13 +4329,15 @@ function applyMultiVoiceAlignment(
   ];
   if (voiceCount >= 4) {
     passes.push({
-      minSections: 4,
-      requiresPriorActive: true,
+      minSections: useOffsetExclusion ? 1 : 4,
+      requiresPriorActive: !useOffsetExclusion,
       hasPriorActive: (list) => list.some((b) => (b.goldGain ?? 0) > 0),
       isExcluded: (beat, cand) =>
         cand.section === beat.section ||
         cand.section === beat.other.section ||
         cand.section === beat.gold?.section,
+      getUsedDeltas: makeUsedDeltas([otherAccessor, goldAccessor]),
+      minGapBeats: minGapResolver,
       getTarget: (beat) => beat.pink,
       getGain: (beat) => beat.pinkGain ?? 0,
       assign: (beat, target, gain) => {
@@ -3318,14 +4351,20 @@ function applyMultiVoiceAlignment(
   }
   if (voiceCount >= 5) {
     passes.push({
-      minSections: 5,
-      requiresPriorActive: true,
+      minSections: useOffsetExclusion ? 1 : 5,
+      requiresPriorActive: !useOffsetExclusion,
       hasPriorActive: (list) => list.some((b) => (b.pinkGain ?? 0) > 0),
       isExcluded: (beat, cand) =>
         cand.section === beat.section ||
         cand.section === beat.other.section ||
         cand.section === beat.gold?.section ||
         cand.section === beat.pink?.section,
+      getUsedDeltas: makeUsedDeltas([
+        otherAccessor,
+        goldAccessor,
+        pinkAccessor,
+      ]),
+      minGapBeats: minGapResolver,
       getTarget: (beat) => beat.violet,
       getGain: (beat) => beat.violetGain ?? 0,
       assign: (beat, target, gain) => {
@@ -3339,8 +4378,8 @@ function applyMultiVoiceAlignment(
   }
   if (voiceCount >= 6) {
     passes.push({
-      minSections: 6,
-      requiresPriorActive: true,
+      minSections: useOffsetExclusion ? 1 : 6,
+      requiresPriorActive: !useOffsetExclusion,
       hasPriorActive: (list) => list.some((b) => (b.violetGain ?? 0) > 0),
       isExcluded: (beat, cand) =>
         cand.section === beat.section ||
@@ -3348,6 +4387,13 @@ function applyMultiVoiceAlignment(
         cand.section === beat.gold?.section ||
         cand.section === beat.pink?.section ||
         cand.section === beat.violet?.section,
+      getUsedDeltas: makeUsedDeltas([
+        otherAccessor,
+        goldAccessor,
+        pinkAccessor,
+        violetAccessor,
+      ]),
+      minGapBeats: minGapResolver,
       getTarget: (beat) => beat.red,
       getGain: (beat) => beat.redGain ?? 0,
       assign: (beat, target, gain) => {
@@ -3361,8 +4407,8 @@ function applyMultiVoiceAlignment(
   }
   if (voiceCount >= 7) {
     passes.push({
-      minSections: 7,
-      requiresPriorActive: true,
+      minSections: useOffsetExclusion ? 1 : 7,
+      requiresPriorActive: !useOffsetExclusion,
       hasPriorActive: (list) => list.some((b) => (b.redGain ?? 0) > 0),
       isExcluded: (beat, cand) =>
         cand.section === beat.section ||
@@ -3371,6 +4417,14 @@ function applyMultiVoiceAlignment(
         cand.section === beat.pink?.section ||
         cand.section === beat.violet?.section ||
         cand.section === beat.red?.section,
+      getUsedDeltas: makeUsedDeltas([
+        otherAccessor,
+        goldAccessor,
+        pinkAccessor,
+        violetAccessor,
+        redAccessor,
+      ]),
+      minGapBeats: minGapResolver,
       getTarget: (beat) => beat.lime,
       getGain: (beat) => beat.limeGain ?? 0,
       assign: (beat, target, gain) => {
@@ -3384,8 +4438,8 @@ function applyMultiVoiceAlignment(
   }
   if (voiceCount >= 8) {
     passes.push({
-      minSections: 8,
-      requiresPriorActive: true,
+      minSections: useOffsetExclusion ? 1 : 8,
+      requiresPriorActive: !useOffsetExclusion,
       hasPriorActive: (list) => list.some((b) => (b.limeGain ?? 0) > 0),
       isExcluded: (beat, cand) =>
         cand.section === beat.section ||
@@ -3395,6 +4449,15 @@ function applyMultiVoiceAlignment(
         cand.section === beat.violet?.section ||
         cand.section === beat.red?.section ||
         cand.section === beat.lime?.section,
+      getUsedDeltas: makeUsedDeltas([
+        otherAccessor,
+        goldAccessor,
+        pinkAccessor,
+        violetAccessor,
+        redAccessor,
+        limeAccessor,
+      ]),
+      minGapBeats: minGapResolver,
       getTarget: (beat) => beat.aqua,
       getGain: (beat) => beat.aquaGain ?? 0,
       assign: (beat, target, gain) => {
@@ -3406,7 +4469,7 @@ function applyMultiVoiceAlignment(
       },
     });
   }
-  assignRunnerUpBranches(beats, distMatrix, passes);
+  assignRunnerUpBranches(beats, distMatrix, passes, tuning, sectionDurations);
 
   for (const beat of beats) {
     if (voiceCount < 4) {

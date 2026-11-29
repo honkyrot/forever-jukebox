@@ -377,6 +377,10 @@ export const EMPTY_AUTOCANONIZER_LYRICS_STATE: AutocanonizerLyricsState = {
   other: EMPTY_VOICE_CURSOR,
   gold: EMPTY_VOICE_CURSOR,
   pink: EMPTY_VOICE_CURSOR,
+  violet: EMPTY_VOICE_CURSOR,
+  red: EMPTY_VOICE_CURSOR,
+  lime: EMPTY_VOICE_CURSOR,
+  aqua: EMPTY_VOICE_CURSOR,
   inUnison: false,
   fallbackNextLine: null,
   fallbackNextLineIndex: -1,
@@ -389,6 +393,10 @@ export interface ResolveAutocanonizerLyricsInput {
   otherTimeSec: number | null;
   goldTimeSec?: number | null;
   pinkTimeSec?: number | null;
+  violetTimeSec?: number | null;
+  redTimeSec?: number | null;
+  limeTimeSec?: number | null;
+  aquaTimeSec?: number | null;
   offsetSec?: number;
   inUnison?: boolean;
   leadInSec?: number;
@@ -447,8 +455,8 @@ function resolveVoiceCursor(
 
 /**
  * Resolves independent lyric cursors for Autocanonizer's Blue (main), Green
- * (canon/other), and optional Gold / Pink voices, including per-lane in-place
- * upcoming line previews.
+ * (canon/other), and optional Gold / Pink / Violet / Red / Lime / Aqua voices,
+ * including per-lane in-place upcoming line previews.
  */
 export function resolveAutocanonizerLyricsState(
   input: ResolveAutocanonizerLyricsInput,
@@ -459,6 +467,10 @@ export function resolveAutocanonizerLyricsState(
     otherTimeSec,
     goldTimeSec = null,
     pinkTimeSec = null,
+    violetTimeSec = null,
+    redTimeSec = null,
+    limeTimeSec = null,
+    aquaTimeSec = null,
     offsetSec = 0,
     inUnison = false,
     leadInSec = 2.5,
@@ -475,6 +487,10 @@ export function resolveAutocanonizerLyricsState(
     : resolveVoiceCursor(lyrics, otherTimeSec, offsetSec, leadInSec);
   const gold = resolveVoiceCursor(lyrics, goldTimeSec, offsetSec, leadInSec);
   const pink = resolveVoiceCursor(lyrics, pinkTimeSec, offsetSec, leadInSec);
+  const violet = resolveVoiceCursor(lyrics, violetTimeSec, offsetSec, leadInSec);
+  const red = resolveVoiceCursor(lyrics, redTimeSec, offsetSec, leadInSec);
+  const lime = resolveVoiceCursor(lyrics, limeTimeSec, offsetSec, leadInSec);
+  const aqua = resolveVoiceCursor(lyrics, aquaTimeSec, offsetSec, leadInSec);
 
   const primaryCursor =
     mainTimeSec !== null
@@ -483,7 +499,15 @@ export function resolveAutocanonizerLyricsState(
         ? other
         : goldTimeSec !== null
           ? gold
-          : pink;
+          : pinkTimeSec !== null
+            ? pink
+            : violetTimeSec !== null
+              ? violet
+              : redTimeSec !== null
+                ? red
+                : limeTimeSec !== null
+                  ? lime
+                  : aqua;
 
   // Keep offset voices inside the same lyric line in separate lanes unless the
   // controller reports true beat unison (`inUnison`), so their staggered timing
@@ -493,6 +517,10 @@ export function resolveAutocanonizerLyricsState(
     other,
     gold,
     pink,
+    violet,
+    red,
+    lime,
+    aqua,
     inUnison: exactUnison,
     fallbackNextLine: primaryCursor.upcomingLine,
     fallbackNextLineIndex: primaryCursor.upcomingLineIndex,

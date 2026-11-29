@@ -19,10 +19,13 @@ import {
 	clampMetronomeVolumePct,
 } from "@forever-jukebox/shared/audio/MetronomeOverlayService";
 import type {
+	AutocanonizerBarLockOptions,
 	AutocanonizerDualVoiceCount,
 	AutocanonizerMixAlignmentMode,
 	AutocanonizerOctupleExtraKey,
+	AutocanonizerPhraseGridBars,
 	AutocanonizerQuadBranchMode,
+	AutocanonizerRoundStepBars,
 	AutocanonizerSingleVoiceCount,
 } from "@forever-jukebox/shared/autocanonizer/AutocanonizerController";
 import { detectTrackBeatsPerBar } from "@forever-jukebox/shared/audio/MetronomeOverlayService";
@@ -1645,4 +1648,223 @@ export function setAutocanonizerOctupleSongGainPct(
 		nextRed / 100,
 		nextLime / 100,
 	);
+}
+
+const AUTOCANONIZER_ALIGNMENT_STORAGE_KEY =
+	"fj-autocanonizer-alignment-tuning";
+
+function clampAutocanonizerBeatsPerBar(raw: number): number {
+	return Number.isFinite(raw)
+		? Math.max(2, Math.min(16, Math.round(raw)))
+		: 4;
+}
+
+function normalizeAutocanonizerPhraseBars(
+	raw: number,
+): AutocanonizerPhraseGridBars {
+	return raw === 1 || raw === 2 || raw === 4 || raw === 8 ? raw : 4;
+}
+
+function normalizeAutocanonizerRoundStepBars(
+	raw: number,
+): AutocanonizerRoundStepBars {
+	return raw === 1 || raw === 2 || raw === 4 || raw === 8 ? raw : 4;
+}
+
+/**
+ * Loads persisted Autocanonizer alignment settings (4/4 bar lock, phrase
+ * matching, section-local quality gate, tempo spread, staggered round) from
+ * localStorage, returning defaults when absent or invalid.
+ */
+export function loadStoredAutocanonizerAlignmentTuning(): Required<AutocanonizerBarLockOptions> {
+	const fallback: Required<AutocanonizerBarLockOptions> = {
+		barLockEnabled: false,
+		phraseMatchEnabled: false,
+		beatsPerBar: 4,
+		phraseBars: 4,
+		localQualityGateEnabled: false,
+		tempoSpreadEnabled: false,
+		staggeredRoundEnabled: false,
+		roundStepBars: 4,
+	};
+	if (typeof localStorage === "undefined") {
+		return fallback;
+	}
+	try {
+		const raw = localStorage.getItem(AUTOCANONIZER_ALIGNMENT_STORAGE_KEY);
+		if (!raw) {
+			return fallback;
+		}
+		const parsed = JSON.parse(raw) as Partial<AutocanonizerBarLockOptions>;
+		if (!parsed || typeof parsed !== "object") {
+			return fallback;
+		}
+		return {
+			barLockEnabled: Boolean(parsed.barLockEnabled),
+			phraseMatchEnabled: Boolean(parsed.phraseMatchEnabled),
+			beatsPerBar: clampAutocanonizerBeatsPerBar(parsed.beatsPerBar ?? 4),
+			phraseBars: normalizeAutocanonizerPhraseBars(parsed.phraseBars ?? 4),
+			localQualityGateEnabled: Boolean(parsed.localQualityGateEnabled),
+			tempoSpreadEnabled: Boolean(parsed.tempoSpreadEnabled),
+			staggeredRoundEnabled: Boolean(parsed.staggeredRoundEnabled),
+			roundStepBars: normalizeAutocanonizerRoundStepBars(
+				parsed.roundStepBars ?? 4,
+			),
+		};
+	} catch {
+		return fallback;
+	}
+}
+
+function storeAutocanonizerAlignmentTuning(
+	next: Required<AutocanonizerBarLockOptions>,
+): void {
+	if (typeof localStorage === "undefined") {
+		return;
+	}
+	try {
+		localStorage.setItem(
+			AUTOCANONIZER_ALIGNMENT_STORAGE_KEY,
+			JSON.stringify(next),
+		);
+	} catch {
+		// Ignore storage quota errors.
+	}
+}
+
+function updateAutocanonizerAlignmentTuning(
+	context: AppContext,
+	patch: Partial<AutocanonizerBarLockOptions>,
+): void {
+	const state = useAppStore.getState();
+	const next: Required<AutocanonizerBarLockOptions> = {
+		barLockEnabled:
+			patch.barLockEnabled !== undefined
+				? Boolean(patch.barLockEnabled)
+				: state.autocanonizerBarLockEnabled,
+		phraseMatchEnabled:
+			patch.phraseMatchEnabled !== undefined
+				? Boolean(patch.phraseMatchEnabled)
+				: state.autocanonizerPhraseMatchEnabled,
+		beatsPerBar: clampAutocanonizerBeatsPerBar(
+			patch.beatsPerBar ?? state.autocanonizerBarLockBeatsPerBar,
+		),
+		phraseBars: normalizeAutocanonizerPhraseBars(
+			patch.phraseBars ?? state.autocanonizerPhraseBars,
+		),
+		localQualityGateEnabled:
+			patch.localQualityGateEnabled !== undefined
+				? Boolean(patch.localQualityGateEnabled)
+				: state.autocanonizerLocalQualityGateEnabled,
+		tempoSpreadEnabled:
+			patch.tempoSpreadEnabled !== undefined
+				? Boolean(patch.tempoSpreadEnabled)
+				: state.autocanonizerTempoSpreadEnabled,
+		staggeredRoundEnabled:
+			patch.staggeredRoundEnabled !== undefined
+				? Boolean(patch.staggeredRoundEnabled)
+				: state.autocanonizerStaggeredRoundEnabled,
+		roundStepBars: normalizeAutocanonizerRoundStepBars(
+			patch.roundStepBars ?? state.autocanonizerRoundStepBars,
+		),
+	};
+	useAppStore.setState({
+		autocanonizerBarLockEnabled: next.barLockEnabled,
+		autocanonizerPhraseMatchEnabled: next.phraseMatchEnabled,
+		autocanonizerBarLockBeatsPerBar: next.beatsPerBar,
+		autocanonizerPhraseBars: next.phraseBars,
+		autocanonizerLocalQualityGateEnabled: next.localQualityGateEnabled,
+		autocanonizerTempoSpreadEnabled: next.tempoSpreadEnabled,
+		autocanonizerStaggeredRoundEnabled: next.staggeredRoundEnabled,
+		autocanonizerRoundStepBars: next.roundStepBars,
+	});
+	storeAutocanonizerAlignmentTuning(next);
+	context.autocanonizer?.setAlignmentTuning?.(next);
+}
+
+/**
+ * Toggles Autocanonizer 4/4 downbeat/bar locking and recalculates active alignment.
+ */
+export function setAutocanonizerBarLockEnabled(
+	context: AppContext,
+	enabled: boolean,
+): void {
+	updateAutocanonizerAlignmentTuning(context, { barLockEnabled: enabled });
+}
+
+/**
+ * Toggles multi-bar phrase matching with offset-gap separation for Autocanonizer.
+ */
+export function setAutocanonizerPhraseMatchEnabled(
+	context: AppContext,
+	enabled: boolean,
+): void {
+	updateAutocanonizerAlignmentTuning(context, { phraseMatchEnabled: enabled });
+}
+
+/**
+ * Sets the beats-per-bar divisor (2–16, default 4) used by Autocanonizer bar lock.
+ */
+export function setAutocanonizerBarLockBeatsPerBar(
+	context: AppContext,
+	beatsPerBar: number,
+): void {
+	updateAutocanonizerAlignmentTuning(context, { beatsPerBar });
+}
+
+/**
+ * Sets the phrase grid length in bars (1, 2, 4, or 8) used by Autocanonizer phrase matching.
+ */
+export function setAutocanonizerPhraseBars(
+	context: AppContext,
+	phraseBars: AutocanonizerPhraseGridBars,
+): void {
+	updateAutocanonizerAlignmentTuning(context, { phraseBars });
+}
+
+/**
+ * Toggles the section-local quality gate so high-energy sections are judged
+ * against their own match baseline instead of the global track median.
+ */
+export function setAutocanonizerLocalQualityGateEnabled(
+	context: AppContext,
+	enabled: boolean,
+): void {
+	updateAutocanonizerAlignmentTuning(context, {
+		localQualityGateEnabled: enabled,
+	});
+}
+
+/**
+ * Toggles tempo-zone locking and wider voice spread across compatible regions.
+ */
+export function setAutocanonizerTempoSpreadEnabled(
+	context: AppContext,
+	enabled: boolean,
+): void {
+	updateAutocanonizerAlignmentTuning(context, {
+		tempoSpreadEnabled: enabled,
+	});
+}
+
+/**
+ * Toggles fixed staggered 4/4 round ("cascade") mode across active voices.
+ */
+export function setAutocanonizerStaggeredRoundEnabled(
+	context: AppContext,
+	enabled: boolean,
+): void {
+	updateAutocanonizerAlignmentTuning(context, {
+		staggeredRoundEnabled: enabled,
+	});
+}
+
+/**
+ * Sets the bar lag per voice (1, 2, 4, or 8 bars) used in staggered round mode.
+ */
+export function setAutocanonizerRoundStepBars(
+	context: AppContext,
+	roundStepBars: AutocanonizerRoundStepBars,
+): void {
+	updateAutocanonizerAlignmentTuning(context, { roundStepBars });
 }

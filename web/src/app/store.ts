@@ -530,6 +530,14 @@ const createPlaybackSlice: Slice<
     | "autocanonizerQuadBranchMode"
     | "autocanonizerTrioMode"
     | "autocanonizerSingleVoiceCount"
+    | "autocanonizerBarLockEnabled"
+    | "autocanonizerPhraseMatchEnabled"
+    | "autocanonizerBarLockBeatsPerBar"
+    | "autocanonizerPhraseBars"
+    | "autocanonizerLocalQualityGateEnabled"
+    | "autocanonizerTempoSpreadEnabled"
+    | "autocanonizerStaggeredRoundEnabled"
+    | "autocanonizerRoundStepBars"
     | "autocanonizerMixTrackTitles"
     | "autocanonizerOtherDurationSec"
     | "wubMachineSeconds"
@@ -585,6 +593,14 @@ const createPlaybackSlice: Slice<
   autocanonizerQuadBranchMode: "synced",
   autocanonizerTrioMode: false,
   autocanonizerSingleVoiceCount: 2,
+  autocanonizerBarLockEnabled: false,
+  autocanonizerPhraseMatchEnabled: false,
+  autocanonizerBarLockBeatsPerBar: 4,
+  autocanonizerPhraseBars: 4,
+  autocanonizerLocalQualityGateEnabled: false,
+  autocanonizerTempoSpreadEnabled: false,
+  autocanonizerStaggeredRoundEnabled: false,
+  autocanonizerRoundStepBars: 4,
   autocanonizerMixTrackTitles: null,
   autocanonizerOtherDurationSec: null,
   wubMachineSeconds: 0,

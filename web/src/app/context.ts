@@ -11,7 +11,9 @@ import type {
   AutocanonizerController,
   AutocanonizerDualVoiceCount,
   AutocanonizerMixAlignmentMode,
+  AutocanonizerPhraseGridBars,
   AutocanonizerQuadBranchMode,
+  AutocanonizerRoundStepBars,
   AutocanonizerSingleVoiceCount,
 } from "@forever-jukebox/shared/autocanonizer/AutocanonizerController";
 import type { SongSyncController } from "@forever-jukebox/shared/songsync/SongSyncController";
@@ -85,6 +87,14 @@ export type AppState = {
   autocanonizerQuadBranchMode: AutocanonizerQuadBranchMode;
   autocanonizerTrioMode: boolean;
   autocanonizerSingleVoiceCount: AutocanonizerSingleVoiceCount;
+  autocanonizerBarLockEnabled: boolean;
+  autocanonizerPhraseMatchEnabled: boolean;
+  autocanonizerBarLockBeatsPerBar: number;
+  autocanonizerPhraseBars: AutocanonizerPhraseGridBars;
+  autocanonizerLocalQualityGateEnabled: boolean;
+  autocanonizerTempoSpreadEnabled: boolean;
+  autocanonizerStaggeredRoundEnabled: boolean;
+  autocanonizerRoundStepBars: AutocanonizerRoundStepBars;
   autocanonizerMixTrackTitles: [string, string] | null;
   autocanonizerOtherDurationSec: number | null;
   wubMachineSeconds: number;

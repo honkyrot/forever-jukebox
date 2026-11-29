@@ -26,6 +26,10 @@ import {
   MAX_METRONOME_VOLUME_PCT,
   MIN_METRONOME_VOLUME_PCT,
 } from "@forever-jukebox/shared/audio/MetronomeOverlayService";
+import type {
+  AutocanonizerPhraseGridBars,
+  AutocanonizerRoundStepBars,
+} from "@forever-jukebox/shared/autocanonizer/AutocanonizerController";
 import {
   DEFAULT_MIX_TRACK_GAIN_PCT,
   MAX_MIX_TRACK_GAIN_PCT,
@@ -37,6 +41,14 @@ import {
   hasNonDefaultTuning,
   resetExtrasDefaults,
   resetTuningDefaults,
+  setAutocanonizerBarLockBeatsPerBar,
+  setAutocanonizerBarLockEnabled,
+  setAutocanonizerLocalQualityGateEnabled,
+  setAutocanonizerPhraseBars,
+  setAutocanonizerPhraseMatchEnabled,
+  setAutocanonizerRoundStepBars,
+  setAutocanonizerStaggeredRoundEnabled,
+  setAutocanonizerTempoSpreadEnabled,
   setBpmBarBeatOffset,
   setBpmBarDenominator,
   setBpmBarEnabled,
@@ -159,6 +171,21 @@ function formatMaxJumpDistance(percent: number, t: TFunction) {
   return percent <= 0 || percent >= 100
     ? t("tuning.anyDistance")
     : `<${percent}% of track`;
+}
+
+function HelpTooltip({ text }: { text: string }) {
+  return (
+    <span
+      className="tuning-help-tip"
+      tabIndex={0}
+      role="note"
+      aria-label={text}
+      title={text}
+      data-tooltip={text}
+    >
+      ?
+    </span>
+  );
 }
 
 function RangeRow({
@@ -287,7 +314,32 @@ export function TuningModal() {
           title: t.title || `Track ${index + 1}`,
         }));
   const isJukeboxMode = playMode === "jukebox";
+  const isAutocanonizerMode = playMode === "autocanonizer";
   const isSongSyncMode = playMode === "songsync";
+  const autocanonizerBarLockEnabled = useAppStore(
+    (s) => s.autocanonizerBarLockEnabled,
+  );
+  const autocanonizerPhraseMatchEnabled = useAppStore(
+    (s) => s.autocanonizerPhraseMatchEnabled,
+  );
+  const autocanonizerBarLockBeatsPerBar = useAppStore(
+    (s) => s.autocanonizerBarLockBeatsPerBar,
+  );
+  const autocanonizerPhraseBars = useAppStore(
+    (s) => s.autocanonizerPhraseBars,
+  );
+  const autocanonizerLocalQualityGateEnabled = useAppStore(
+    (s) => s.autocanonizerLocalQualityGateEnabled,
+  );
+  const autocanonizerTempoSpreadEnabled = useAppStore(
+    (s) => s.autocanonizerTempoSpreadEnabled,
+  );
+  const autocanonizerStaggeredRoundEnabled = useAppStore(
+    (s) => s.autocanonizerStaggeredRoundEnabled,
+  );
+  const autocanonizerRoundStepBars = useAppStore(
+    (s) => s.autocanonizerRoundStepBars,
+  );
   const hasExtrasTab = isJukeboxMode;
   const [form, setForm] = useState<TuningFormValues | null>(null);
   const [extras, setExtras] = useState<ExtrasFormValues | null>(null);
@@ -1363,6 +1415,210 @@ export function TuningModal() {
                   </div>
                 ))}
               </>
+            ) : null}
+          </div>
+        ) : null}
+
+        {isAutocanonizerMode ? (
+          <div id="tuning-panel-autocanonizer" className="tuning-visuals-section">
+            <h3>{t("tuning.autocanonizerTitle")}</h3>
+            <div className="checkbox-row autocanonizer-tuning-list">
+              <div className="autocanonizer-tuning-option">
+                <label title={t("tuning.autocanonizerBarLockTooltip")}>
+                  <input
+                    id="autocanonizer-bar-lock-enabled"
+                    type="checkbox"
+                    checked={autocanonizerBarLockEnabled}
+                    onChange={(event) =>
+                      setAutocanonizerBarLockEnabled(
+                        getAppContext(),
+                        event.target.checked,
+                      )
+                    }
+                  />{" "}
+                  {t("tuning.autocanonizerBarLock")}
+                </label>
+                <HelpTooltip text={t("tuning.autocanonizerBarLockTooltip")} />
+              </div>
+              <div className="autocanonizer-tuning-option">
+                <label title={t("tuning.autocanonizerPhraseMatchTooltip")}>
+                  <input
+                    id="autocanonizer-phrase-match-enabled"
+                    type="checkbox"
+                    checked={autocanonizerPhraseMatchEnabled}
+                    onChange={(event) =>
+                      setAutocanonizerPhraseMatchEnabled(
+                        getAppContext(),
+                        event.target.checked,
+                      )
+                    }
+                  />{" "}
+                  {t("tuning.autocanonizerPhraseMatch")}
+                </label>
+                <HelpTooltip
+                  text={t("tuning.autocanonizerPhraseMatchTooltip")}
+                />
+              </div>
+              <div className="autocanonizer-tuning-option">
+                <label title={t("tuning.autocanonizerLocalQualityGateTooltip")}>
+                  <input
+                    id="autocanonizer-local-quality-gate-enabled"
+                    type="checkbox"
+                    checked={autocanonizerLocalQualityGateEnabled}
+                    onChange={(event) =>
+                      setAutocanonizerLocalQualityGateEnabled(
+                        getAppContext(),
+                        event.target.checked,
+                      )
+                    }
+                  />{" "}
+                  {t("tuning.autocanonizerLocalQualityGate")}
+                </label>
+                <HelpTooltip
+                  text={t("tuning.autocanonizerLocalQualityGateTooltip")}
+                />
+              </div>
+              <div className="autocanonizer-tuning-option">
+                <label title={t("tuning.autocanonizerTempoSpreadTooltip")}>
+                  <input
+                    id="autocanonizer-tempo-spread-enabled"
+                    type="checkbox"
+                    checked={autocanonizerTempoSpreadEnabled}
+                    onChange={(event) =>
+                      setAutocanonizerTempoSpreadEnabled(
+                        getAppContext(),
+                        event.target.checked,
+                      )
+                    }
+                  />{" "}
+                  {t("tuning.autocanonizerTempoSpread")}
+                </label>
+                <HelpTooltip
+                  text={t("tuning.autocanonizerTempoSpreadTooltip")}
+                />
+              </div>
+              <div className="autocanonizer-tuning-option">
+                <label title={t("tuning.autocanonizerStaggeredRoundTooltip")}>
+                  <input
+                    id="autocanonizer-staggered-round-enabled"
+                    type="checkbox"
+                    checked={autocanonizerStaggeredRoundEnabled}
+                    onChange={(event) =>
+                      setAutocanonizerStaggeredRoundEnabled(
+                        getAppContext(),
+                        event.target.checked,
+                      )
+                    }
+                  />{" "}
+                  {t("tuning.autocanonizerStaggeredRound")}
+                </label>
+                <HelpTooltip
+                  text={t("tuning.autocanonizerStaggeredRoundTooltip")}
+                />
+              </div>
+            </div>
+            {autocanonizerBarLockEnabled ||
+            autocanonizerPhraseMatchEnabled ||
+            autocanonizerTempoSpreadEnabled ||
+            autocanonizerStaggeredRoundEnabled ? (
+              <div className="multi-time-sig-controls">
+                <div className="multi-time-sig-mode">
+                  <label htmlFor="autocanonizer-beats-per-bar">
+                    {t("tuning.autocanonizerBeatsPerBar")}
+                  </label>
+                  <select
+                    id="autocanonizer-beats-per-bar"
+                    aria-label={t("tuning.autocanonizerBeatsPerBar")}
+                    value={autocanonizerBarLockBeatsPerBar}
+                    onChange={(event) =>
+                      setAutocanonizerBarLockBeatsPerBar(
+                        getAppContext(),
+                        Number(event.target.value),
+                      )
+                    }
+                  >
+                    {[2, 3, 4, 5, 6, 7, 8].map((count) => (
+                      <option key={count} value={count}>
+                        {count === 4 ? "4/4 (4)" : String(count)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {autocanonizerPhraseMatchEnabled &&
+                !autocanonizerStaggeredRoundEnabled ? (
+                  <div className="multi-time-sig-mode">
+                    <label htmlFor="autocanonizer-phrase-bars">
+                      {t("tuning.autocanonizerPhraseBars")}
+                    </label>
+                    <select
+                      id="autocanonizer-phrase-bars"
+                      aria-label={t("tuning.autocanonizerPhraseBars")}
+                      value={autocanonizerPhraseBars}
+                      onChange={(event) =>
+                        setAutocanonizerPhraseBars(
+                          getAppContext(),
+                          Number(event.target.value) as AutocanonizerPhraseGridBars,
+                        )
+                      }
+                    >
+                      {[1, 2, 4, 8].map((bars) => (
+                        <option key={bars} value={bars}>
+                          {bars}
+                        </option>
+                      ))}
+                    </select>
+                    <span id="autocanonizer-phrase-summary" className="hint">
+                      {t("tuning.autocanonizerPhraseSummary", {
+                        bars: autocanonizerPhraseBars,
+                        beats:
+                          autocanonizerBarLockBeatsPerBar *
+                          autocanonizerPhraseBars,
+                      })}
+                    </span>
+                  </div>
+                ) : null}
+                {autocanonizerStaggeredRoundEnabled ? (
+                  <div className="multi-time-sig-mode">
+                    <label htmlFor="autocanonizer-round-step-bars">
+                      {t("tuning.autocanonizerRoundStepBars")}
+                    </label>
+                    <select
+                      id="autocanonizer-round-step-bars"
+                      aria-label={t("tuning.autocanonizerRoundStepBars")}
+                      value={autocanonizerRoundStepBars}
+                      onChange={(event) =>
+                        setAutocanonizerRoundStepBars(
+                          getAppContext(),
+                          Number(event.target.value) as AutocanonizerRoundStepBars,
+                        )
+                      }
+                    >
+                      {[1, 2, 4, 8].map((bars) => (
+                        <option key={bars} value={bars}>
+                          {bars}
+                        </option>
+                      ))}
+                    </select>
+                    <span id="autocanonizer-round-summary" className="hint">
+                      {t("tuning.autocanonizerPhraseSummary", {
+                        bars: autocanonizerRoundStepBars,
+                        beats:
+                          autocanonizerBarLockBeatsPerBar *
+                          autocanonizerRoundStepBars,
+                      })}
+                    </span>
+                  </div>
+                ) : null}
+                <div className="hint">
+                  {autocanonizerStaggeredRoundEnabled
+                    ? t("tuning.autocanonizerStaggeredRoundHint")
+                    : autocanonizerTempoSpreadEnabled
+                      ? t("tuning.autocanonizerTempoSpreadHint")
+                      : autocanonizerPhraseMatchEnabled
+                        ? t("tuning.autocanonizerPhraseMatchHint")
+                        : t("tuning.autocanonizerBarLockHint")}
+                </div>
+              </div>
             ) : null}
           </div>
         ) : null}

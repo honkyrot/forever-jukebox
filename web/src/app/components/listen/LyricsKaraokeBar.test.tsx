@@ -21,6 +21,10 @@ const h = vi.hoisted(() => ({
     otherSeconds: number | null;
     goldSeconds?: number | null;
     pinkSeconds?: number | null;
+    violetSeconds?: number | null;
+    redSeconds?: number | null;
+    limeSeconds?: number | null;
+    aquaSeconds?: number | null;
     inUnison: boolean;
   } | null,
 }));
@@ -606,5 +610,108 @@ describe("LyricsKaraokeBar", () => {
     expect(pinkExit?.textContent).toBe("Pink voice line");
     fireEvent.animationEnd(pinkExit!);
     expect(bar.querySelector(".is-canon-pink-lane .is-canonizer-pink-exit")).toBeNull();
+  });
+
+  it("renders 4-left / 4-right columns for 5-8 voices with preview, active, and exit transitions", () => {
+    const lyrics = normalizeSpicyLyrics({
+      Body: {
+        Type: "Line",
+        Content: [
+          { Type: "Vocal", Text: "Main voice line", StartTime: 3.0, EndTime: 6.0 },
+          { Type: "Vocal", Text: "Green voice line", StartTime: 11.0, EndTime: 14.0 },
+          { Type: "Vocal", Text: "Gold voice line", StartTime: 19.0, EndTime: 22.0 },
+          { Type: "Vocal", Text: "Pink voice line", StartTime: 27.0, EndTime: 30.0 },
+          { Type: "Vocal", Text: "Violet voice line", StartTime: 35.0, EndTime: 38.0 },
+          { Type: "Vocal", Text: "Red voice line", StartTime: 43.0, EndTime: 46.0 },
+          { Type: "Vocal", Text: "Lime voice line", StartTime: 51.0, EndTime: 54.0 },
+          { Type: "Vocal", Text: "Aqua voice line", StartTime: 59.0, EndTime: 62.0 },
+        ],
+      },
+    });
+
+    h.canonizerCursor = {
+      mainSeconds: 3.5,
+      otherSeconds: 11.5,
+      goldSeconds: 19.5,
+      pinkSeconds: 27.5,
+      violetSeconds: 33.5,
+      redSeconds: 43.5,
+      limeSeconds: 51.5,
+      aquaSeconds: 57.5,
+      inUnison: false,
+    };
+
+    act(() => {
+      useAppStore.setState({
+        appConfig: { allow_user_upload: false, allow_user_url: false, allow_lyrics: true },
+        playMode: "autocanonizer",
+        autocanonizerMixEnabled: false,
+        autocanonizerSingleVoiceCount: 8,
+        lyricsKaraokeEnabled: true,
+        lyricsStatus: "loaded",
+        lyricsData: lyrics,
+        isRunning: true,
+      });
+    });
+
+    render(<LyricsKaraokeBar />);
+    const bar = document.getElementById("lyrics-karaoke-bar")!;
+    expect(bar.classList.contains("is-octuple-lyrics")).toBe(true);
+    const leftCol = bar.querySelector(".lyrics-karaoke-col.is-left");
+    const rightCol = bar.querySelector(".lyrics-karaoke-col.is-right");
+    expect(leftCol).not.toBeNull();
+    expect(rightCol).not.toBeNull();
+    expect(leftCol?.querySelector(".lyrics-karaoke-current .lyrics-voice-main")).not.toBeNull();
+    expect(leftCol?.querySelector(".is-canon-other-lane .lyrics-voice-other")).not.toBeNull();
+    expect(leftCol?.querySelector(".is-canon-gold-lane .lyrics-voice-gold")).not.toBeNull();
+    expect(leftCol?.querySelector(".is-canon-pink-lane .lyrics-voice-pink")).not.toBeNull();
+
+    const violetPreview = rightCol?.querySelector(".is-canon-violet-lane .is-lane-preview");
+    const aquaPreview = rightCol?.querySelector(".is-canon-aqua-lane .is-lane-preview");
+    expect(violetPreview?.textContent).toBe("Violet voice line");
+    expect(aquaPreview?.textContent).toBe("Aqua voice line");
+    expect(rightCol?.querySelector(".is-canon-red-lane .lyrics-voice-red")?.textContent).toBe("Red voice line");
+    expect(rightCol?.querySelector(".is-canon-lime-lane .lyrics-voice-lime")?.textContent).toBe("Lime voice line");
+
+    h.canonizerCursor = {
+      mainSeconds: 3.5,
+      otherSeconds: 11.5,
+      goldSeconds: 19.5,
+      pinkSeconds: 27.5,
+      violetSeconds: 35.5,
+      redSeconds: 43.5,
+      limeSeconds: 51.5,
+      aquaSeconds: 59.5,
+      inUnison: false,
+    };
+    act(() => {
+      useAppStore.setState({ lyricsOffsetSec: 0.05 });
+    });
+    const violetActive = rightCol?.querySelector(".is-canon-violet-lane .is-lane-active.lyrics-voice-violet");
+    const aquaActive = rightCol?.querySelector(".is-canon-aqua-lane .is-lane-active.lyrics-voice-aqua");
+    expect(violetActive).toBe(violetPreview);
+    expect(aquaActive).toBe(aquaPreview);
+
+    // Muting Aqua triggers its downward exit tween.
+    h.canonizerCursor = {
+      ...h.canonizerCursor,
+      aquaSeconds: null,
+    };
+    act(() => {
+      useAppStore.setState({ lyricsOffsetSec: 0.1 });
+    });
+    const aquaExit = rightCol?.querySelector(".is-canon-aqua-lane .is-canonizer-aqua-exit");
+    expect(aquaExit?.textContent).toBe("Aqua voice line");
+    fireEvent.animationEnd(aquaExit!);
+    expect(rightCol?.querySelector(".is-canon-aqua-lane .is-canonizer-aqua-exit")).toBeNull();
+
+    // Switching to 5 voices keeps 4-left + Violet-only on right.
+    act(() => {
+      useAppStore.setState({ autocanonizerSingleVoiceCount: 5 });
+    });
+    expect(bar.querySelector(".lyrics-karaoke-col.is-right .is-canon-violet-lane")).not.toBeNull();
+    expect(bar.querySelector(".is-canon-red-lane")).toBeNull();
+    expect(bar.querySelector(".is-canon-lime-lane")).toBeNull();
+    expect(bar.querySelector(".is-canon-aqua-lane")).toBeNull();
   });
 });

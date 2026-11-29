@@ -1551,4 +1551,330 @@ describe("AutocanonizerController", () => {
     expect(controller.planRender()?.voices).toHaveLength(5);
     controller.stop();
   });
+
+  it("enforces 4/4 bar lock and multi-bar phrase matching across solo voices 5-8 and dual alignment", () => {
+    // 80 beats in 4/4 (20 bars = five 4-bar sections, 16 beats each):
+    // Section 0 shares exact downbeat structure with Sections 2, 3, and 4, while
+    // Section 1 shifts downbeat timbre by +3 beats (testing bar-lock rejection of off-bar matches).
+    // With only 5 sections, strict whole-section exclusion mutes voices 5-8, whereas
+    // phraseMatchEnabled fills all 8 voices on staggered bar/phrase offsets.
+    const dur = 0.5;
+    const sectionCount = 5;
+    const sectionLen = 16;
+    const totalBeats = sectionCount * sectionLen;
+    const pitchA = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const pitchB = [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    const sections = Array.from({ length: sectionCount }, (_, s) => ({
+      start: s * sectionLen * dur,
+      duration: sectionLen * dur,
+      confidence: 1,
+    }));
+    // Section 1 has a 1-beat pickup bar [1, 4, 4, 4, 3] so beats 17..31 match Section 0
+    // at an off-grid delta (-17) with identical indexInParent, which bar lock catches globally.
+    const barBeatCounts = [
+      4, 4, 4, 4, // Sec 0 (0..15)
+      1, 4, 4, 4, 3, // Sec 1 (16..31: downbeats at 17, 21, 25, 29 -> delta = -17)
+      4, 4, 4, 4, // Sec 2 (32..47)
+      4, 4, 4, 4, // Sec 3 (48..63)
+      4, 4, 4, 4, // Sec 4 (64..79)
+    ];
+    let barBeatCursor = 0;
+    const bars = barBeatCounts.map((count) => {
+      const bar = {
+        start: barBeatCursor * dur,
+        duration: count * dur,
+        confidence: 1,
+      };
+      barBeatCursor += count;
+      return bar;
+    });
+    const beats: Array<{ start: number; duration: number; confidence: number }> = [];
+    const segments: Array<{
+      start: number;
+      duration: number;
+      confidence: number;
+      loudness_start: number;
+      loudness_max: number;
+      loudness_max_time: number;
+      pitches: number[];
+      timbre: number[];
+    }> = [];
+
+    for (let i = 0; i < totalBeats; i += 1) {
+      const start = i * dur;
+      beats.push({ start, duration: dur, confidence: 1 });
+      const inBar = i % 4;
+      const sec = Math.floor(i / sectionLen);
+      // Give Section 0 and Sections 2/3/4 matching bar alignment; Section 1 has an off-beat mimic.
+      let timbre0 = inBar * 20;
+      let pitches = inBar === 0 ? pitchA : pitchB;
+      if (sec === 1) {
+        const shiftedBar = (i + 3) % 4;
+        timbre0 = shiftedBar * 20 + 0.05;
+        pitches = shiftedBar === 0 ? pitchA : pitchB;
+      } else if (sec === 2) {
+        timbre0 = inBar * 20 + 0.01;
+      } else if (sec === 3) {
+        timbre0 = inBar * 20 + 1.5;
+      } else if (sec === 4) {
+        timbre0 = inBar * 20 + 3.0;
+      }
+      segments.push({
+        start: start + 0.01,
+        duration: dur - 0.02,
+        confidence: 1,
+        loudness_start: -14,
+        loudness_max: -10,
+        loudness_max_time: 0.1,
+        pitches,
+        timbre: [timbre0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      });
+    }
+
+    const raw = {
+      track: { duration: totalBeats * dur },
+      sections,
+      bars,
+      beats,
+      tatums: [],
+      segments,
+    };
+
+    const controller = new AutocanonizerController({} as HTMLElement);
+    controller.setAnalysis(raw, raw.track.duration);
+    controller.setSingleSongVoiceCount(8);
+
+    const inner = controller as unknown as {
+      beats: Array<
+        CanonizerBeat & {
+          gold?: CanonizerBeat;
+          goldGain?: number;
+          pink?: CanonizerBeat;
+          pinkGain?: number;
+          violet?: CanonizerBeat;
+          violetGain?: number;
+          red?: CanonizerBeat;
+          redGain?: number;
+          lime?: CanonizerBeat;
+          limeGain?: number;
+          aqua?: CanonizerBeat;
+          aquaGain?: number;
+        }
+      >;
+    };
+
+    // Without bar lock, gold grabs the off-beat Section 1 match, and voice 8 is muted.
+    expect(inner.beats[4].goldGain).toBeGreaterThan(0);
+    expect(
+      Math.abs(inner.beats[4].which - inner.beats[4].gold!.which) % 4,
+    ).not.toBe(0);
+    expect(inner.beats[4].aquaGain).toBe(0);
+
+    // Bar lock alone rejects off-bar Section 1 matches so violet/aqua mute while keeping voices 1-4 bar-locked.
+    controller.setAlignmentTuning({
+      barLockEnabled: true,
+      phraseMatchEnabled: false,
+      beatsPerBar: 4,
+      phraseBars: 4,
+    });
+    expect(inner.beats[4].violetGain).toBe(0);
+    expect(inner.beats[4].aquaGain).toBe(0);
+    expect(Math.abs(inner.beats[4].which - inner.beats[4].other.which) % 4).toBe(0);
+    expect(Math.abs(inner.beats[4].which - inner.beats[4].gold!.which) % 4).toBe(0);
+
+    // Enable 4/4 bar lock + 4-bar phrase matching live -> all 8 voices activate on distinct bar-aligned offsets.
+    controller.setAlignmentTuning({
+      barLockEnabled: true,
+      phraseMatchEnabled: true,
+      beatsPerBar: 4,
+      phraseBars: 4,
+    });
+    expect(controller.getAlignmentTuning()).toEqual({
+      barLockEnabled: true,
+      phraseMatchEnabled: true,
+      beatsPerBar: 4,
+      phraseBars: 4,
+      localQualityGateEnabled: false,
+      tempoSpreadEnabled: false,
+      staggeredRoundEnabled: false,
+      roundStepBars: 4,
+    });
+
+    // Check interior beat 4 of section 0: all 8 voices stay active and bar-aligned.
+    const b4 = inner.beats[4];
+    expect(b4.otherGain).toBeGreaterThan(0);
+    expect(b4.goldGain).toBeGreaterThan(0);
+    expect(b4.pinkGain).toBeGreaterThan(0);
+    expect(b4.violetGain).toBeGreaterThan(0);
+    expect(b4.redGain).toBeGreaterThan(0);
+    expect(b4.limeGain).toBeGreaterThan(0);
+    expect(b4.aquaGain).toBeGreaterThan(0);
+
+    const targets = [
+      b4.other,
+      b4.gold!,
+      b4.pink!,
+      b4.violet!,
+      b4.red!,
+      b4.lime!,
+      b4.aqua!,
+    ];
+    for (const target of targets) {
+      expect(Math.abs(b4.which - target.which) % 4).toBe(0);
+      expect(target.which).not.toBe(b4.which);
+    }
+
+    // Check bar lock alone (phraseMatchEnabled: false) rejects off-bar deltas in dual mode too.
+    controller.setAlignmentTuning({
+      barLockEnabled: true,
+      phraseMatchEnabled: false,
+      beatsPerBar: 4,
+      phraseBars: 4,
+    });
+    controller.setDualAnalysis(raw, raw, { dualVoiceCount: 8, quadBranchMode: "independent" });
+    expect(Math.abs(inner.beats[4].which - inner.beats[4].other.which) % 4).toBe(0);
+  });
+
+  it("supports section-local quality gate, tempo-zone lock + spread, and staggered 4/4 round on two-tempo Free-Bird-like tracks", () => {
+    // First half (sections 0-2, beats 0..47): slow 60 BPM (1.0s beats), very uniform quiet ballad.
+    // Second half (sections 3-6, beats 48..111): fast 150 BPM (0.4s beats), higher variance guitar solo
+    // where each fast section has close matches (~19 dist vs sec3's other) that fail the global quiet gate.
+    const sectionSpecs = [
+      { count: 16, beatDur: 1.0, timbreBase: 0, pitchShift: 0 },
+      { count: 16, beatDur: 1.0, timbreBase: 0.05, pitchShift: 0 },
+      { count: 16, beatDur: 1.0, timbreBase: 0.1, pitchShift: 0 },
+      { count: 16, beatDur: 0.4, timbreBase: 20, pitchShift: 1 },
+      { count: 16, beatDur: 0.4, timbreBase: 20.1, pitchShift: 1 },
+      { count: 16, beatDur: 0.4, timbreBase: 22.0, pitchShift: 1 },
+      { count: 16, beatDur: 0.4, timbreBase: 24.0, pitchShift: 1 },
+    ];
+
+    const sections: Array<{ start: number; duration: number; confidence: number }> = [];
+    const bars: Array<{ start: number; duration: number; confidence: number }> = [];
+    const beats: Array<{ start: number; duration: number; confidence: number }> = [];
+    const segments: Array<{
+      start: number;
+      duration: number;
+      confidence: number;
+      loudness_start: number;
+      loudness_max: number;
+      loudness_max_time: number;
+      pitches: number[];
+      timbre: number[];
+    }> = [];
+
+    let cursorSec = 0;
+    for (const sec of sectionSpecs) {
+      const secStart = cursorSec;
+      for (let i = 0; i < sec.count; i += 1) {
+        if (i % 4 === 0) {
+          bars.push({ start: cursorSec, duration: 4 * sec.beatDur, confidence: 1 });
+        }
+        beats.push({ start: cursorSec, duration: sec.beatDur, confidence: 1 });
+        const inBar = i % 4;
+        const pitches = Array.from({ length: 12 }, (_, k) =>
+          k === ((inBar + sec.pitchShift) % 12) ? 1 : 0,
+        );
+        segments.push({
+          start: cursorSec + 0.01,
+          duration: sec.beatDur - 0.02,
+          confidence: 1,
+          loudness_start: -14,
+          loudness_max: -10,
+          loudness_max_time: 0.05,
+          pitches,
+          timbre: [sec.timbreBase + inBar, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        });
+        cursorSec += sec.beatDur;
+      }
+      sections.push({ start: secStart, duration: cursorSec - secStart, confidence: 1 });
+    }
+
+    const raw = {
+      track: { duration: cursorSec },
+      sections,
+      bars,
+      beats,
+      tatums: [],
+      segments,
+    };
+
+    const controller = new AutocanonizerController({} as HTMLElement);
+    controller.setAnalysis(raw, raw.track.duration);
+    controller.setSingleSongVoiceCount(8);
+
+    const inner = controller as unknown as {
+      beats: Array<
+        CanonizerBeat & {
+          gold?: CanonizerBeat;
+          goldGain?: number;
+          pink?: CanonizerBeat;
+          pinkGain?: number;
+          violet?: CanonizerBeat;
+          violetGain?: number;
+          red?: CanonizerBeat;
+          redGain?: number;
+          lime?: CanonizerBeat;
+          limeGain?: number;
+          aqua?: CanonizerBeat;
+          aquaGain?: number;
+        }
+      >;
+    };
+
+    // Solo section 3 (beat 52 = beat 4 of sec3): sectionOtherDist (vs sec4) is ~0.1, trackMedianSimDist ~0.05,
+    // wait sec5 timbre differs by 2.0 (allowed) vs global solo noise? Verify tempo lock keeps fast beats in fast half:
+    controller.setAlignmentTuning({
+      barLockEnabled: true,
+      localQualityGateEnabled: true,
+      tempoSpreadEnabled: true,
+      phraseMatchEnabled: false,
+      beatsPerBar: 4,
+    });
+    const fastBeat = inner.beats[52];
+    expect(fastBeat.otherGain).toBeGreaterThan(0);
+    expect(fastBeat.goldGain).toBeGreaterThan(0);
+    expect(fastBeat.pinkGain).toBeGreaterThan(0);
+    expect(fastBeat.violetGain).toBeGreaterThan(0);
+    expect(fastBeat.redGain).toBeGreaterThan(0);
+    expect(fastBeat.limeGain).toBeGreaterThan(0);
+    expect(fastBeat.aquaGain).toBeGreaterThan(0);
+    // Every active target stays strictly inside the fast half (beats 48..111) and bar-aligned.
+    for (const target of [
+      fastBeat.other,
+      fastBeat.gold!,
+      fastBeat.pink!,
+      fastBeat.violet!,
+      fastBeat.red!,
+      fastBeat.lime!,
+      fastBeat.aqua!,
+    ]) {
+      expect(target.which).toBeGreaterThanOrEqual(48);
+      expect(Math.abs(fastBeat.which - target.which) % 4).toBe(0);
+    }
+
+    // Staggered 4/4 round (2 bars = 8 beats per step):
+    controller.setAlignmentTuning({
+      staggeredRoundEnabled: true,
+      tempoSpreadEnabled: true,
+      beatsPerBar: 4,
+      roundStepBars: 2,
+    });
+    // Before voice 3 entry at beat 12 (lag = 16 beats), other (lag 8) is active and gold (lag 16) is silent.
+    expect(inner.beats[12].other.which).toBe(4);
+    expect(inner.beats[12].otherGain).toBeGreaterThan(0);
+    expect(inner.beats[12].goldGain).toBe(0);
+
+    // At fast beat 52 (lag 8 = 44 is in slow half), tempoSpreadEnabled mutes other at tempo seam until 48 + 8 = 56!
+    expect(inner.beats[52].otherGain).toBe(0);
+    expect(inner.beats[68].other.which).toBe(60);
+    expect(inner.beats[68].otherGain).toBeGreaterThan(0);
+    expect(inner.beats[68].gold?.which).toBe(52);
+    expect(inner.beats[68].goldGain).toBeGreaterThan(0);
+    // Voice 4 (lag 24 -> 68 - 24 = 44, still slow) is muted until 48 + 24 = 72, and unmuted at beat 76!
+    expect(inner.beats[68].pinkGain).toBe(0);
+    expect(inner.beats[76].pink?.which).toBe(52);
+    expect(inner.beats[76].pinkGain).toBeGreaterThan(0);
+  });
 });

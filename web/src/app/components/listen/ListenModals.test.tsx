@@ -109,6 +109,14 @@ beforeEach(() => {
       bpmBarBeatOffset: 0,
       metronomeEnabled: false,
       metronomeVolumePct: 100,
+      autocanonizerBarLockEnabled: false,
+      autocanonizerPhraseMatchEnabled: false,
+      autocanonizerBarLockBeatsPerBar: 4,
+      autocanonizerPhraseBars: 4,
+      autocanonizerLocalQualityGateEnabled: false,
+      autocanonizerTempoSpreadEnabled: false,
+      autocanonizerStaggeredRoundEnabled: false,
+      autocanonizerRoundStepBars: 4,
       tempoSyncEnabled: true,
       normalizeVolumeEnabled: true,
       postMixNormalizeVolumeEnabled: false,
@@ -229,9 +237,129 @@ describe("TuningModal", () => {
         "hidden",
       ),
     ).toBe(true);
+    expect(document.getElementById("tuning-panel-autocanonizer")).not.toBeNull();
     expect(document.getElementById("tuning-title-text")?.textContent).toBe(
       "Tuning",
     );
+  });
+
+  it("renders the Autocanonizer 4/4 bar lock and phrase matching controls only in autocanonizer mode", async () => {
+    const setAlignmentTuning = vi.fn();
+    vi.mocked(getAppContext).mockReturnValue({
+      autocanonizer: { setAlignmentTuning },
+      engine: {
+        updateConfig: vi.fn(),
+        rebuildGraph: vi.fn(),
+        getGraphState: vi.fn(() => null),
+        getVisualizationData: vi.fn(() => null),
+        getPredictedJumps: vi.fn(() => []),
+      },
+      player: { getDuration: vi.fn(() => 0) },
+    } as unknown as ReturnType<typeof getAppContext>);
+
+    render(<TuningModal />);
+    act(() => {
+      useAppStore.setState({ tuningModalOpen: true, playMode: "jukebox" });
+    });
+    expect(document.getElementById("tuning-panel-autocanonizer")).toBeNull();
+
+    act(() => {
+      useAppStore.setState({ playMode: "autocanonizer" });
+    });
+    const section = document.getElementById("tuning-panel-autocanonizer");
+    expect(section).not.toBeNull();
+    expect(document.getElementById("autocanonizer-beats-per-bar")).toBeNull();
+
+    const barLockCheckbox = document.getElementById(
+      "autocanonizer-bar-lock-enabled",
+    ) as HTMLInputElement;
+    await userEvent.click(barLockCheckbox);
+    expect(useAppStore.getState().autocanonizerBarLockEnabled).toBe(true);
+    expect(setAlignmentTuning).toHaveBeenLastCalledWith({
+      barLockEnabled: true,
+      phraseMatchEnabled: false,
+      beatsPerBar: 4,
+      phraseBars: 4,
+      localQualityGateEnabled: false,
+      tempoSpreadEnabled: false,
+      staggeredRoundEnabled: false,
+      roundStepBars: 4,
+    });
+
+    const beatsSelect = document.getElementById(
+      "autocanonizer-beats-per-bar",
+    ) as HTMLSelectElement;
+    expect(beatsSelect).not.toBeNull();
+    expect(document.getElementById("autocanonizer-phrase-bars")).toBeNull();
+
+    const phraseCheckbox = document.getElementById(
+      "autocanonizer-phrase-match-enabled",
+    ) as HTMLInputElement;
+    await userEvent.click(phraseCheckbox);
+    expect(useAppStore.getState().autocanonizerPhraseMatchEnabled).toBe(true);
+    const phraseBarsSelect = document.getElementById(
+      "autocanonizer-phrase-bars",
+    ) as HTMLSelectElement;
+    expect(phraseBarsSelect).not.toBeNull();
+    expect(
+      document.getElementById("autocanonizer-phrase-summary")?.textContent,
+    ).toBe("4 bars (16 beats)");
+
+    await userEvent.selectOptions(beatsSelect, "3");
+    await userEvent.selectOptions(phraseBarsSelect, "8");
+    expect(useAppStore.getState().autocanonizerBarLockBeatsPerBar).toBe(3);
+    expect(useAppStore.getState().autocanonizerPhraseBars).toBe(8);
+    expect(
+      document.getElementById("autocanonizer-phrase-summary")?.textContent,
+    ).toBe("8 bars (24 beats)");
+    expect(setAlignmentTuning).toHaveBeenLastCalledWith({
+      barLockEnabled: true,
+      phraseMatchEnabled: true,
+      beatsPerBar: 3,
+      phraseBars: 8,
+      localQualityGateEnabled: false,
+      tempoSpreadEnabled: false,
+      staggeredRoundEnabled: false,
+      roundStepBars: 4,
+    });
+
+    // Verify all 5 tooltips and toggles (#1 local gate, #2 tempo spread, #3 staggered round).
+    expect(section!.querySelectorAll(".tuning-help-tip")).toHaveLength(5);
+    await userEvent.click(
+      document.getElementById("autocanonizer-local-quality-gate-enabled")!,
+    );
+    await userEvent.click(
+      document.getElementById("autocanonizer-tempo-spread-enabled")!,
+    );
+    await userEvent.click(
+      document.getElementById("autocanonizer-staggered-round-enabled")!,
+    );
+    expect(useAppStore.getState().autocanonizerLocalQualityGateEnabled).toBe(
+      true,
+    );
+    expect(useAppStore.getState().autocanonizerTempoSpreadEnabled).toBe(true);
+    expect(useAppStore.getState().autocanonizerStaggeredRoundEnabled).toBe(
+      true,
+    );
+
+    const roundStepSelect = document.getElementById(
+      "autocanonizer-round-step-bars",
+    ) as HTMLSelectElement;
+    expect(roundStepSelect).not.toBeNull();
+    await userEvent.selectOptions(roundStepSelect, "2");
+    expect(
+      document.getElementById("autocanonizer-round-summary")?.textContent,
+    ).toBe("2 bars (6 beats)");
+    expect(setAlignmentTuning).toHaveBeenLastCalledWith({
+      barLockEnabled: true,
+      phraseMatchEnabled: true,
+      beatsPerBar: 3,
+      phraseBars: 8,
+      localQualityGateEnabled: true,
+      tempoSpreadEnabled: true,
+      staggeredRoundEnabled: true,
+      roundStepBars: 2,
+    });
   });
 
   it("applies extras immediately without closing the panel", async () => {

@@ -103,6 +103,10 @@ function canonizerStatesMatch(
     voiceCursorsMatch(a.other, b.other) &&
     voiceCursorsMatch(a.gold, b.gold) &&
     voiceCursorsMatch(a.pink, b.pink) &&
+    voiceCursorsMatch(a.violet, b.violet) &&
+    voiceCursorsMatch(a.red, b.red) &&
+    voiceCursorsMatch(a.lime, b.lime) &&
+    voiceCursorsMatch(a.aqua, b.aqua) &&
     a.inUnison === b.inUnison &&
     a.fallbackNextLineIndex === b.fallbackNextLineIndex &&
     a.fallbackNextLineVisible === b.fallbackNextLineVisible &&
@@ -154,6 +158,18 @@ export function useLyricsSync(): LyricsSyncResult {
   );
   const autocanonizerPinkSeconds = useAppStore(
     (s) => s.autocanonizerPinkSeconds,
+  );
+  const autocanonizerVioletSeconds = useAppStore(
+    (s) => s.autocanonizerVioletSeconds,
+  );
+  const autocanonizerRedSeconds = useAppStore(
+    (s) => s.autocanonizerRedSeconds,
+  );
+  const autocanonizerLimeSeconds = useAppStore(
+    (s) => s.autocanonizerLimeSeconds,
+  );
+  const autocanonizerAquaSeconds = useAppStore(
+    (s) => s.autocanonizerAquaSeconds,
   );
   const singleVoiceCount =
     autocanonizerSingleVoiceCount > 2
@@ -234,6 +250,38 @@ export function useLyricsSync(): LyricsSyncResult {
               : isPaused
                 ? autocanonizerPinkSeconds
                 : null;
+        const violetTimeSec =
+          singleVoiceCount < 5
+            ? null
+            : live
+              ? (live.violetSeconds ?? null)
+              : isPaused
+                ? autocanonizerVioletSeconds
+                : null;
+        const redTimeSec =
+          singleVoiceCount < 6
+            ? null
+            : live
+              ? (live.redSeconds ?? null)
+              : isPaused
+                ? autocanonizerRedSeconds
+                : null;
+        const limeTimeSec =
+          singleVoiceCount < 7
+            ? null
+            : live
+              ? (live.limeSeconds ?? null)
+              : isPaused
+                ? autocanonizerLimeSeconds
+                : null;
+        const aquaTimeSec =
+          singleVoiceCount < 8
+            ? null
+            : live
+              ? (live.aquaSeconds ?? null)
+              : isPaused
+                ? autocanonizerAquaSeconds
+                : null;
         const inUnison = live ? live.inUnison : false;
 
         return {
@@ -245,6 +293,10 @@ export function useLyricsSync(): LyricsSyncResult {
             otherTimeSec,
             goldTimeSec,
             pinkTimeSec,
+            violetTimeSec,
+            redTimeSec,
+            limeTimeSec,
+            aquaTimeSec,
             offsetSec: lyricsOffsetSec,
             inUnison,
           }),
@@ -319,6 +371,10 @@ export function useLyricsSync(): LyricsSyncResult {
     singleVoiceCount,
     autocanonizerGoldSeconds,
     autocanonizerPinkSeconds,
+    autocanonizerVioletSeconds,
+    autocanonizerRedSeconds,
+    autocanonizerLimeSeconds,
+    autocanonizerAquaSeconds,
   ]);
 
   return syncResult;

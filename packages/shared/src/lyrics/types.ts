@@ -77,6 +77,10 @@ export interface AutocanonizerLyricsState {
   other: LyricsVoiceCursor;
   gold: LyricsVoiceCursor;
   pink: LyricsVoiceCursor;
+  violet: LyricsVoiceCursor;
+  red: LyricsVoiceCursor;
+  lime: LyricsVoiceCursor;
+  aqua: LyricsVoiceCursor;
   inUnison: boolean;
   fallbackNextLine: LyricsLine | null;
   fallbackNextLineIndex: number;

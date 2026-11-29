@@ -590,4 +590,124 @@ describe("lyrics sync & branch-aware karaoke", () => {
     expect(pinkMuted.pink.activeLine).toBeNull();
     expect(pinkMuted.pink.upcomingLine).toBeNull();
   });
+
+  it("resolves independent cursors for voices 5-8 (Violet, Red, Lime, Aqua) in 8-Voice mode", () => {
+    const eightLyrics = normalizeSpicyLyrics({
+      Body: {
+        Type: "Syllable",
+        Content: [
+          {
+            Type: "Vocal",
+            Lead: {
+              StartTime: 4.0,
+              EndTime: 6.0,
+              Syllables: [{ Text: "One", IsPartOfWord: false, StartTime: 4.0, EndTime: 6.0 }],
+            },
+          },
+          {
+            Type: "Vocal",
+            Lead: {
+              StartTime: 8.0,
+              EndTime: 10.0,
+              Syllables: [{ Text: "Two", IsPartOfWord: false, StartTime: 8.0, EndTime: 10.0 }],
+            },
+          },
+          {
+            Type: "Vocal",
+            Lead: {
+              StartTime: 12.0,
+              EndTime: 14.0,
+              Syllables: [{ Text: "Three", IsPartOfWord: false, StartTime: 12.0, EndTime: 14.0 }],
+            },
+          },
+          {
+            Type: "Vocal",
+            Lead: {
+              StartTime: 16.0,
+              EndTime: 18.0,
+              Syllables: [{ Text: "Four", IsPartOfWord: false, StartTime: 16.0, EndTime: 18.0 }],
+            },
+          },
+          {
+            Type: "Vocal",
+            Lead: {
+              StartTime: 20.0,
+              EndTime: 22.0,
+              Syllables: [
+                { Text: "Vi", IsPartOfWord: true, StartTime: 20.0, EndTime: 21.0 },
+                { Text: "olet", IsPartOfWord: false, StartTime: 21.0, EndTime: 22.0 },
+              ],
+            },
+          },
+          {
+            Type: "Vocal",
+            Lead: {
+              StartTime: 24.0,
+              EndTime: 26.0,
+              Syllables: [{ Text: "Red", IsPartOfWord: false, StartTime: 24.0, EndTime: 26.0 }],
+            },
+          },
+          {
+            Type: "Vocal",
+            Lead: {
+              StartTime: 28.0,
+              EndTime: 30.0,
+              Syllables: [{ Text: "Lime", IsPartOfWord: false, StartTime: 28.0, EndTime: 30.0 }],
+            },
+          },
+          {
+            Type: "Vocal",
+            Lead: {
+              StartTime: 32.0,
+              EndTime: 34.0,
+              Syllables: [
+                { Text: "Aq", IsPartOfWord: true, StartTime: 32.0, EndTime: 33.0 },
+                { Text: "ua", IsPartOfWord: false, StartTime: 33.0, EndTime: 34.0 },
+              ],
+            },
+          },
+        ],
+      },
+    })!;
+
+    const active = resolveAutocanonizerLyricsState({
+      lyrics: eightLyrics,
+      mainTimeSec: 4.5,
+      otherTimeSec: 8.5,
+      goldTimeSec: 12.5,
+      pinkTimeSec: 16.5,
+      violetTimeSec: 21.5,
+      redTimeSec: 25.0,
+      limeTimeSec: 29.0,
+      aquaTimeSec: 32.5,
+    });
+    expect(active.violet.activeLine?.text).toBe("Violet");
+    expect(active.violet.activeSyllableIndex).toBe(1);
+    expect(active.violet.activeSyllableProgress).toBeCloseTo(0.5);
+    expect(active.red.activeLine?.text).toBe("Red");
+    expect(active.lime.activeLine?.text).toBe("Lime");
+    expect(active.aqua.activeLine?.text).toBe("Aqua");
+    expect(active.aqua.activeSyllableIndex).toBe(0);
+    expect(active.aqua.activeSyllableProgress).toBeCloseTo(0.5);
+
+    const previewAndMuted = resolveAutocanonizerLyricsState({
+      lyrics: eightLyrics,
+      mainTimeSec: 4.5,
+      otherTimeSec: 8.5,
+      goldTimeSec: 12.5,
+      pinkTimeSec: 16.5,
+      violetTimeSec: 18.5,
+      redTimeSec: null,
+      limeTimeSec: 26.5,
+      aquaTimeSec: null,
+    });
+    expect(previewAndMuted.violet.upcomingLine?.text).toBe("Violet");
+    expect(previewAndMuted.violet.upcomingLineVisible).toBe(true);
+    expect(previewAndMuted.red.activeLine).toBeNull();
+    expect(previewAndMuted.red.upcomingLine).toBeNull();
+    expect(previewAndMuted.lime.upcomingLine?.text).toBe("Lime");
+    expect(previewAndMuted.lime.upcomingLineVisible).toBe(true);
+    expect(previewAndMuted.aqua.activeLine).toBeNull();
+    expect(previewAndMuted.aqua.upcomingLine).toBeNull();
+  });
 });

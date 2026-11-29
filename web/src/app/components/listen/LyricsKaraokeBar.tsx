@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   LyricsBackgroundSyncState,
   LyricsLine,
+  LyricsVoiceCursor,
 } from "@forever-jukebox/shared/lyrics";
 import { useLyricsSync } from "../../hooks/useLyricsSync";
 import {
@@ -36,12 +37,100 @@ function formatSignedOffset(offsetSec: number): string {
   return "0.0s";
 }
 
+type CanonVoiceKey =
+  | "other"
+  | "gold"
+  | "pink"
+  | "violet"
+  | "red"
+  | "lime"
+  | "aqua";
+
+type LaneExitController = {
+  exitingLine: ExitingLineState | null;
+  clearExitingLine: (key: number) => void;
+};
+
 /**
- * Two-line karaoke bar mounted below the visualizer canvas.
+ * Manages exit tween state and fallback timeout cleanup for one canonizer
+ * voice lane when its active line ends or mutes.
+ */
+function useLaneExitTransition(
+  enabled: boolean,
+  resetTrigger: unknown,
+  activeLine: LyricsLine | null,
+  activeIndex: number,
+  useRomanized: boolean,
+  transitionIdRef: MutableRefObject<number>,
+): LaneExitController {
+  const [exitingLine, setExitingLine] = useState<ExitingLineState | null>(null);
+  const prevActiveRef = useRef<ActiveLineSnapshot | null>(null);
+  const exitTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    prevActiveRef.current = null;
+    setExitingLine(null);
+    if (exitTimerRef.current !== null) {
+      window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = null;
+    }
+  }, [enabled, resetTrigger]);
+
+  useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+    const nextIndex = activeLine ? activeIndex : -1;
+    const prev = prevActiveRef.current;
+
+    if (prev && prev.index !== nextIndex) {
+      const exitKey = ++transitionIdRef.current;
+      setExitingLine({ text: prev.text, key: exitKey });
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current);
+      }
+      exitTimerRef.current = window.setTimeout(() => {
+        setExitingLine((current) =>
+          current?.key === exitKey ? null : current,
+        );
+        exitTimerRef.current = null;
+      }, EXIT_ANIMATION_FALLBACK_MS);
+    }
+
+    prevActiveRef.current = activeLine
+      ? {
+          index: activeIndex,
+          text: getDisplayLineText(activeLine, useRomanized),
+        }
+      : null;
+  }, [enabled, activeLine, activeIndex, useRomanized, transitionIdRef]);
+
+  useEffect(() => {
+    return () => {
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const clearExitingLine = (key: number) => {
+    if (exitTimerRef.current !== null) {
+      window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = null;
+    }
+    setExitingLine((current) => (current?.key === key ? null : current));
+  };
+
+  return { exitingLine, clearExitingLine };
+}
+
+/**
+ * Multi-lane karaoke bar mounted below the visualizer canvas.
  * In Jukebox mode, Row 1 displays the active lyric and Row 2 previews the
  * upcoming or branch-predicted line. In single-song Autocanonizer mode,
- * Row 1 (Blue) and Row 2 (Green) act as independent voice lanes that preview
- * their own upcoming lines in-place before scaling up to full size when hit.
+ * voices 1–4 stack on the left and optional voices 5–8 stack on the right,
+ * each previewing upcoming lines in-place before scaling up when active.
  */
 export function LyricsKaraokeBar() {
   const { t } = useTranslation();
@@ -71,6 +160,10 @@ export function LyricsKaraokeBar() {
   const isCanonizer = sync.mode === "autocanonizer";
   const isMultiCanonizer = isCanonizer && singleVoiceCount >= 3;
   const isQuadCanonizer = isCanonizer && singleVoiceCount >= 4;
+  const isExtendedCanonizer = isCanonizer && singleVoiceCount >= 5;
+  const hasRedVoice = isCanonizer && singleVoiceCount >= 6;
+  const hasLimeVoice = isCanonizer && singleVoiceCount >= 7;
+  const hasAquaVoice = isCanonizer && singleVoiceCount >= 8;
   const useRomanized = Boolean(
     lyricsRomanizationEnabled && lyricsData?.hasTransliterations,
   );
@@ -106,60 +199,78 @@ export function LyricsKaraokeBar() {
     ? sync.canonizer.other.activeLineIndex
     : -1;
 
-  const row3GoldLine = isMultiCanonizer ? sync.canonizer.gold.activeLine : null;
-  const row3GoldIndex = row3GoldLine
-    ? sync.canonizer.gold.activeLineIndex
-    : -1;
-
-  const row4PinkLine = isQuadCanonizer ? sync.canonizer.pink.activeLine : null;
-  const row4PinkIndex = row4PinkLine
-    ? sync.canonizer.pink.activeLineIndex
-    : -1;
-
   const [exitingLine, setExitingLine] = useState<ExitingLineState | null>(null);
-  const [otherExitingLine, setOtherExitingLine] =
-    useState<ExitingLineState | null>(null);
-  const [goldExitingLine, setGoldExitingLine] =
-    useState<ExitingLineState | null>(null);
-  const [pinkExitingLine, setPinkExitingLine] =
-    useState<ExitingLineState | null>(null);
   const prevActiveRef = useRef<ActiveLineSnapshot | null>(null);
-  const prevOtherActiveRef = useRef<ActiveLineSnapshot | null>(null);
-  const prevGoldActiveRef = useRef<ActiveLineSnapshot | null>(null);
-  const prevPinkActiveRef = useRef<ActiveLineSnapshot | null>(null);
   const transitionIdRef = useRef(0);
   const exitTimerRef = useRef<number | null>(null);
-  const otherExitTimerRef = useRef<number | null>(null);
-  const goldExitTimerRef = useRef<number | null>(null);
-  const pinkExitTimerRef = useRef<number | null>(null);
+  const laneResetKey = `${visible ? 1 : 0}:${sync.mode}:${singleVoiceCount}:${lyricsData ? (lyricsData.trackId ?? lyricsData.title ?? lyricsData.lines.length) : "none"}`;
 
-  // Clear pending exit tweens immediately when karaoke hides or track/mode changes.
+  const otherExit = useLaneExitTransition(
+    visible && isCanonizer,
+    laneResetKey,
+    row2CanonLine,
+    row2CanonIndex,
+    useRomanized,
+    transitionIdRef,
+  );
+  const goldExit = useLaneExitTransition(
+    visible && isMultiCanonizer,
+    laneResetKey,
+    sync.canonizer.gold.activeLine,
+    sync.canonizer.gold.activeLineIndex,
+    useRomanized,
+    transitionIdRef,
+  );
+  const pinkExit = useLaneExitTransition(
+    visible && isQuadCanonizer,
+    laneResetKey,
+    sync.canonizer.pink.activeLine,
+    sync.canonizer.pink.activeLineIndex,
+    useRomanized,
+    transitionIdRef,
+  );
+  const violetExit = useLaneExitTransition(
+    visible && isExtendedCanonizer,
+    laneResetKey,
+    sync.canonizer.violet.activeLine,
+    sync.canonizer.violet.activeLineIndex,
+    useRomanized,
+    transitionIdRef,
+  );
+  const redExit = useLaneExitTransition(
+    visible && hasRedVoice,
+    laneResetKey,
+    sync.canonizer.red.activeLine,
+    sync.canonizer.red.activeLineIndex,
+    useRomanized,
+    transitionIdRef,
+  );
+  const limeExit = useLaneExitTransition(
+    visible && hasLimeVoice,
+    laneResetKey,
+    sync.canonizer.lime.activeLine,
+    sync.canonizer.lime.activeLineIndex,
+    useRomanized,
+    transitionIdRef,
+  );
+  const aquaExit = useLaneExitTransition(
+    visible && hasAquaVoice,
+    laneResetKey,
+    sync.canonizer.aqua.activeLine,
+    sync.canonizer.aqua.activeLineIndex,
+    useRomanized,
+    transitionIdRef,
+  );
+
+  // Clear pending Row 1 exit tweens immediately when karaoke hides or track/mode changes.
   useEffect(() => {
     prevActiveRef.current = null;
-    prevOtherActiveRef.current = null;
-    prevGoldActiveRef.current = null;
-    prevPinkActiveRef.current = null;
     setExitingLine(null);
-    setOtherExitingLine(null);
-    setGoldExitingLine(null);
-    setPinkExitingLine(null);
     if (exitTimerRef.current !== null) {
       window.clearTimeout(exitTimerRef.current);
       exitTimerRef.current = null;
     }
-    if (otherExitTimerRef.current !== null) {
-      window.clearTimeout(otherExitTimerRef.current);
-      otherExitTimerRef.current = null;
-    }
-    if (goldExitTimerRef.current !== null) {
-      window.clearTimeout(goldExitTimerRef.current);
-      goldExitTimerRef.current = null;
-    }
-    if (pinkExitTimerRef.current !== null) {
-      window.clearTimeout(pinkExitTimerRef.current);
-      pinkExitTimerRef.current = null;
-    }
-  }, [visible, lyricsData, sync.mode, isMultiCanonizer, isQuadCanonizer]);
+  }, [visible, lyricsData, sync.mode, singleVoiceCount]);
 
   // Capture finished Row 1 lines so they tween smoothly upward out past the top border.
   useEffect(() => {
@@ -189,113 +300,11 @@ export function LyricsKaraokeBar() {
       : null;
   }, [visible, row1Line, row1Index, useRomanized]);
 
-  // Capture finished Row 2 Canon lines so they tween smoothly downward out of Row 2.
-  useEffect(() => {
-    if (!visible || !isCanonizer) {
-      return;
-    }
-    const nextIndex = row2CanonLine ? row2CanonIndex : -1;
-    const prev = prevOtherActiveRef.current;
-
-    if (prev && prev.index !== nextIndex) {
-      const exitKey = ++transitionIdRef.current;
-      setOtherExitingLine({ text: prev.text, key: exitKey });
-      if (otherExitTimerRef.current !== null) {
-        window.clearTimeout(otherExitTimerRef.current);
-      }
-      otherExitTimerRef.current = window.setTimeout(() => {
-        setOtherExitingLine((current) =>
-          current?.key === exitKey ? null : current,
-        );
-        otherExitTimerRef.current = null;
-      }, EXIT_ANIMATION_FALLBACK_MS);
-    }
-
-    prevOtherActiveRef.current = row2CanonLine
-      ? {
-          index: row2CanonIndex,
-          text: getDisplayLineText(row2CanonLine, useRomanized),
-        }
-      : null;
-  }, [visible, isCanonizer, row2CanonLine, row2CanonIndex, useRomanized]);
-
-  // Capture finished Row 3 Gold lines so they tween smoothly downward out of Row 3.
-  useEffect(() => {
-    if (!visible || !isMultiCanonizer) {
-      return;
-    }
-    const nextIndex = row3GoldLine ? row3GoldIndex : -1;
-    const prev = prevGoldActiveRef.current;
-
-    if (prev && prev.index !== nextIndex) {
-      const exitKey = ++transitionIdRef.current;
-      setGoldExitingLine({ text: prev.text, key: exitKey });
-      if (goldExitTimerRef.current !== null) {
-        window.clearTimeout(goldExitTimerRef.current);
-      }
-      goldExitTimerRef.current = window.setTimeout(() => {
-        setGoldExitingLine((current) =>
-          current?.key === exitKey ? null : current,
-        );
-        goldExitTimerRef.current = null;
-      }, EXIT_ANIMATION_FALLBACK_MS);
-    }
-
-    prevGoldActiveRef.current = row3GoldLine
-      ? {
-          index: row3GoldIndex,
-          text: getDisplayLineText(row3GoldLine, useRomanized),
-        }
-      : null;
-  }, [visible, isMultiCanonizer, row3GoldLine, row3GoldIndex, useRomanized]);
-
-  // Capture finished Row 4 Pink lines so they tween smoothly downward out of Row 4.
-  useEffect(() => {
-    if (!visible || !isQuadCanonizer) {
-      return;
-    }
-    const nextIndex = row4PinkLine ? row4PinkIndex : -1;
-    const prev = prevPinkActiveRef.current;
-
-    if (prev && prev.index !== nextIndex) {
-      const exitKey = ++transitionIdRef.current;
-      setPinkExitingLine({ text: prev.text, key: exitKey });
-      if (pinkExitTimerRef.current !== null) {
-        window.clearTimeout(pinkExitTimerRef.current);
-      }
-      pinkExitTimerRef.current = window.setTimeout(() => {
-        setPinkExitingLine((current) =>
-          current?.key === exitKey ? null : current,
-        );
-        pinkExitTimerRef.current = null;
-      }, EXIT_ANIMATION_FALLBACK_MS);
-    }
-
-    prevPinkActiveRef.current = row4PinkLine
-      ? {
-          index: row4PinkIndex,
-          text: getDisplayLineText(row4PinkLine, useRomanized),
-        }
-      : null;
-  }, [visible, isQuadCanonizer, row4PinkLine, row4PinkIndex, useRomanized]);
-
   useEffect(() => {
     return () => {
       if (exitTimerRef.current !== null) {
         window.clearTimeout(exitTimerRef.current);
         exitTimerRef.current = null;
-      }
-      if (otherExitTimerRef.current !== null) {
-        window.clearTimeout(otherExitTimerRef.current);
-        otherExitTimerRef.current = null;
-      }
-      if (goldExitTimerRef.current !== null) {
-        window.clearTimeout(goldExitTimerRef.current);
-        goldExitTimerRef.current = null;
-      }
-      if (pinkExitTimerRef.current !== null) {
-        window.clearTimeout(pinkExitTimerRef.current);
-        pinkExitTimerRef.current = null;
       }
     };
   }, []);
@@ -454,77 +463,82 @@ export function LyricsKaraokeBar() {
     return <div className="lyrics-karaoke-line lyrics-karaoke-idle">&nbsp;</div>;
   };
 
+  const renderCanonLane = (
+    voice: CanonVoiceKey,
+    cursor: LyricsVoiceCursor,
+    exitCtrl: LaneExitController,
+    label: string,
+    suppressActive = false,
+  ) => {
+    const activeLine = suppressActive ? null : cursor.activeLine;
+    const hasActive = Boolean(activeLine);
+    const hasPreview = Boolean(
+      !suppressActive &&
+        !activeLine &&
+        cursor.upcomingLine &&
+        cursor.upcomingLineVisible,
+    );
+
+    return (
+      <div className={`lyrics-karaoke-next is-visible is-canon-${voice}-lane`}>
+        {exitCtrl.exitingLine ? (
+          <div
+            key={`${voice}-exit-${exitCtrl.exitingLine.key}`}
+            className={`lyrics-karaoke-line lyrics-karaoke-exiting is-canonizer-${voice}-exit`}
+            aria-hidden="true"
+            onAnimationEnd={() =>
+              exitCtrl.clearExitingLine(exitCtrl.exitingLine!.key)
+            }
+          >
+            {exitCtrl.exitingLine.text}
+          </div>
+        ) : null}
+        {hasActive && activeLine ? (
+          <div
+            key={`canon-${voice}-${cursor.activeLineIndex}`}
+            className={`lyrics-karaoke-line lyrics-karaoke-lane-line is-lane-active lyrics-karaoke-canon-${voice} lyrics-voice-${voice}`}
+          >
+            <span className="lyrics-voice-dots" aria-hidden="true">
+              <span className={`lyrics-voice-dot is-${voice}`} title={label} />
+            </span>
+            <span className="lyrics-karaoke-lane-text">
+              {renderSyncedLyricsLine(
+                activeLine,
+                cursor.activeSyllableIndex,
+                cursor.activeSyllableProgress,
+                useRomanized,
+              )}
+              {renderBackgroundVocals(
+                activeLine,
+                cursor.backgroundStates,
+                "canon",
+              )}
+            </span>
+          </div>
+        ) : hasPreview && cursor.upcomingLine ? (
+          <div
+            key={`canon-${voice}-${cursor.upcomingLineIndex}`}
+            className="lyrics-karaoke-line lyrics-karaoke-lane-line is-lane-preview"
+          >
+            <span className="lyrics-karaoke-lane-text">
+              {getDisplayLineText(cursor.upcomingLine, useRomanized)}
+            </span>
+          </div>
+        ) : (
+          "\u00A0"
+        )}
+      </div>
+    );
+  };
+
   const renderSecondaryRow = () => {
     if (isCanonizer) {
-      const hasActiveOther = Boolean(row2CanonLine);
-      const hasPreviewOther = Boolean(
-        !sync.canonizer.inUnison &&
-          !row2CanonLine &&
-          sync.canonizer.other.upcomingLine &&
-          sync.canonizer.other.upcomingLineVisible,
-      );
-
-      return (
-        <div className="lyrics-karaoke-next is-visible is-canon-other-lane">
-          {otherExitingLine ? (
-            <div
-              key={`other-exit-${otherExitingLine.key}`}
-              className="lyrics-karaoke-line lyrics-karaoke-exiting is-canonizer-other-exit"
-              aria-hidden="true"
-              onAnimationEnd={() => {
-                if (otherExitTimerRef.current !== null) {
-                  window.clearTimeout(otherExitTimerRef.current);
-                  otherExitTimerRef.current = null;
-                }
-                setOtherExitingLine((current) =>
-                  current?.key === otherExitingLine.key ? null : current,
-                );
-              }}
-            >
-              {otherExitingLine.text}
-            </div>
-          ) : null}
-          {hasActiveOther && row2CanonLine ? (
-            <div
-              key={`canon-other-${row2CanonIndex}`}
-              className="lyrics-karaoke-line lyrics-karaoke-lane-line is-lane-active lyrics-karaoke-canon-other lyrics-voice-other"
-            >
-              <span className="lyrics-voice-dots" aria-hidden="true">
-                <span
-                  className="lyrics-voice-dot is-other"
-                  title={t("lyrics.canonOther")}
-                />
-              </span>
-              <span className="lyrics-karaoke-lane-text">
-                {renderSyncedLyricsLine(
-                  row2CanonLine,
-                  sync.canonizer.other.activeSyllableIndex,
-                  sync.canonizer.other.activeSyllableProgress,
-                  useRomanized,
-                )}
-                {renderBackgroundVocals(
-                  row2CanonLine,
-                  sync.canonizer.other.backgroundStates,
-                  "canon",
-                )}
-              </span>
-            </div>
-          ) : hasPreviewOther && sync.canonizer.other.upcomingLine ? (
-            <div
-              key={`canon-other-${sync.canonizer.other.upcomingLineIndex}`}
-              className="lyrics-karaoke-line lyrics-karaoke-lane-line is-lane-preview"
-            >
-              <span className="lyrics-karaoke-lane-text">
-                {getDisplayLineText(
-                  sync.canonizer.other.upcomingLine,
-                  useRomanized,
-                )}
-              </span>
-            </div>
-          ) : (
-            "\u00A0"
-          )}
-        </div>
+      return renderCanonLane(
+        "other",
+        sync.canonizer.other,
+        otherExit,
+        t("lyrics.canonOther"),
+        sync.canonizer.inUnison,
       );
     }
 
@@ -558,188 +572,104 @@ export function LyricsKaraokeBar() {
     );
   };
 
-  const renderTertiaryRow = () => {
-    if (!isMultiCanonizer) {
-      return null;
-    }
-    const hasActiveGold = Boolean(row3GoldLine);
-    const hasPreviewGold = Boolean(
-      !row3GoldLine &&
-        sync.canonizer.gold.upcomingLine &&
-        sync.canonizer.gold.upcomingLineVisible,
-    );
+  const primaryRowEl = (
+    <div className="lyrics-karaoke-current">
+      {exitingLine ? (
+        <div
+          key={`exit-${exitingLine.key}`}
+          className={`lyrics-karaoke-line lyrics-karaoke-exiting${isCanonizer ? " is-canonizer-exit" : ""}`}
+          aria-hidden="true"
+          onAnimationEnd={() => {
+            if (exitTimerRef.current !== null) {
+              window.clearTimeout(exitTimerRef.current);
+              exitTimerRef.current = null;
+            }
+            setExitingLine((current) =>
+              current?.key === exitingLine.key ? null : current,
+            );
+          }}
+        >
+          {exitingLine.text}
+        </div>
+      ) : null}
+      {renderPrimaryLine()}
+    </div>
+  );
 
-    return (
-      <div className="lyrics-karaoke-next is-visible is-canon-gold-lane">
-        {goldExitingLine ? (
-          <div
-            key={`gold-exit-${goldExitingLine.key}`}
-            className="lyrics-karaoke-line lyrics-karaoke-exiting is-canonizer-gold-exit"
-            aria-hidden="true"
-            onAnimationEnd={() => {
-              if (goldExitTimerRef.current !== null) {
-                window.clearTimeout(goldExitTimerRef.current);
-                goldExitTimerRef.current = null;
-              }
-              setGoldExitingLine((current) =>
-                current?.key === goldExitingLine.key ? null : current,
-              );
-            }}
-          >
-            {goldExitingLine.text}
-          </div>
-        ) : null}
-        {hasActiveGold && row3GoldLine ? (
-          <div
-            key={`canon-gold-${row3GoldIndex}`}
-            className="lyrics-karaoke-line lyrics-karaoke-lane-line is-lane-active lyrics-karaoke-canon-gold lyrics-voice-gold"
-          >
-            <span className="lyrics-voice-dots" aria-hidden="true">
-              <span
-                className="lyrics-voice-dot is-gold"
-                title={t("lyrics.canonGold")}
-              />
-            </span>
-            <span className="lyrics-karaoke-lane-text">
-              {renderSyncedLyricsLine(
-                row3GoldLine,
-                sync.canonizer.gold.activeSyllableIndex,
-                sync.canonizer.gold.activeSyllableProgress,
-                useRomanized,
-              )}
-              {renderBackgroundVocals(
-                row3GoldLine,
-                sync.canonizer.gold.backgroundStates,
-                "canon",
-              )}
-            </span>
-          </div>
-        ) : hasPreviewGold && sync.canonizer.gold.upcomingLine ? (
-          <div
-            key={`canon-gold-${sync.canonizer.gold.upcomingLineIndex}`}
-            className="lyrics-karaoke-line lyrics-karaoke-lane-line is-lane-preview"
-          >
-            <span className="lyrics-karaoke-lane-text">
-              {getDisplayLineText(
-                sync.canonizer.gold.upcomingLine,
-                useRomanized,
-              )}
-            </span>
-          </div>
-        ) : (
-          "\u00A0"
-        )}
-      </div>
-    );
-  };
-
-  const renderQuaternaryRow = () => {
-    if (!isQuadCanonizer) {
-      return null;
-    }
-    const hasActivePink = Boolean(row4PinkLine);
-    const hasPreviewPink = Boolean(
-      !row4PinkLine &&
-        sync.canonizer.pink.upcomingLine &&
-        sync.canonizer.pink.upcomingLineVisible,
-    );
-
-    return (
-      <div className="lyrics-karaoke-next is-visible is-canon-pink-lane">
-        {pinkExitingLine ? (
-          <div
-            key={`pink-exit-${pinkExitingLine.key}`}
-            className="lyrics-karaoke-line lyrics-karaoke-exiting is-canonizer-pink-exit"
-            aria-hidden="true"
-            onAnimationEnd={() => {
-              if (pinkExitTimerRef.current !== null) {
-                window.clearTimeout(pinkExitTimerRef.current);
-                pinkExitTimerRef.current = null;
-              }
-              setPinkExitingLine((current) =>
-                current?.key === pinkExitingLine.key ? null : current,
-              );
-            }}
-          >
-            {pinkExitingLine.text}
-          </div>
-        ) : null}
-        {hasActivePink && row4PinkLine ? (
-          <div
-            key={`canon-pink-${row4PinkIndex}`}
-            className="lyrics-karaoke-line lyrics-karaoke-lane-line is-lane-active lyrics-karaoke-canon-pink lyrics-voice-pink"
-          >
-            <span className="lyrics-voice-dots" aria-hidden="true">
-              <span
-                className="lyrics-voice-dot is-pink"
-                title={t("lyrics.canonPink")}
-              />
-            </span>
-            <span className="lyrics-karaoke-lane-text">
-              {renderSyncedLyricsLine(
-                row4PinkLine,
-                sync.canonizer.pink.activeSyllableIndex,
-                sync.canonizer.pink.activeSyllableProgress,
-                useRomanized,
-              )}
-              {renderBackgroundVocals(
-                row4PinkLine,
-                sync.canonizer.pink.backgroundStates,
-                "canon",
-              )}
-            </span>
-          </div>
-        ) : hasPreviewPink && sync.canonizer.pink.upcomingLine ? (
-          <div
-            key={`canon-pink-${sync.canonizer.pink.upcomingLineIndex}`}
-            className="lyrics-karaoke-line lyrics-karaoke-lane-line is-lane-preview"
-          >
-            <span className="lyrics-karaoke-lane-text">
-              {getDisplayLineText(
-                sync.canonizer.pink.upcomingLine,
-                useRomanized,
-              )}
-            </span>
-          </div>
-        ) : (
-          "\u00A0"
-        )}
-      </div>
-    );
-  };
+  const goldRowEl = isMultiCanonizer
+    ? renderCanonLane(
+        "gold",
+        sync.canonizer.gold,
+        goldExit,
+        t("lyrics.canonGold"),
+      )
+    : null;
+  const pinkRowEl = isQuadCanonizer
+    ? renderCanonLane(
+        "pink",
+        sync.canonizer.pink,
+        pinkExit,
+        t("lyrics.canonPink"),
+      )
+    : null;
 
   return (
     <div
       id="lyrics-karaoke-bar"
-      className={`lyrics-karaoke-bar${isCanonizer ? " is-canonizer-lyrics" : ""}${singleVoiceCount === 3 && isCanonizer ? " is-trio-lyrics" : ""}${isQuadCanonizer ? " is-quad-lyrics" : ""}`}
+      className={`lyrics-karaoke-bar${isCanonizer ? " is-canonizer-lyrics" : ""}${singleVoiceCount === 3 && isCanonizer ? " is-trio-lyrics" : ""}${isQuadCanonizer ? " is-quad-lyrics" : ""}${isExtendedCanonizer ? " is-octuple-lyrics" : ""}`}
       aria-live="polite"
       onClick={(event) => event.stopPropagation()}
     >
       <div className="lyrics-karaoke-lines">
-        <div className="lyrics-karaoke-current">
-          {exitingLine ? (
-            <div
-              key={`exit-${exitingLine.key}`}
-              className={`lyrics-karaoke-line lyrics-karaoke-exiting${isCanonizer ? " is-canonizer-exit" : ""}`}
-              aria-hidden="true"
-              onAnimationEnd={() => {
-                if (exitTimerRef.current !== null) {
-                  window.clearTimeout(exitTimerRef.current);
-                  exitTimerRef.current = null;
-                }
-                setExitingLine((current) =>
-                  current?.key === exitingLine.key ? null : current,
-                );
-              }}
-            >
-              {exitingLine.text}
+        {isExtendedCanonizer ? (
+          <>
+            <div className="lyrics-karaoke-col is-left">
+              {primaryRowEl}
+              {renderSecondaryRow()}
+              {goldRowEl}
+              {pinkRowEl}
             </div>
-          ) : null}
-          {renderPrimaryLine()}
-        </div>
-        {renderSecondaryRow()}
-        {renderTertiaryRow()}
-        {renderQuaternaryRow()}
+            <div className="lyrics-karaoke-col is-right">
+              {renderCanonLane(
+                "violet",
+                sync.canonizer.violet,
+                violetExit,
+                t("lyrics.canonViolet"),
+              )}
+              {hasRedVoice
+                ? renderCanonLane(
+                    "red",
+                    sync.canonizer.red,
+                    redExit,
+                    t("lyrics.canonRed"),
+                  )
+                : null}
+              {hasLimeVoice
+                ? renderCanonLane(
+                    "lime",
+                    sync.canonizer.lime,
+                    limeExit,
+                    t("lyrics.canonLime"),
+                  )
+                : null}
+              {hasAquaVoice
+                ? renderCanonLane(
+                    "aqua",
+                    sync.canonizer.aqua,
+                    aquaExit,
+                    t("lyrics.canonAqua"),
+                  )
+                : null}
+            </div>
+          </>
+        ) : (
+          <>
+            {primaryRowEl}
+            {renderSecondaryRow()}
+            {goldRowEl}
+            {pinkRowEl}
+          </>
+        )}
       </div>
       {lyricsData && lyricsData.type !== "static" ? (
         <div
