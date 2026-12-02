@@ -1,3 +1,7 @@
+import {
+  resolveStoredAudioVisualizerSettings,
+  type AudioVisualizerSettings,
+} from "./audio-visualizer-settings";
 import type { LoadingStepId, LoadingTask } from "@forever-jukebox/shared/ui/LoadingProgress";
 import { create, type StateCreator } from "zustand";
 import type { ToastQueueItem } from "@forever-jukebox/shared/ui/toastQueue";
@@ -182,6 +186,8 @@ type ShellSlice = {
   bpmText: string;
   bpmTrend: BpmTrend;
   bpmBarEnabled: boolean;
+  audioVisualizerEnabled: boolean;
+  audioVisualizerSettings: AudioVisualizerSettings;
   bpmBarStyle: BpmBarStyle;
   bpmBarTimeSignatureMode: BpmBarTimeSignatureMode;
   bpmBarNumerator: number;
@@ -301,6 +307,8 @@ const createUiSlice: Slice<
     | "bpmText"
     | "bpmTrend"
     | "bpmBarEnabled"
+    | "audioVisualizerEnabled"
+    | "audioVisualizerSettings"
     | "bpmBarStyle"
     | "bpmBarTimeSignatureMode"
     | "bpmBarNumerator"
@@ -390,6 +398,10 @@ const createUiSlice: Slice<
     bpmBarEnabled:
       typeof localStorage === "undefined" ||
       localStorage.getItem("bpmBarEnabled") !== "false",
+    audioVisualizerEnabled:
+      typeof localStorage !== "undefined" &&
+      localStorage.getItem("audioVisualizerEnabled") === "true",
+    audioVisualizerSettings: resolveStoredAudioVisualizerSettings(),
     bpmBarStyle: resolveStoredBpmBarStyle(),
     bpmBarTimeSignatureMode: resolveStoredBpmBarTimeSignatureMode(),
     bpmBarNumerator: resolveStoredBpmBarNumerator(),

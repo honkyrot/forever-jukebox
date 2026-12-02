@@ -17,6 +17,7 @@ import {
   type JukeboxAudioMode,
 } from "./audioModes";
 import { clampVolume } from "./volume";
+import { getStereoAnalysisTap } from "./stereoAnalysisTap";
 import {
   backgroundClearTimeout,
   backgroundSetTimeout,
@@ -75,6 +76,7 @@ export class BufferedAudioPlayer {
   private scheduledStopAt: number | null = null;
   private scheduledStopOffset: number | null = null;
   private readonly masterGain: GainNode;
+  private analysisTapAttached = false;
   private readonly sourceChainInput: GainNode;
   private readonly sourceChainOutput: GainNode;
   private limiter: DynamicsCompressorNode | null = null;
@@ -1126,6 +1128,30 @@ export class BufferedAudioPlayer {
     this.masterGain.connect(
       useLimiter && this.limiter ? this.limiter : this.context.destination,
     );
+    // disconnect() above also dropped the analysis tap; restore it.
+    if (this.analysisTapAttached) {
+      const tap = getStereoAnalysisTap(this.context);
+      if (tap) {
+        this.masterGain.connect(tap.input);
+      }
+    }
+  }
+
+  /**
+   * Attaches masterGain to the context's shared stereo analysis tap (once)
+   * and returns the left/right analysers. The tap has no output, so it never
+   * affects what is heard. Returns null when unsupported.
+   */
+  getStereoAnalysers(): { left: AnalyserNode; right: AnalyserNode } | null {
+    const tap = getStereoAnalysisTap(this.context);
+    if (!tap) {
+      return null;
+    }
+    if (!this.analysisTapAttached) {
+      this.masterGain.connect(tap.input);
+      this.analysisTapAttached = true;
+    }
+    return { left: tap.left, right: tap.right };
   }
 
   private rebuildSourceChain() {

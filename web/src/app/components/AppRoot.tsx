@@ -12,6 +12,7 @@ import {
   handleKeyup as playbackHandleKeyup,
   handleWindowBlur as playbackHandleWindowBlur,
 } from "../playback-ui";
+import { AudioVisualizer } from "./AudioVisualizer";
 import { FaqPanel } from "./FaqPanel";
 import { FeedbackModal } from "./FeedbackModal";
 import { Footer } from "./Footer";
@@ -147,6 +148,7 @@ export function AppRoot() {
   useDocumentTitle();
   return (
     <>
+      <AudioVisualizer />
       <NavigationDriver />
       <Hero />
       {activeTab === "top" ? <TopTracksPanel /> : null}

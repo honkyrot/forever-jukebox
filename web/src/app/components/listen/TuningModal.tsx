@@ -101,6 +101,7 @@ import {
 import { isInstrumentalModeAvailable } from "@forever-jukebox/shared/audio/instrumentalRenderer";
 import { getAppContext } from "../../runtime";
 import { useAppStore } from "../../store";
+import { AudioVisualizerPanel } from "./AudioVisualizerPanel";
 import { Modal } from "../Modal";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -252,6 +253,7 @@ export function TuningModal() {
     ),
   );
   const visualPreferences = useAppStore((s) => s.visualPreferences);
+  const audioVisualizerEnabled = useAppStore((s) => s.audioVisualizerEnabled);
   const branchLookaheadEnabled = useAppStore((s) => s.branchLookaheadEnabled);
   const branchLookaheadCount = useAppStore((s) => s.branchLookaheadCount);
   const multiTrackEnabled = useAppStore((s) => s.multiTrackEnabled);
@@ -1635,6 +1637,23 @@ export function TuningModal() {
               />{" "}
               Show BPM bar
             </label>
+            <label>
+              <input
+                id="audio-visualizer-toggle"
+                type="checkbox"
+                checked={audioVisualizerEnabled}
+                onChange={(event) => {
+                  localStorage.setItem(
+                    "audioVisualizerEnabled",
+                    String(event.target.checked),
+                  );
+                  useAppStore.setState({
+                    audioVisualizerEnabled: event.target.checked,
+                  });
+                }}
+              />{" "}
+              Background audio visualizer
+            </label>
             {isJukeboxMode ? (
               <>
                 <label>
@@ -1677,6 +1696,7 @@ export function TuningModal() {
               </>
             ) : null}
           </div>
+          {audioVisualizerEnabled ? <AudioVisualizerPanel /> : null}
           {showBpmBarPanel ? (
             <div
               id="bpm-bar-time-sig-controls"

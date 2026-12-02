@@ -25,6 +25,7 @@ import {
 } from "../engine/coverSync";
 import { clampVolume } from "../audio/volume";
 import { createSafetyLimiter } from "../audio/audioModes";
+import { getStereoAnalysisTap } from "../audio/stereoAnalysisTap";
 
 type BeatWithSim = CanonizerBeat & {
   sim?: CanonizerBeat;
@@ -242,6 +243,24 @@ class AutocanonizerPlayer {
         beatGain: 1,
       };
     });
+    // Feed the shared stereo analysis tap (background audio visualizer) from
+    // the limiter, or from each voice gain when no limiter is available.
+    const analysisTap = getStereoAnalysisTap(this.context);
+    if (analysisTap) {
+      if (this.limiter) {
+        this.limiter.connect(analysisTap.input);
+      } else {
+        for (const gainNode of [
+          this.mainGain,
+          this.otherGain,
+          this.pinkGain,
+          this.goldGain,
+          ...this.octupleChannels.map((channel) => channel.gainNode),
+        ]) {
+          gainNode.connect(analysisTap.input);
+        }
+      }
+    }
     this.applyGains();
     this.applyPans();
   }

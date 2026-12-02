@@ -5250,3 +5250,13 @@ body.theme-light .viz-bpm.is-bpm-changed {
     transition: none;
   }
 }
+
+/* Fixed full-viewport audio visualizer drawn behind all page content. */
+.audio-visualizer {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: -1;
+  pointer-events: none;
+}
