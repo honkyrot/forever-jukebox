@@ -62,6 +62,7 @@ _GENERIC_ARTIST_TOKENS = {
 
 _TIER_RANK = {
     "exact": 0,
+    "likely": 1,
     "close": 1,
     "version": 2,
     "related": 3,
@@ -72,6 +73,16 @@ _LYRICS_TYPE_RANK = {
     "Line": 1,
     "Static": 2,
 }
+
+_SPOTIFY_URL_RE = re.compile(
+    r"(?:https?://)?(?:open\.)?spotify\.com/(?:intl-[^/]+/)?track/([A-Za-z0-9]{22})(?:[/?#]|$)",
+    re.IGNORECASE,
+)
+_SPOTIFY_URI_RE = re.compile(r"^spotify:track:([A-Za-z0-9]{22})$", re.IGNORECASE)
+_APPLE_MUSIC_URL_RE = re.compile(r"(?:https?://)?music\.apple\.com/", re.IGNORECASE)
+_APPLE_TRACK_PARAM_RE = re.compile(r"[?&]i=(\d{4,20})(?:&|#|$)")
+_APPLE_TRAILING_ID_RE = re.compile(r"/(\d{4,20})(?:[?#]|$)")
+_RAW_TRACK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 
 
 def get_spicy_lyrics_api_key() -> str | None:
@@ -551,6 +562,34 @@ def _run_track_search(
     return results if isinstance(results, list) else []
 
 
+def extract_spicy_track_id(raw: str) -> str | None:
+    """Extract a Spicy-compatible Spotify ID, Apple Music ID, or ISRC from a URL, URI, or raw ID."""
+    value = raw.strip()
+    if not value:
+        return None
+
+    spotify_match = _SPOTIFY_URL_RE.search(value)
+    if spotify_match:
+        return spotify_match.group(1)
+
+    uri_match = _SPOTIFY_URI_RE.match(value)
+    if uri_match:
+        return uri_match.group(1)
+
+    if _APPLE_MUSIC_URL_RE.search(value):
+        param_match = _APPLE_TRACK_PARAM_RE.search(value)
+        if param_match:
+            return param_match.group(1)
+        path_match = _APPLE_TRAILING_ID_RE.search(value)
+        if path_match:
+            return path_match.group(1)
+        return None
+
+    if _RAW_TRACK_ID_RE.match(value):
+        return value
+    return None
+
+
 def search_spicy_tracks(
     api_key: str,
     *,
@@ -558,7 +597,7 @@ def search_spicy_tracks(
     artist: str | None,
     duration: float | None = None,
     youtube_id: str | None = None,
-    limit: int = 5,
+    limit: int = 10,
 ) -> list[dict[str, Any]]:
     """Search Spicy Lyrics tracks using structured fields, then query fallbacks with verification."""
     raw_title = (title or "").strip()
@@ -610,6 +649,129 @@ def search_spicy_tracks(
     return ranked
 
 
+def search_spicy_tracks_manual(
+    api_key: str,
+    *,
+    q: str | None = None,
+    title: str | None = None,
+    artist: str | None = None,
+    duration: float | None = None,
+    limit: int = 10,
+    probe: bool = True,
+    max_probe: int = 5,
+) -> list[dict[str, Any]]:
+    """Run an unfiltered Spicy Lyrics search for manual selection and optionally probe sync types."""
+    clean_q = (q or "").strip()
+    clean_title = (title or "").strip()
+    clean_artist = (artist or "").strip()
+    if not clean_q and not clean_title and not clean_artist:
+        return []
+
+    params: dict[str, Any] = {"limit": max(1, min(20, int(limit)))}
+    # Spicy Lyrics search rejects requests that combine `q` with `title`/`artist`.
+    if clean_title or clean_artist:
+        if clean_title:
+            params["title"] = clean_title
+        if clean_artist:
+            params["artist"] = clean_artist
+    else:
+        params["q"] = clean_q
+
+    if duration is not None and duration > 0:
+        params["duration"] = round(duration, 3)
+
+    raw_results = _run_track_search(api_key, params)
+    # Fall back to free-text `q` if structured search returned nothing.
+    if not raw_results and (clean_title or clean_artist):
+        fallback_q = clean_q or " ".join(part for part in (clean_title, clean_artist) if part).strip()
+        if fallback_q:
+            fallback_params: dict[str, Any] = {"q": fallback_q, "limit": params["limit"]}
+            if duration is not None and duration > 0:
+                fallback_params["duration"] = round(duration, 3)
+            raw_results = _run_track_search(api_key, fallback_params)
+
+    flattened: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in raw_results:
+        if not isinstance(item, dict):
+            continue
+        item_id = item.get("id")
+        if not isinstance(item_id, str) or not item_id.strip():
+            continue
+        cid = item_id.strip()
+        artists = item.get("artists")
+        artists_list = (
+            [str(a).strip() for a in artists if isinstance(a, str) and a.strip()]
+            if isinstance(artists, list)
+            else []
+        )
+        artist_str = ", ".join(artists_list) if artists_list else None
+        item_title = item.get("title") if isinstance(item.get("title"), str) else None
+        item_album = item.get("album") if isinstance(item.get("album"), str) else None
+        item_dur = item.get("duration")
+        parsed_dur = float(item_dur) if isinstance(item_dur, (int, float)) else None
+        tier = str(item.get("tier")).strip() if item.get("tier") else None
+
+        if cid not in seen_ids:
+            seen_ids.add(cid)
+            flattened.append(
+                {
+                    "id": cid,
+                    "title": item_title,
+                    "artist": artist_str,
+                    "album": item_album,
+                    "duration": parsed_dur,
+                    "tier": tier,
+                    "is_variant": False,
+                    "lyrics_type": None,
+                    "lyrics_source": None,
+                }
+            )
+
+        variants = item.get("variants")
+        if isinstance(variants, list):
+            for variant in variants:
+                if not isinstance(variant, dict):
+                    continue
+                var_id = variant.get("id")
+                if not isinstance(var_id, str) or not var_id.strip():
+                    continue
+                vcid = var_id.strip()
+                if vcid in seen_ids:
+                    continue
+                seen_ids.add(vcid)
+                var_dur = variant.get("duration")
+                var_album = variant.get("album") if isinstance(variant.get("album"), str) else item_album
+                flattened.append(
+                    {
+                        "id": vcid,
+                        "title": item_title,
+                        "artist": artist_str,
+                        "album": var_album,
+                        "duration": float(var_dur) if isinstance(var_dur, (int, float)) else parsed_dur,
+                        "tier": tier,
+                        "is_variant": True,
+                        "lyrics_type": None,
+                        "lyrics_source": None,
+                    }
+                )
+
+    if probe and max_probe > 0:
+        for entry in flattened[:max_probe]:
+            try:
+                body = fetch_spicy_lyrics(api_key, entry["id"])
+            except Exception:
+                # Stop probing on upstream errors/rate limits so search results still return.
+                break
+            if isinstance(body, dict):
+                raw_type = body.get("Type")
+                raw_source = body.get("source")
+                entry["lyrics_type"] = str(raw_type) if isinstance(raw_type, str) and raw_type else None
+                entry["lyrics_source"] = str(raw_source) if isinstance(raw_source, str) and raw_source else None
+
+    return flattened
+
+
 def fetch_spicy_lyrics(api_key: str, track_id: str) -> dict[str, Any] | None:
     """Fetch lyrics for a Spotify/Apple/ISRC track ID; returns Body dict or None on 404."""
     response = get_client().get(
@@ -651,19 +813,20 @@ def resolve_track_lyrics(
         duration=duration,
         youtube_id=youtube_id,
     )
-    # Probe top candidates within the best matching tier so a Syllable-timed
-    # release (with Background vocals) beats a Line-timed release.
-    best_match: tuple[tuple[int, int, int, float], dict[str, Any], dict[str, Any]] | None = None
-    for candidate in candidates[:4]:
+    # Probe top candidates within the best matching tier bucket (treating exact
+    # and likely together) so a Syllable-timed release beats a Line-timed release.
+    best_match: tuple[tuple[int, int, int, int, float], dict[str, Any], dict[str, Any]] | None = None
+    for candidate in candidates[:8]:
         tier_score = int(candidate.get("tier_score", 4))
+        tier_bucket = 0 if tier_score <= 1 else tier_score
         raw_dur_diff = candidate.get("dur_diff")
         dur_diff_val = float(raw_dur_diff) if raw_dur_diff is not None else 0.0
 
         if best_match is not None:
-            if tier_score > best_match[0][0]:
+            if tier_bucket > best_match[0][0]:
                 break
             if duration is not None and raw_dur_diff is not None:
-                if dur_diff_val > max(10.0, best_match[0][3] + 6.0):
+                if dur_diff_val > max(10.0, best_match[0][4] + 6.0):
                     continue
 
         track_id = str(candidate["id"])
@@ -673,11 +836,15 @@ def resolve_track_lyrics(
 
         type_rank = _LYRICS_TYPE_RANK.get(str(body.get("Type") or ""), 3)
         source_rank = 0 if body.get("source") == "spicy_lyrics" else 1
-        score = (tier_score, type_rank, source_rank, dur_diff_val)
+        score = (tier_bucket, type_rank, source_rank, tier_score, dur_diff_val)
         if best_match is None or score < best_match[0]:
             best_match = (score, candidate, body)
 
-        if type_rank == 0 and (duration is None or raw_dur_diff is None or dur_diff_val <= 3.0):
+        if (
+            tier_score == 0
+            and type_rank == 0
+            and (duration is None or raw_dur_diff is None or dur_diff_val <= 3.0)
+        ):
             break
 
     if best_match is not None:

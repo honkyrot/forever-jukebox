@@ -12,6 +12,8 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 from api import lyrics as lyrics_service
+from api import lyrics_import
+from api.models import LyricsManualRequest
 from api.routes import config as config_route
 from api.routes import lyrics as lyrics_route
 from api.storage import LocalStore
@@ -623,6 +625,132 @@ class LyricsResolutionTests(unittest.TestCase):
         self.assertEqual(calls[1]["artist"], "Hourhand")
         self.assertEqual(calls[1]["title"], "Suzie")
 
+    def test_prefers_likely_syllable_release_over_exact_line_release_but_stops_before_version(self) -> None:
+        fetched: list[str] = []
+
+        def handler(url: str, params, headers):
+            if url.endswith("/tracks/search"):
+                return _FakeResponse(
+                    200,
+                    {
+                        "Body": {
+                            "results": [
+                                {
+                                    "id": "exact-line-id",
+                                    "title": "Children of the City",
+                                    "artists": ["Mili"],
+                                    "duration": 234.0,
+                                    "tier": "exact",
+                                    "variants": [],
+                                },
+                                {
+                                    "id": "likely-syllable-id",
+                                    "title": "Children of the City",
+                                    "artists": ["Mili"],
+                                    "duration": 234.5,
+                                    "tier": "likely",
+                                    "variants": [],
+                                },
+                                {
+                                    "id": "version-syllable-id",
+                                    "title": "Children of the City - Remix",
+                                    "artists": ["Mili"],
+                                    "duration": 234.0,
+                                    "tier": "version",
+                                    "variants": [],
+                                },
+                            ]
+                        }
+                    },
+                )
+            track_id = url.rsplit("/", 1)[-1]
+            fetched.append(track_id)
+            if track_id == "exact-line-id":
+                return _FakeResponse(
+                    200,
+                    {"Body": {"Type": "Line", "source": "apple_music", "Content": []}},
+                )
+            if track_id == "likely-syllable-id":
+                return _FakeResponse(
+                    200,
+                    {"Body": {"Type": "Syllable", "source": "spicy_lyrics", "Content": []}},
+                )
+            raise AssertionError(f"Should not probe version tier candidate {track_id}")
+
+        fake_client = _FakeHttpClient(handler)
+        with patch.object(lyrics_service, "get_client", return_value=fake_client):
+            result = lyrics_service.resolve_track_lyrics(
+                "sl_pk_secret",
+                title="Children of the City",
+                artist="Mili",
+                duration=234.0,
+            )
+
+        self.assertEqual(result["status"], "found")
+        self.assertEqual(result["track_id"], "likely-syllable-id")
+        self.assertEqual(result["lyrics"]["Type"], "Syllable")
+        self.assertEqual(fetched, ["exact-line-id", "likely-syllable-id"])
+
+    def test_extract_spicy_track_id_and_manual_search(self) -> None:
+        self.assertEqual(
+            lyrics_service.extract_spicy_track_id("https://open.spotify.com/track/0QB80KYr6gfXcWg5keXib7?si=abc"),
+            "0QB80KYr6gfXcWg5keXib7",
+        )
+        self.assertEqual(
+            lyrics_service.extract_spicy_track_id("spotify:track:4EV1pJk6mIUCl44Mx7zaeA"),
+            "4EV1pJk6mIUCl44Mx7zaeA",
+        )
+        self.assertEqual(
+            lyrics_service.extract_spicy_track_id("https://music.apple.com/us/album/children-of-the-city/1591469599?i=1591469850"),
+            "1591469850",
+        )
+        self.assertEqual(lyrics_service.extract_spicy_track_id("TCJPQ2110393"), "TCJPQ2110393")
+        self.assertIsNone(lyrics_service.extract_spicy_track_id("https://example.com/bad/url"))
+
+        def handler(url: str, params, headers):
+            if url.endswith("/tracks/search"):
+                return _FakeResponse(
+                    200,
+                    {
+                        "Body": {
+                            "results": [
+                                {
+                                    "id": "main-1",
+                                    "title": "Children of the City",
+                                    "artists": ["Mili"],
+                                    "album": "To Kill a Living Book",
+                                    "duration": 234.0,
+                                    "tier": "exact",
+                                    "variants": [
+                                        {"id": "var-1", "album": "Single", "duration": 234.5}
+                                    ],
+                                }
+                            ]
+                        }
+                    },
+                )
+            tid = url.rsplit("/", 1)[-1]
+            if tid == "main-1":
+                return _FakeResponse(200, {"Body": {"Type": "Line", "source": "apple_music", "Content": []}})
+            return _FakeResponse(200, {"Body": {"Type": "Syllable", "source": "spicy_lyrics", "Content": []}})
+
+        fake_client = _FakeHttpClient(handler)
+        with patch.object(lyrics_service, "get_client", return_value=fake_client):
+            items = lyrics_service.search_spicy_tracks_manual(
+                "sl_pk_secret",
+                title="Children of the City",
+                artist="Mili",
+                probe=True,
+            )
+
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["id"], "main-1")
+        self.assertEqual(items[0]["lyrics_type"], "Line")
+        self.assertFalse(items[0]["is_variant"])
+        self.assertEqual(items[1]["id"], "var-1")
+        self.assertEqual(items[1]["lyrics_type"], "Syllable")
+        self.assertTrue(items[1]["is_variant"])
+
 
 class LyricsRouteCacheTests(unittest.TestCase):
     def test_returns_503_when_key_missing(self) -> None:
@@ -793,6 +921,163 @@ class LyricsRouteCacheTests(unittest.TestCase):
                 res = json.loads(lyrics_route.get_job_lyrics("job-ren", refresh=False, duration=180.0).body)
                 self.assertEqual(res["track_id"], "new-id")
                 self.assertEqual(resolve_calls, 1)
+
+    def test_stateless_manual_search_and_resolve_routes(self) -> None:
+        fetch_calls: list[str] = []
+
+        def fake_fetch(_key: str, track_id: str):
+            fetch_calls.append(track_id)
+            return {
+                "Type": "Syllable",
+                "source": "spicy_lyrics",
+                "id": track_id,
+                "Content": [],
+            }
+
+        def fake_manual_search(api_key: str, **kwargs):
+            return [
+                {
+                    "id": "syl-1",
+                    "title": "Children of the City",
+                    "artist": "Mili",
+                    "album": "Single",
+                    "duration": 234.0,
+                    "tier": "exact",
+                    "is_variant": False,
+                    "lyrics_type": "Syllable",
+                    "lyrics_source": "spicy_lyrics",
+                }
+            ]
+
+        with (
+            patch.dict(os.environ, {"SPICY_LYRICS_CLIENT_KEY": "sl_pk_secret"}, clear=True),
+            patch.object(lyrics_route, "fetch_spicy_lyrics", side_effect=fake_fetch),
+            patch.object(lyrics_route, "search_spicy_tracks_manual", side_effect=fake_manual_search),
+            patch.object(lyrics_route, "get_store", side_effect=AssertionError("Manual routes must stay stateless")),
+        ):
+            search_res = json.loads(
+                lyrics_route.search_lyrics_candidates(
+                    q=None,
+                    title="Children of the City",
+                    artist="Mili",
+                    duration=None,
+                    limit=10,
+                    probe=True,
+                ).body
+            )
+            self.assertEqual(len(search_res["items"]), 1)
+            self.assertEqual(search_res["items"][0]["lyrics_type"], "Syllable")
+
+            # Resolve by Spotify URL without writing to server storage.
+            pinned = json.loads(
+                lyrics_route.resolve_manual_lyrics(
+                    LyricsManualRequest(
+                        track_id="https://open.spotify.com/track/0QB80KYr6gfXcWg5keXib7",
+                        matched_title="Children of the City",
+                        matched_artist="Mili",
+                    )
+                ).body
+            )
+            self.assertEqual(pinned["status"], "found")
+            self.assertEqual(pinned["track_id"], "0QB80KYr6gfXcWg5keXib7")
+            self.assertEqual(pinned["lyrics"]["Type"], "Syllable")
+            self.assertEqual(fetch_calls, ["0QB80KYr6gfXcWg5keXib7"])
+
+            # Parse imported Enhanced LRC statelessly.
+            imported = json.loads(
+                lyrics_route.resolve_manual_lyrics(
+                    LyricsManualRequest(
+                        content="[00:01.00]<00:01.00>Sleep <00:01.50>now\n",
+                        format="lrc",
+                    )
+                ).body
+            )
+            self.assertEqual(imported["status"], "found")
+            self.assertIsNone(imported["track_id"])
+            self.assertEqual(imported["lyrics"]["Type"], "Syllable")
+            self.assertEqual(imported["lyrics"]["source"], "manual")
+
+            # Reject missing/both inputs with 400 and oversized payload with 413.
+            with self.assertRaises(HTTPException) as bad_req:
+                lyrics_route.resolve_manual_lyrics(LyricsManualRequest())
+            self.assertEqual(bad_req.exception.status_code, 400)
+
+            with self.assertRaises(HTTPException) as too_big:
+                lyrics_route.resolve_manual_lyrics(
+                    LyricsManualRequest(
+                        content="x" * (lyrics_import.MAX_MANUAL_LYRICS_BYTES + 1),
+                        format="text",
+                    )
+                )
+            self.assertEqual(too_big.exception.status_code, 413)
+
+
+class ManualLyricsParserTests(unittest.TestCase):
+    def test_parses_syllable_ttml_with_spacing_bg_and_dual_agent(self) -> None:
+        ttml = """<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+  <head>
+    <metadata>
+      <ttm:agent type="person" xml:id="v1"/>
+      <ttm:agent type="person" xml:id="v2"/>
+      <songwriter>Cassie Wei</songwriter>
+    </metadata>
+  </head>
+  <body>
+    <div>
+      <p begin="00:01.000" end="00:03.500" ttm:agent="v1">
+        <span begin="1.000" end="1.400">Chil</span><span begin="1.400" end="1.900">dren</span> <span begin="2.000" end="2.500">now</span>
+        <span ttm:role="x-bg"><span begin="2.600" end="3.400">(hey)</span></span>
+        <span ttm:role="x-roman">Kodomo</span>
+      </p>
+      <p begin="4.000" end="5.000" ttm:agent="v2">
+        <span begin="4.000" end="5.000">Reply</span>
+      </p>
+    </div>
+  </body>
+</tt>"""
+        parsed = lyrics_import.parse_manual_lyrics(ttml)
+        self.assertEqual(parsed["Type"], "Syllable")
+        self.assertEqual(parsed["source"], "manual")
+        self.assertEqual(parsed["SongWriters"], ["Cassie Wei"])
+        self.assertTrue(parsed["HasTransliterations"])
+        first = parsed["Content"][0]
+        self.assertFalse(first["OppositeAligned"])
+        syls = first["Lead"]["Syllables"]
+        self.assertEqual([s["Text"] for s in syls], ["Chil", "dren", "now"])
+        self.assertEqual([s["IsPartOfWord"] for s in syls], [True, False, False])
+        self.assertEqual(first["Lead"]["TransliteratedText"], "Kodomo")
+        self.assertEqual(first["Background"][0]["Syllables"][0]["Text"], "hey")
+        self.assertTrue(parsed["Content"][1]["OppositeAligned"])
+
+    def test_rejects_ttml_doctype_and_parses_enhanced_lrc_and_plain_text(self) -> None:
+        with self.assertRaises(ValueError):
+            lyrics_import.parse_manual_lyrics("<!DOCTYPE tt><tt><body><p>Hi</p></body></tt>", fmt="ttml")
+
+        elrc = """[au:Cassie Wei]
+[offset:500]
+[00:02.00]<00:02.00>To<00:02.40>tal <00:03.00>800<00:03.50>
+"""
+        parsed_elrc = lyrics_import.parse_manual_lyrics(elrc)
+        self.assertEqual(parsed_elrc["Type"], "Syllable")
+        self.assertEqual(parsed_elrc["SongWriters"], ["Cassie Wei"])
+        syls = parsed_elrc["Content"][0]["Lead"]["Syllables"]
+        self.assertEqual([s["Text"] for s in syls], ["To", "tal", "800"])
+        self.assertEqual([s["IsPartOfWord"] for s in syls], [True, False, False])
+        self.assertAlmostEqual(syls[0]["StartTime"], 1.5, places=3)
+
+        line_lrc = "[00:01.00][00:10.00]Repeated line\n"
+        parsed_lrc = lyrics_import.parse_manual_lyrics(line_lrc)
+        self.assertEqual(parsed_lrc["Type"], "Line")
+        self.assertEqual(len(parsed_lrc["Content"]), 2)
+
+        plain = lyrics_import.parse_manual_lyrics("Line one\nLine two")
+        self.assertEqual(plain["Type"], "Static")
+        self.assertEqual([item["Text"] for item in plain["Lines"]], ["Line one", "Line two"])
+
+        spicy_json = lyrics_import.parse_manual_lyrics('{"Body":{"Type":"Line","Content":[{"Type":"Vocal","Text":"Yo","StartTime":1,"EndTime":2}]}}')
+        self.assertEqual(spicy_json["Type"], "Line")
+        self.assertEqual(spicy_json["source"], "manual")
 
 
 if __name__ == "__main__":

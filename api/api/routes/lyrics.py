@@ -11,11 +11,15 @@ from fastapi.responses import JSONResponse
 from ..db import get_job
 from ..lyrics import (
     LYRICS_MATCH_VERSION,
+    extract_spicy_track_id,
+    fetch_spicy_lyrics,
     get_spicy_lyrics_api_key,
     resolve_track_lyrics,
+    search_spicy_tracks_manual,
     verify_cached_lyrics_match,
 )
-from ..models import LyricsResponse
+from ..lyrics_import import MAX_MANUAL_LYRICS_BYTES, parse_manual_lyrics
+from ..models import LyricsManualRequest, LyricsResponse, LyricsSearchResponse
 from ..paths import DB_PATH, STORAGE_ROOT
 from ..route_responses import error_responses
 from ..storage import get_store
@@ -77,6 +81,111 @@ def _cache_matches_job_metadata(cached: dict[str, Any], job: Any) -> bool:
     job_title = (getattr(job, "track_title", None) or "").strip()
     job_artist = (getattr(job, "track_artist", None) or "").strip()
     return cached_title == job_title and cached_artist == job_artist
+
+
+# Register /api/lyrics/search and /api/lyrics/manual before /api/lyrics/{job_id}
+# so static segments are never parsed as a job_id.
+@router.get("/api/lyrics/search", responses=error_responses(400, 502, 503))
+def search_lyrics_candidates(
+    q: str | None = Query(None),
+    title: str | None = Query(None),
+    artist: str | None = Query(None),
+    duration: float | None = Query(None, ge=0),
+    limit: int = Query(10, ge=1, le=20),
+    probe: bool = Query(True),
+) -> JSONResponse:
+    """Search Spicy Lyrics candidates for manual track selection."""
+    api_key = get_spicy_lyrics_api_key()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="Lyrics service is not configured")
+
+    if not any((val or "").strip() for val in (q, title, artist)):
+        raise HTTPException(status_code=400, detail="Provide q, title, or artist to search")
+
+    try:
+        items = search_spicy_tracks_manual(
+            api_key,
+            q=q,
+            title=title,
+            artist=artist,
+            duration=duration,
+            limit=limit,
+            probe=probe,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return JSONResponse(LyricsSearchResponse(items=items).model_dump(), status_code=200)
+
+
+@router.post("/api/lyrics/manual", responses=error_responses(400, 404, 413, 502, 503))
+def resolve_manual_lyrics(payload: LyricsManualRequest) -> JSONResponse:
+    """Statelessly resolve a manual Spicy Lyrics track ID or parse imported TTML/LRC/JSON/text lyrics."""
+    raw_track_id = (payload.track_id or "").strip()
+    raw_content = payload.content if payload.content is not None else ""
+    has_track_id = bool(raw_track_id)
+    has_content = bool(raw_content.strip())
+
+    if has_track_id == has_content:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide either track_id or content (not both)",
+        )
+
+    matched_title = (payload.matched_title or "").strip() or None
+    matched_artist = (payload.matched_artist or "").strip() or None
+
+    if has_track_id:
+        api_key = get_spicy_lyrics_api_key()
+        if not api_key:
+            raise HTTPException(status_code=503, detail="Lyrics service is not configured")
+        extracted_id = extract_spicy_track_id(raw_track_id)
+        if not extracted_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid Spotify, Apple Music, or ISRC track identifier",
+            )
+        try:
+            body = fetch_spicy_lyrics(api_key, extracted_id)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if not isinstance(body, dict):
+            raise HTTPException(
+                status_code=404,
+                detail="No lyrics found on Spicy Lyrics for that track ID",
+            )
+        resolved_id = (
+            body.get("id").strip()
+            if isinstance(body.get("id"), str) and body.get("id").strip()
+            else extracted_id
+        )
+        response = LyricsResponse(
+            status="found",
+            track_id=resolved_id,
+            matched_title=matched_title,
+            matched_artist=matched_artist,
+            matched_duration=payload.matched_duration,
+            lyrics=body,
+        )
+        return JSONResponse(response.model_dump(), status_code=200)
+
+    if len(raw_content.encode("utf-8")) > MAX_MANUAL_LYRICS_BYTES:
+        raise HTTPException(status_code=413, detail="Lyrics payload exceeds 2 MB limit")
+
+    try:
+        parsed_body = parse_manual_lyrics(raw_content, fmt=payload.format)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    response = LyricsResponse(
+        status="found",
+        track_id=None,
+        matched_title=matched_title,
+        matched_artist=matched_artist,
+        matched_duration=payload.matched_duration,
+        lyrics=parsed_body,
+    )
+    return JSONResponse(response.model_dump(), status_code=200)
 
 
 @router.get("/api/lyrics/{job_id}", responses=error_responses(404, 502, 503))

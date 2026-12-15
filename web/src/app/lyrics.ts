@@ -3,13 +3,19 @@ import {
   normalizeSpicyLyrics,
   type NormalizedLyrics,
 } from "@forever-jukebox/shared/lyrics";
-import { fetchJobLyrics } from "./api";
+import {
+  fetchJobLyrics,
+  resolveManualLyrics,
+  type LyricsApiResponse,
+  type LyricsManualPayload,
+} from "./api";
 import { getCurrentTrackId, useAppStore } from "./store";
 
 const LYRICS_KARAOKE_STORAGE_KEY = "fj-lyrics-karaoke-enabled";
 const LYRICS_PANEL_STORAGE_KEY = "fj-lyrics-panel-open";
 const LYRICS_ROMANIZATION_STORAGE_KEY = "fj-lyrics-romanization-enabled";
 const LYRICS_OFFSETS_STORAGE_KEY = "fj-lyrics-offsets";
+export const LYRICS_OVERRIDES_STORAGE_KEY = "fj-lyrics-overrides";
 
 export const MIN_LYRICS_OFFSET_SEC = -30;
 export const MAX_LYRICS_OFFSET_SEC = 30;
@@ -168,6 +174,153 @@ export function storeLyricsOffsetForTrack(
   }
 }
 
+export type StoredLyricsOverride = {
+  mode: "spicy_manual" | "import";
+  trackId: string | null;
+  matchedTitle?: string | null;
+  matchedArtist?: string | null;
+  matchedDuration?: number | null;
+  lyrics: unknown;
+  updatedAt: number;
+};
+
+function isValidStoredOverride(value: unknown): value is StoredLyricsOverride {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  if (record.mode !== "spicy_manual" && record.mode !== "import") {
+    return false;
+  }
+  if (typeof record.lyrics !== "object" || record.lyrics === null) {
+    return false;
+  }
+  return typeof record.updatedAt === "number" && Number.isFinite(record.updatedAt);
+}
+
+function readOverridesMap(): Record<string, StoredLyricsOverride> {
+  if (typeof localStorage === "undefined") {
+    return {};
+  }
+  try {
+    const raw = localStorage.getItem(LYRICS_OVERRIDES_STORAGE_KEY);
+    if (!raw) {
+      return {};
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const result: Record<string, StoredLyricsOverride> = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (isValidStoredOverride(val)) {
+        result[key] = val;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function writeOverridesMap(map: Record<string, StoredLyricsOverride>): boolean {
+  if (typeof localStorage === "undefined") {
+    return true;
+  }
+  try {
+    localStorage.setItem(LYRICS_OVERRIDES_STORAGE_KEY, JSON.stringify(map));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveOverrideKeys(
+  trackId: string | null | undefined,
+  fallbackId?: string | null,
+): string[] {
+  const keys: string[] = [];
+  if (trackId) {
+    keys.push(trackId);
+  }
+  if (fallbackId && fallbackId !== trackId) {
+    keys.push(fallbackId);
+  }
+  return keys;
+}
+
+/**
+ * Reads a locally persisted manual lyrics override for the given track or job ID.
+ */
+export function resolveStoredLyricsOverrideForTrack(
+  trackId: string | null | undefined,
+  fallbackId?: string | null,
+): StoredLyricsOverride | null {
+  const keys = resolveOverrideKeys(trackId, fallbackId);
+  if (keys.length === 0) {
+    return null;
+  }
+  const map = readOverridesMap();
+  for (const key of keys) {
+    if (map[key]) {
+      return map[key];
+    }
+  }
+  return null;
+}
+
+/**
+ * Persists a manual lyrics override locally in browser storage, evicting older entries if quota is tight.
+ */
+export function storeLyricsOverrideForTrack(
+  trackId: string | null | undefined,
+  override: StoredLyricsOverride,
+): void {
+  if (typeof localStorage === "undefined" || !trackId) {
+    return;
+  }
+  const map = readOverridesMap();
+  map[trackId] = override;
+  if (writeOverridesMap(map)) {
+    return;
+  }
+  // Evict oldest overrides on quota pressure while keeping the newly applied entry.
+  const otherEntries = Object.entries(map)
+    .filter(([key]) => key !== trackId)
+    .sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+  for (const [oldKey] of otherEntries) {
+    delete map[oldKey];
+    if (writeOverridesMap(map)) {
+      return;
+    }
+  }
+  throw new Error("Unable to save lyrics override in browser storage");
+}
+
+/**
+ * Removes locally stored manual lyrics overrides for the given track or job ID.
+ */
+export function clearStoredLyricsOverrideForTrack(
+  trackId: string | null | undefined,
+  fallbackId?: string | null,
+): void {
+  const keys = resolveOverrideKeys(trackId, fallbackId);
+  if (typeof localStorage === "undefined" || keys.length === 0) {
+    return;
+  }
+  const map = readOverridesMap();
+  let changed = false;
+  for (const key of keys) {
+    if (key in map) {
+      delete map[key];
+      changed = true;
+    }
+  }
+  if (changed) {
+    writeOverridesMap(map);
+  }
+}
+
 /**
  * Aborts any in-flight lyrics lookup and clears track lyrics state.
  */
@@ -179,6 +332,8 @@ export function clearTrackLyrics(): void {
     lyricsStatus: "idle",
     lyricsData: null,
     lyricsJobId: null,
+    lyricsManualOverride: false,
+    lyricsManualModalOpen: false,
   });
 }
 
@@ -210,8 +365,49 @@ function canFetchLyricsNow(state = useAppStore.getState()): boolean {
 }
 
 /**
- * Fetches and normalizes lyrics for the active single-track Jukebox job.
- * Deduplicates already-loaded jobs unless `refresh` is explicitly requested.
+ * Applies a backend lyrics API response to store state and returns the normalized payload.
+ */
+function applyLyricsResponse(
+  jobId: string,
+  response: LyricsApiResponse,
+  manualOverride = false,
+): NormalizedLyrics | null {
+  if (response.status !== "found" || !response.lyrics) {
+    useAppStore.setState({
+      lyricsStatus: "not_found",
+      lyricsData: null,
+      lyricsJobId: jobId,
+      lyricsManualOverride: false,
+    });
+    return null;
+  }
+  const normalized = normalizeSpicyLyrics(response.lyrics);
+  if (!normalized || normalized.lines.length === 0) {
+    useAppStore.setState({
+      lyricsStatus: "not_found",
+      lyricsData: null,
+      lyricsJobId: jobId,
+      lyricsManualOverride: false,
+    });
+    return null;
+  }
+  const enriched: NormalizedLyrics = {
+    ...normalized,
+    ...(response.matched_title ? { title: response.matched_title } : {}),
+    ...(response.matched_artist ? { artist: response.matched_artist } : {}),
+  };
+  useAppStore.setState({
+    lyricsStatus: "loaded",
+    lyricsData: enriched,
+    lyricsJobId: jobId,
+    lyricsManualOverride: manualOverride,
+  });
+  return enriched;
+}
+
+/**
+ * Fetches and normalizes lyrics for the active single-track Jukebox job,
+ * preferring any browser-local manual override before querying the server cache.
  */
 export async function loadLyricsForCurrentTrack(options?: {
   refresh?: boolean;
@@ -225,12 +421,38 @@ export async function loadLyricsForCurrentTrack(options?: {
     return null;
   }
   const refresh = Boolean(options?.refresh);
+  const trackKey = getCurrentTrackId() || jobId;
+  const localOverride = resolveStoredLyricsOverrideForTrack(trackKey, jobId);
+
   if (
     !refresh &&
     state.lyricsJobId === jobId &&
     (state.lyricsStatus === "loaded" || state.lyricsStatus === "not_found")
   ) {
     return state.lyricsData;
+  }
+
+  // Apply browser-local manual overrides immediately unless refreshing a pinned Spicy ID.
+  if (localOverride && (!refresh || localOverride.mode === "import")) {
+    lyricsAbortController?.abort();
+    lyricsAbortController = null;
+    lyricsFetchGeneration += 1;
+    const applied = applyLyricsResponse(
+      jobId,
+      {
+        status: "found",
+        track_id: localOverride.trackId,
+        matched_title: localOverride.matchedTitle,
+        matched_artist: localOverride.matchedArtist,
+        matched_duration: localOverride.matchedDuration,
+        lyrics: localOverride.lyrics,
+      },
+      true,
+    );
+    if (applied) {
+      return applied;
+    }
+    clearStoredLyricsOverrideForTrack(trackKey, jobId);
   }
 
   lyricsAbortController?.abort();
@@ -245,6 +467,28 @@ export async function loadLyricsForCurrentTrack(options?: {
   });
 
   try {
+    if (refresh && localOverride?.mode === "spicy_manual" && localOverride.trackId) {
+      const refreshed = await resolveManualLyrics({
+        track_id: localOverride.trackId,
+        matched_title: localOverride.matchedTitle,
+        matched_artist: localOverride.matchedArtist,
+        matched_duration: localOverride.matchedDuration,
+      });
+      if (controller.signal.aborted || generation !== lyricsFetchGeneration) {
+        return null;
+      }
+      const normalized = applyLyricsResponse(jobId, refreshed, true);
+      if (normalized && refreshed.lyrics) {
+        storeLyricsOverrideForTrack(trackKey, {
+          ...localOverride,
+          trackId: refreshed.track_id ?? localOverride.trackId,
+          lyrics: refreshed.lyrics,
+          updatedAt: Date.now(),
+        });
+      }
+      return normalized;
+    }
+
     const response = await fetchJobLyrics(jobId, {
       signal: controller.signal,
       refresh,
@@ -253,34 +497,7 @@ export async function loadLyricsForCurrentTrack(options?: {
     if (controller.signal.aborted || generation !== lyricsFetchGeneration) {
       return null;
     }
-    if (response.status !== "found" || !response.lyrics) {
-      useAppStore.setState({
-        lyricsStatus: "not_found",
-        lyricsData: null,
-        lyricsJobId: jobId,
-      });
-      return null;
-    }
-    const normalized = normalizeSpicyLyrics(response.lyrics);
-    if (!normalized || normalized.lines.length === 0) {
-      useAppStore.setState({
-        lyricsStatus: "not_found",
-        lyricsData: null,
-        lyricsJobId: jobId,
-      });
-      return null;
-    }
-    const enriched: NormalizedLyrics = {
-      ...normalized,
-      ...(response.matched_title ? { title: response.matched_title } : {}),
-      ...(response.matched_artist ? { artist: response.matched_artist } : {}),
-    };
-    useAppStore.setState({
-      lyricsStatus: "loaded",
-      lyricsData: enriched,
-      lyricsJobId: jobId,
-    });
-    return enriched;
+    return applyLyricsResponse(jobId, response, false);
   } catch (err) {
     if (controller.signal.aborted || generation !== lyricsFetchGeneration) {
       return null;
@@ -297,6 +514,70 @@ export async function loadLyricsForCurrentTrack(options?: {
       lyricsAbortController = null;
     }
   }
+}
+
+/**
+ * Resolves a manual Spicy Lyrics ID or imported payload via the stateless API
+ * and persists the resulting lyrics locally in browser storage for this track.
+ */
+export async function applyManualLyricsOverride(
+  payload: LyricsManualPayload,
+): Promise<NormalizedLyrics | null> {
+  const state = useAppStore.getState();
+  const jobId = state.lastJobId;
+  const trackKey = getCurrentTrackId() || jobId;
+  if (!jobId || !trackKey) {
+    throw new Error("No active track loaded");
+  }
+  lyricsFetchGeneration += 1;
+  lyricsAbortController?.abort();
+  lyricsAbortController = null;
+
+  const response = await resolveManualLyrics(payload);
+  if (useAppStore.getState().lastJobId !== jobId) {
+    return null;
+  }
+  const normalizedCheck = response.lyrics
+    ? normalizeSpicyLyrics(response.lyrics)
+    : null;
+  if (
+    response.status !== "found" ||
+    !response.lyrics ||
+    !normalizedCheck ||
+    normalizedCheck.lines.length === 0
+  ) {
+    throw new Error("No usable lyrics lines found in payload");
+  }
+
+  storeLyricsOverrideForTrack(trackKey, {
+    mode: payload.track_id ? "spicy_manual" : "import",
+    trackId: response.track_id ?? null,
+    matchedTitle: response.matched_title ?? state.trackTitle ?? null,
+    matchedArtist: response.matched_artist ?? state.trackArtist ?? null,
+    matchedDuration: response.matched_duration ?? state.trackDurationSec ?? null,
+    lyrics: response.lyrics,
+    updatedAt: Date.now(),
+  });
+
+  return applyLyricsResponse(jobId, response, true);
+}
+
+/**
+ * Clears the active track's browser-local lyrics override and restores server auto-matching.
+ */
+export async function resetLyricsOverrideForCurrentTrack(): Promise<NormalizedLyrics | null> {
+  const state = useAppStore.getState();
+  const jobId = state.lastJobId;
+  const trackKey = getCurrentTrackId() || jobId;
+  if (!jobId) {
+    throw new Error("No active track loaded");
+  }
+  clearStoredLyricsOverrideForTrack(trackKey, jobId);
+  useAppStore.setState({
+    lyricsManualOverride: false,
+    lyricsJobId: null,
+  });
+  return loadLyricsForCurrentTrack({ refresh: false });
 }
 
 /**

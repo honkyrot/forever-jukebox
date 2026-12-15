@@ -23,6 +23,7 @@ import { SettingsModal } from "./SettingsModal";
 import { Toast } from "./Toast";
 import { TopTracksPanel } from "./TopTracksPanel";
 import { InfoModal } from "./listen/InfoModal";
+import { LyricsManualModal } from "./listen/LyricsManualModal";
 import { LyricsPanel } from "./listen/LyricsPanel";
 import { PlayMenu } from "./listen/PlayMenu";
 import { PlaylistModal } from "./listen/PlaylistModal";
@@ -172,6 +173,7 @@ export function AppRoot() {
       <InfoModal />
       <PlaylistModal />
       <LyricsPanel />
+      <LyricsManualModal />
     </>
   );
 }

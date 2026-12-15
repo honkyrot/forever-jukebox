@@ -205,6 +205,31 @@ class LyricsResponse(BaseModel):
     lyrics: dict[str, object] | None = None
 
 
+class LyricsSearchItem(BaseModel):
+    id: str
+    title: str | None = None
+    artist: str | None = None
+    album: str | None = None
+    duration: float | None = None
+    tier: str | None = None
+    is_variant: bool = False
+    lyrics_type: str | None = None
+    lyrics_source: str | None = None
+
+
+class LyricsSearchResponse(BaseModel):
+    items: list[LyricsSearchItem]
+
+
+class LyricsManualRequest(BaseModel):
+    track_id: str | None = None
+    content: str | None = None
+    format: Literal["auto", "ttml", "lrc", "json", "text"] = "auto"
+    matched_title: str | None = None
+    matched_artist: str | None = None
+    matched_duration: float | None = None
+
+
 class FavoriteTrack(BaseModel):
     uniqueSongId: str
     title: str

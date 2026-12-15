@@ -173,6 +173,7 @@ export function LyricsPanel() {
   const lyricsStatus = useAppStore((s) => s.lyricsStatus);
   const lyricsData = useAppStore((s) => s.lyricsData);
   const lyricsOffsetSec = useAppStore((s) => s.lyricsOffsetSec);
+  const lyricsManualOverride = useAppStore((s) => s.lyricsManualOverride);
   const trackTitle = useAppStore((s) => s.trackTitle);
   const trackArtist = useAppStore((s) => s.trackArtist);
 
@@ -322,6 +323,21 @@ export function LyricsPanel() {
           {syncBadgeLabel ? (
             <span className="lyrics-sync-badge">{syncBadgeLabel}</span>
           ) : null}
+          {lyricsManualOverride ? (
+            <span className="lyrics-manual-badge">{t("lyrics.manualBadge")}</span>
+          ) : null}
+          <button
+            type="button"
+            id="lyrics-panel-manual"
+            className="lyrics-panel-icon-btn"
+            aria-label={t("lyrics.manualButton")}
+            title={t("lyrics.manualButton")}
+            onClick={() => useAppStore.setState({ lyricsManualModalOpen: true })}
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              search
+            </span>
+          </button>
           <button
             type="button"
             id="lyrics-panel-refresh"
@@ -446,9 +462,29 @@ export function LyricsPanel() {
         {lyricsStatus === "loading" ? (
           <div className="lyrics-panel-empty">{t("lyrics.loading")}</div>
         ) : lyricsStatus === "not_found" ? (
-          <div className="lyrics-panel-empty">{t("lyrics.notFound")}</div>
+          <div className="lyrics-panel-empty">
+            <div>{t("lyrics.notFound")}</div>
+            <button
+              type="button"
+              id="lyrics-panel-empty-manual"
+              className="btn lyrics-panel-empty-action"
+              onClick={() => useAppStore.setState({ lyricsManualModalOpen: true })}
+            >
+              {t("lyrics.manualButton")}
+            </button>
+          </div>
         ) : lyricsStatus === "error" ? (
-          <div className="lyrics-panel-empty">{t("lyrics.error")}</div>
+          <div className="lyrics-panel-empty">
+            <div>{t("lyrics.error")}</div>
+            <button
+              type="button"
+              id="lyrics-panel-empty-manual"
+              className="btn lyrics-panel-empty-action"
+              onClick={() => useAppStore.setState({ lyricsManualModalOpen: true })}
+            >
+              {t("lyrics.manualButton")}
+            </button>
+          </div>
         ) : !lyricsData || lyricsData.lines.length === 0 ? (
           <div className="lyrics-panel-empty">{t("lyrics.noTrack")}</div>
         ) : (

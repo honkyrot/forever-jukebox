@@ -1,25 +1,30 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  LYRICS_OVERRIDES_STORAGE_KEY,
   adjustLyricsOffset,
+  applyManualLyricsOverride,
   clampLyricsOffsetSec,
   clearTrackLyrics,
   loadLyricsForCurrentTrack,
   resetLyricsOffset,
+  resetLyricsOverrideForCurrentTrack,
   resolveStoredLyricsKaraokeEnabled,
   resolveStoredLyricsOffsetForTrack,
+  resolveStoredLyricsOverrideForTrack,
   resolveStoredLyricsPanelOpen,
   resolveStoredLyricsRomanizationEnabled,
   setLyricsKaraokeEnabled,
   setLyricsPanelOpen,
   setLyricsRomanizationEnabled,
 } from "./lyrics";
-import { fetchJobLyrics } from "./api";
+import { fetchJobLyrics, resolveManualLyrics } from "./api";
 import { useAppStore } from "./store";
 
 vi.mock("./api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./api")>()),
   fetchJobLyrics: vi.fn(),
+  resolveManualLyrics: vi.fn(),
 }));
 
 const initialState = useAppStore.getState();
@@ -121,5 +126,98 @@ describe("lyrics store & persistence", () => {
     clearTrackLyrics();
     expect(useAppStore.getState().lyricsStatus).toBe("idle");
     expect(useAppStore.getState().lyricsJobId).toBeNull();
+  });
+
+  it("persists manual lyrics overrides locally in localStorage and resets cleanly to auto-match", async () => {
+    vi.mocked(resolveManualLyrics).mockResolvedValueOnce({
+      status: "found",
+      track_id: "manual-id",
+      matched_title: "Children of the City",
+      matched_artist: "Mili",
+      lyrics: {
+        Type: "Syllable",
+        Content: [
+          {
+            Type: "Vocal",
+            Lead: {
+              StartTime: 1.0,
+              EndTime: 2.0,
+              Syllables: [{ Text: "Sleep", StartTime: 1.0, EndTime: 2.0, IsPartOfWord: false }],
+            },
+          },
+        ],
+      },
+    });
+    vi.mocked(fetchJobLyrics).mockResolvedValueOnce({
+      status: "found",
+      track_id: "auto-id",
+      lyrics: {
+        Type: "Line",
+        Content: [{ Type: "Vocal", Text: "Sleep", StartTime: 1.0, EndTime: 2.0 }],
+      },
+    });
+
+    useAppStore.setState({
+      appConfig: { allow_user_upload: false, allow_user_url: false, allow_lyrics: true },
+      playMode: "jukebox",
+      multiTrackEnabled: false,
+      lastTrackId: "track-mili",
+      lastJobId: "job-mili",
+      trackDurationSec: 234,
+      lyricsPanelOpen: true,
+    });
+
+    const applied = await applyManualLyricsOverride({ track_id: "manual-id" });
+    expect(applied?.type).toBe("syllable");
+    expect(useAppStore.getState().lyricsManualOverride).toBe(true);
+    expect(useAppStore.getState().lyricsStatus).toBe("loaded");
+    expect(resolveStoredLyricsOverrideForTrack("track-mili")?.trackId).toBe("manual-id");
+    expect(localStorage.getItem(LYRICS_OVERRIDES_STORAGE_KEY)).toContain("manual-id");
+
+    // Reloading the track uses the local override without hitting the server lyrics route.
+    clearTrackLyrics();
+    useAppStore.setState({
+      appConfig: { allow_user_upload: false, allow_user_url: false, allow_lyrics: true },
+      playMode: "jukebox",
+      multiTrackEnabled: false,
+      lastTrackId: "track-mili",
+      lastJobId: "job-mili",
+      trackDurationSec: 234,
+      lyricsPanelOpen: true,
+    });
+    const reloaded = await loadLyricsForCurrentTrack();
+    expect(reloaded?.type).toBe("syllable");
+    expect(useAppStore.getState().lyricsManualOverride).toBe(true);
+    expect(fetchJobLyrics).not.toHaveBeenCalled();
+
+    // Refreshing a pinned Spicy ID re-fetches via resolveManualLyrics instead of fetchJobLyrics.
+    vi.mocked(resolveManualLyrics).mockResolvedValueOnce({
+      status: "found",
+      track_id: "manual-id",
+      matched_title: "Children of the City",
+      matched_artist: "Mili",
+      lyrics: {
+        Type: "Syllable",
+        Content: [
+          {
+            Type: "Vocal",
+            Lead: {
+              StartTime: 1.0,
+              EndTime: 2.5,
+              Syllables: [{ Text: "Sleep", StartTime: 1.0, EndTime: 2.5, IsPartOfWord: false }],
+            },
+          },
+        ],
+      },
+    });
+    await loadLyricsForCurrentTrack({ refresh: true });
+    expect(resolveManualLyrics).toHaveBeenCalledTimes(2);
+    expect(fetchJobLyrics).not.toHaveBeenCalled();
+
+    const reset = await resetLyricsOverrideForCurrentTrack();
+    expect(reset?.type).toBe("line");
+    expect(useAppStore.getState().lyricsManualOverride).toBe(false);
+    expect(resolveStoredLyricsOverrideForTrack("track-mili")).toBeNull();
+    expect(fetchJobLyrics).toHaveBeenCalledTimes(1);
   });
 });

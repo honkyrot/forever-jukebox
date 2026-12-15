@@ -128,6 +128,49 @@ describe("LyricsPanel", () => {
     expect(useAppStore.getState().lyricsPanelOpen).toBe(false);
   });
 
+  it("opens manual lyrics modal from header button and not_found state and displays manual badge", async () => {
+    const lyrics = normalizeSpicyLyrics({
+      Body: {
+        Type: "Line",
+        Content: [{ Type: "Vocal", Text: "Line", StartTime: 1.0, EndTime: 2.0 }],
+      },
+    });
+
+    act(() => {
+      useAppStore.setState({
+        activeTabId: "play",
+        appConfig: { allow_user_upload: false, allow_user_url: false, allow_lyrics: true },
+        playMode: "jukebox",
+        multiTrackEnabled: false,
+        audioLoaded: true,
+        analysisLoaded: true,
+        lyricsPanelOpen: true,
+        lyricsStatus: "loaded",
+        lyricsData: lyrics,
+        lyricsManualOverride: true,
+      });
+    });
+
+    render(<LyricsPanel />);
+    const panel = document.getElementById("lyrics-side-panel")!;
+    expect(panel.querySelector(".lyrics-manual-badge")).not.toBeNull();
+
+    await userEvent.click(document.getElementById("lyrics-panel-manual")!);
+    expect(useAppStore.getState().lyricsManualModalOpen).toBe(true);
+
+    act(() => {
+      useAppStore.setState({
+        lyricsManualModalOpen: false,
+        lyricsStatus: "not_found",
+        lyricsData: null,
+        lyricsManualOverride: false,
+      });
+    });
+
+    await userEvent.click(document.getElementById("lyrics-panel-empty-manual")!);
+    expect(useAppStore.getState().lyricsManualModalOpen).toBe(true);
+  });
+
   it("color-codes Main (Blue), Canon (Green), and unison lines in autocanonizer mode and seeks via startAutocanonizerPlayback", async () => {
     const lyrics = normalizeSpicyLyrics({
       Body: {

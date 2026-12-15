@@ -112,6 +112,29 @@ export type LyricsApiResponse = {
   lyrics?: unknown;
 };
 
+export type LyricsSearchItem = {
+  id: string;
+  title?: string | null;
+  artist?: string | null;
+  album?: string | null;
+  duration?: number | null;
+  tier?: string | null;
+  is_variant?: boolean;
+  lyrics_type?: string | null;
+  lyrics_source?: string | null;
+};
+
+export type LyricsImportFormat = "auto" | "ttml" | "lrc" | "json" | "text";
+
+export type LyricsManualPayload = {
+  track_id?: string | null;
+  content?: string | null;
+  format?: LyricsImportFormat;
+  matched_title?: string | null;
+  matched_artist?: string | null;
+  matched_duration?: number | null;
+};
+
 export type FavoritesSyncResponse = {
   code?: string;
   count?: number;
@@ -558,6 +581,62 @@ export async function fetchJobLyrics(
   const query = params.toString();
   const url = `/api/lyrics/${encodeURIComponent(jobId)}${query ? `?${query}` : ""}`;
   return (await fetchJson(url, { signal: options?.signal })) as LyricsApiResponse;
+}
+
+/**
+ * Searches Spicy Lyrics candidates for manual track selection.
+ */
+export async function searchSpicyLyrics(
+  params: {
+    q?: string;
+    title?: string;
+    artist?: string;
+    duration?: number | null;
+    limit?: number;
+    probe?: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<LyricsSearchItem[]> {
+  const query = new URLSearchParams();
+  if (params.q && params.q.trim()) {
+    query.set("q", params.q.trim());
+  }
+  if (params.title && params.title.trim()) {
+    query.set("title", params.title.trim());
+  }
+  if (params.artist && params.artist.trim()) {
+    query.set("artist", params.artist.trim());
+  }
+  if (
+    typeof params.duration === "number" &&
+    Number.isFinite(params.duration) &&
+    params.duration > 0
+  ) {
+    query.set("duration", String(params.duration));
+  }
+  if (typeof params.limit === "number") {
+    query.set("limit", String(params.limit));
+  }
+  if (typeof params.probe === "boolean") {
+    query.set("probe", params.probe ? "true" : "false");
+  }
+  const data = await fetchJson(`/api/lyrics/search?${query.toString()}`, {
+    signal,
+  });
+  return Array.isArray(data?.items) ? (data.items as LyricsSearchItem[]) : [];
+}
+
+/**
+ * Statelessly resolves a manual Spicy Lyrics track ID or parses imported TTML/LRC/JSON/text lyrics.
+ */
+export async function resolveManualLyrics(
+  payload: LyricsManualPayload,
+): Promise<LyricsApiResponse> {
+  return (await fetchJson("/api/lyrics/manual", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })) as LyricsApiResponse;
 }
 
 export async function fetchFavoritesSync(code: string) {

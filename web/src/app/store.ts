@@ -207,6 +207,8 @@ type ShellSlice = {
   lyricsData: NormalizedLyrics | null;
   lyricsJobId: string | null;
   lyricsOffsetSec: number;
+  lyricsManualOverride: boolean;
+  lyricsManualModalOpen: boolean;
 };
 
 type Actions = {
@@ -327,6 +329,8 @@ const createUiSlice: Slice<
     | "lyricsData"
     | "lyricsJobId"
     | "lyricsOffsetSec"
+    | "lyricsManualOverride"
+    | "lyricsManualModalOpen"
   > &
     Actions
 > = (set, get) => {
@@ -420,6 +424,8 @@ const createUiSlice: Slice<
     lyricsData: null,
     lyricsJobId: null,
     lyricsOffsetSec: 0,
+    lyricsManualOverride: false,
+    lyricsManualModalOpen: false,
     setActiveTab: (activeTabId) =>
       set((state) => ({
         activeTabId,
