@@ -127,6 +127,12 @@ export function SettingsModal() {
   const open = useAppStore((state) => state.settingsModalOpen);
   const theme = useAppStore((state) => state.theme);
   const setTheme = useAppStore((state) => state.setTheme);
+  const heroTitleBpmSyncEnabled = useAppStore(
+    (state) => state.heroTitleBpmSyncEnabled,
+  );
+  const setHeroTitleBpmSyncEnabled = useAppStore(
+    (state) => state.setHeroTitleBpmSyncEnabled,
+  );
   const configuredDurationMs = useAppStore(
     (state) => state.sleepTimer.configuredDurationMs,
   );
@@ -291,6 +297,25 @@ export function SettingsModal() {
               ))}
             </div>
           </fieldset>
+        </section>
+
+        <section className="settings-section">
+          <div className="label-line">{t("settings.heroTitleBpmSync")}</div>
+          <label
+            className="settings-toggle-option"
+            htmlFor="settings-hero-title-bpm-sync"
+          >
+            <input
+              id="settings-hero-title-bpm-sync"
+              type="checkbox"
+              checked={heroTitleBpmSyncEnabled}
+              onChange={(event) =>
+                setHeroTitleBpmSyncEnabled(event.target.checked)
+              }
+            />
+            <span>{t("settings.heroTitleBpmSyncLabel")}</span>
+          </label>
+          <span className="hint">{t("settings.heroTitleBpmSyncHint")}</span>
         </section>
 
         <section className="settings-section">

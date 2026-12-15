@@ -20,10 +20,12 @@ const BPM_BAR_NUM_STORAGE_KEY = "fj-bpm-bar-ts-num";
 const BPM_BAR_DEN_STORAGE_KEY = "fj-bpm-bar-ts-den";
 const BPM_BAR_OFFSET_STORAGE_KEY = "fj-bpm-bar-ts-offset";
 const BPM_BAR_STYLE_STORAGE_KEY = "fj-bpm-bar-style";
+const HERO_TITLE_BPM_SYNC_STORAGE_KEY = "fj-hero-title-bpm-sync";
 const SIMILARITY_RESTRICT_STORAGE_KEY = "fj-ts-similarity-restrict";
 
 export type BpmBarTimeSignatureMode = "auto" | "off" | "custom";
 export type BpmBarStyle = "pulse" | "smooth" | "smooth-pulse";
+export type HeroTitlePulseKind = "light" | "strong" | null;
 
 export const DEFAULT_BPM_BAR_TIME_SIGNATURE_MODE: BpmBarTimeSignatureMode =
   "auto";
@@ -170,6 +172,35 @@ export function storeBpmBarStyle(style: BpmBarStyle): void {
     return;
   }
   localStorage.setItem(BPM_BAR_STYLE_STORAGE_KEY, normalizeBpmBarStyle(style));
+}
+
+/**
+ * Reads the persisted hero-title BPM sync toggle from localStorage, defaulting
+ * to true when unset or inaccessible.
+ */
+export function resolveStoredHeroTitleBpmSyncEnabled(): boolean {
+  if (typeof localStorage === "undefined") {
+    return true;
+  }
+  try {
+    return localStorage.getItem(HERO_TITLE_BPM_SYNC_STORAGE_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Persists the hero-title BPM sync toggle to localStorage.
+ */
+export function storeHeroTitleBpmSyncEnabled(enabled: boolean): void {
+  if (typeof localStorage === "undefined") {
+    return;
+  }
+  try {
+    localStorage.setItem(HERO_TITLE_BPM_SYNC_STORAGE_KEY, String(enabled));
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
 }
 
 /**
@@ -840,4 +871,40 @@ export function resolveBpmBarSmoothAnimation(params: {
     durationMs,
     isDownbeat,
   };
+}
+
+/**
+ * Resolves whether a beat should trigger a light beat pulse or a stronger
+ * downbeat pulse on the hero title, aligned with the BPM bar's downbeat logic.
+ */
+export function resolveHeroTitleBeatPulse(
+  input: BpmBarTimeSignatureInput,
+  beatIndex: number | null,
+  beat: BpmBarPulseBeat | null,
+  vizBeats?: readonly QuantumBase[] | null,
+): HeroTitlePulseKind {
+  const hasValidBeatIndex =
+    typeof beatIndex === "number" &&
+    Number.isInteger(beatIndex) &&
+    beatIndex >= 0;
+  // Skip bare session-reset pulse calls that carry neither a beat index nor beat data.
+  if (!hasValidBeatIndex && beat === null) {
+    return null;
+  }
+
+  const resolvedBeatIndex = hasValidBeatIndex
+    ? beatIndex
+    : typeof beat?.which === "number" &&
+        Number.isInteger(beat.which) &&
+        beat.which >= 0
+      ? beat.which
+      : null;
+
+  if (resolvedBeatIndex === null) {
+    return "light";
+  }
+
+  return isBpmBarDownbeat(input, resolvedBeatIndex, beat, vizBeats)
+    ? "strong"
+    : "light";
 }

@@ -23,13 +23,48 @@ import {
 } from "../constants/visualization";
 import {
   computeMatrixSimilarityGrid,
+  createConstellationControlPointResolver,
+  createConstellationPositioner,
+  createFingerprintControlPointResolver,
+  createFingerprintPositioner,
+  createHorizonControlPointResolver,
+  createHorizonPositioner,
   createMatrixControlPointResolver,
   createMatrixPositioner,
+  createMetroControlPointResolver,
+  createMetroPositioner,
   createRingsPositioner,
   createRosePositioner,
+  createSoundscapeControlPointResolver,
+  createSoundscapePositioner,
+  createTapestryControlPointResolver,
+  createTapestryPositioner,
+  createTimeLagControlPointResolver,
+  createTimeLagPositioner,
   getMatrixBounds,
+  getTimeLagBounds,
+  getTimeLagCellPoint,
+  type CustomVizMode,
   type MatrixSimilarityGrid,
 } from "./extraLayouts";
+import {
+  drawConstellationBase,
+  drawConstellationOverlay,
+  drawFingerprintBase,
+  drawFingerprintOverlay,
+  drawHorizonBase,
+  drawHorizonOverlay,
+  drawMetroBase,
+  drawMetroOverlay,
+  drawSoundscapeBase,
+  drawSoundscapeOverlay,
+  drawTapestryBase,
+  drawTapestryOverlay,
+  drawTimeLagBase,
+  drawTimeLagJump,
+  drawTimeLagScanline,
+  type CustomVizRenderHelpers,
+} from "./dataDrivenRenderers";
 
 type VizData = NonNullable<ReturnType<JukeboxEngine["getVisualizationData"]>>;
 
@@ -164,7 +199,7 @@ type CanvasVizOptions = {
   forceBendEdges?: boolean;
   edgeControlPointResolver?: EdgeControlPointResolver;
   beatTiles?: boolean;
-  matrixMode?: boolean;
+  customMode?: CustomVizMode;
   background?: { inner: string; outer: string };
 };
 
@@ -214,7 +249,7 @@ class CanvasViz {
   private readonly positioner: Positioner;
   private readonly forceBendEdges: boolean;
   private readonly edgeControlPointResolver: EdgeControlPointResolver | null;
-  private readonly matrixMode: boolean;
+  private readonly customMode: CustomVizMode | null;
   private visible = true;
   private anchorHighlightEnabled = false;
   private visualPreferences: VisualPreferences = readStoredVisualPreferences();
@@ -242,7 +277,7 @@ class CanvasViz {
     this.positioner = positioner;
     this.forceBendEdges = options.forceBendEdges ?? false;
     this.edgeControlPointResolver = options.edgeControlPointResolver ?? null;
-    this.matrixMode = options.matrixMode ?? false;
+    this.customMode = options.customMode ?? null;
     this.background = options.background;
     this.baseCanvas = document.createElement("canvas");
     this.overlayCanvas = document.createElement("canvas");
@@ -276,6 +311,14 @@ class CanvasViz {
     }
   }
 
+  private get isMatrixMode(): boolean {
+    return this.customMode === "matrix";
+  }
+
+  private get isTimeLagMode(): boolean {
+    return this.customMode === "timeLag";
+  }
+
   setVisible(visible: boolean) {
     if (visible === this.visible) {
       return;
@@ -300,9 +343,10 @@ class CanvasViz {
   setData(data: VisualizationData) {
     this.data = data;
     this.pitchColors = computePitchBeatColors(data.beats);
-    this.matrixGrid = this.matrixMode
-      ? computeMatrixSimilarityGrid(data.beats)
-      : null;
+    this.matrixGrid =
+      this.isMatrixMode || this.isTimeLagMode
+        ? computeMatrixSimilarityGrid(data.beats)
+        : null;
     this.clearHoveredBeat();
     this.computePositions();
     this.computeEdgeGeometry();
@@ -688,10 +732,31 @@ class CanvasViz {
     const isMultiTrack = (this.data.tracks?.length ?? 0) >= 2;
     if (isMultiTrack) {
       this.drawMultiTrackLanes();
-    } else if (this.matrixMode) {
+    } else if (this.isMatrixMode) {
       this.drawMatrixBase(width, height);
       this.baseCtx.restore();
       return;
+    } else if (this.customMode !== null) {
+      const helpers = this.createCustomRenderHelpers();
+      if (helpers) {
+        if (this.customMode === "soundscape") {
+          drawSoundscapeBase(helpers);
+        } else if (this.customMode === "timeLag") {
+          drawTimeLagBase(helpers);
+        } else if (this.customMode === "horizon") {
+          drawHorizonBase(helpers);
+        } else if (this.customMode === "fingerprint") {
+          drawFingerprintBase(helpers);
+        } else if (this.customMode === "constellation") {
+          drawConstellationBase(helpers);
+        } else if (this.customMode === "tapestry") {
+          drawTapestryBase(helpers);
+        } else if (this.customMode === "metro") {
+          drawMetroBase(helpers);
+        }
+        this.baseCtx.restore();
+        return;
+      }
     }
 
     const edges = this.data.edges;
@@ -1028,7 +1093,7 @@ class CanvasViz {
     if (this.tileCanvas) {
       return this.tileIndexAt(x, y);
     }
-    if (this.matrixMode && this.positions.length > 0) {
+    if (this.isMatrixMode && this.positions.length > 0) {
       const bounds = getMatrixBounds(this.size.width, this.size.height);
       if (
         bounds.side > 0 &&
@@ -1041,6 +1106,29 @@ class CanvasViz {
           return 0;
         }
         const ratio = (x - bounds.left) / bounds.side;
+        return Math.max(
+          0,
+          Math.min(
+            this.positions.length - 1,
+            Math.round(ratio * (this.positions.length - 1)),
+          ),
+        );
+      }
+    }
+    if (this.isTimeLagMode && this.positions.length > 0) {
+      const bounds = getTimeLagBounds(this.size.width, this.size.height);
+      if (
+        bounds.width > 0 &&
+        bounds.height > 0 &&
+        x >= bounds.left &&
+        x <= bounds.left + bounds.width &&
+        y >= bounds.top &&
+        y <= bounds.top + bounds.height
+      ) {
+        if (this.positions.length === 1) {
+          return 0;
+        }
+        const ratio = (x - bounds.left) / bounds.width;
         return Math.max(
           0,
           Math.min(
@@ -1101,6 +1189,11 @@ class CanvasViz {
     if (this.predictedJumps.length > 0) {
       this.drawPredictedJumps(now);
     }
+    const customHelpers =
+      this.customMode !== null && this.customMode !== "matrix"
+        ? this.createCustomRenderHelpers()
+        : null;
+
     if (this.selectedEdge && !this.selectedEdge.deleted) {
       this.drawEdge(
         this.overlayCtx,
@@ -1108,7 +1201,7 @@ class CanvasViz {
         this.theme.edgeSelected,
         2.5
       );
-      if (this.matrixMode) {
+      if (this.isMatrixMode) {
         const cell = this.getMatrixCellPoint(
           this.selectedEdge.src.which,
           this.selectedEdge.dest.which,
@@ -1119,14 +1212,33 @@ class CanvasViz {
           this.overlayCtx.arc(cell.x, cell.y, 4.5, 0, Math.PI * 2);
           this.overlayCtx.fill();
         }
+      } else if (this.isTimeLagMode) {
+        const bounds = getTimeLagBounds(width, height);
+        const cell = getTimeLagCellPoint(
+          this.selectedEdge.src.which,
+          this.selectedEdge.dest.which,
+          this.positions.length,
+          bounds,
+        );
+        this.overlayCtx.fillStyle = this.theme.edgeSelected;
+        this.overlayCtx.beginPath();
+        this.overlayCtx.arc(cell.x, cell.y, 4.5, 0, Math.PI * 2);
+        this.overlayCtx.fill();
       }
     }
     if (this.anchorEdit) {
       this.drawAnchorEditor(this.anchorEdit);
     }
     if (this.hoveredBeat !== null) {
-      if (this.matrixMode) {
+      if (this.isMatrixMode) {
         this.drawMatrixCrosshair(
+          this.hoveredBeat,
+          this.resolveBeatHighlightColor(0.25),
+          this.theme.beatHighlight,
+        );
+      } else if (this.isTimeLagMode && customHelpers) {
+        drawTimeLagScanline(
+          customHelpers,
           this.hoveredBeat,
           this.resolveBeatHighlightColor(0.25),
           this.theme.beatHighlight,
@@ -1141,6 +1253,19 @@ class CanvasViz {
               HOVER_BRANCH_LINE_WIDTH_PX,
             );
           }
+        }
+        if (this.customMode === "horizon" && customHelpers) {
+          drawHorizonOverlay(
+            customHelpers,
+            this.hoveredBeat,
+            this.resolveBeatHighlightColor(0.5),
+          );
+        } else if (this.customMode === "tapestry" && customHelpers) {
+          drawTapestryOverlay(
+            customHelpers,
+            this.hoveredBeat,
+            this.resolveBeatHighlightColor(0.5),
+          );
         }
       }
       const hoverColor = this.resolveBeatHighlightColor(BEAT_HOVER_ALPHA);
@@ -1158,8 +1283,15 @@ class CanvasViz {
     }
     const current = this.positions[this.currentIndex];
     if (current) {
-      if (this.matrixMode) {
+      if (this.isMatrixMode) {
         this.drawMatrixCrosshair(
+          this.currentIndex,
+          this.resolveBeatHighlightColor(0.35),
+          this.theme.beatHighlight,
+        );
+      } else if (this.isTimeLagMode && customHelpers) {
+        drawTimeLagScanline(
+          customHelpers,
           this.currentIndex,
           this.resolveBeatHighlightColor(0.35),
           this.theme.beatHighlight,
@@ -1191,6 +1323,21 @@ class CanvasViz {
           this.theme.beatHighlight
         );
       }
+      if (customHelpers) {
+        if (this.customMode === "soundscape") {
+          drawSoundscapeOverlay(customHelpers, this.currentIndex);
+        } else if (this.customMode === "horizon") {
+          drawHorizonOverlay(customHelpers, this.currentIndex, cursorColor);
+        } else if (this.customMode === "fingerprint") {
+          drawFingerprintOverlay(customHelpers, this.currentIndex, cursorColor);
+        } else if (this.customMode === "constellation") {
+          drawConstellationOverlay(customHelpers, this.currentIndex, cursorColor);
+        } else if (this.customMode === "tapestry") {
+          drawTapestryOverlay(customHelpers, this.currentIndex, cursorColor);
+        } else if (this.customMode === "metro") {
+          drawMetroOverlay(customHelpers, this.currentIndex, cursorColor);
+        }
+      }
       if (this.tileCanvas) {
         this.drawTileMarker(this.currentIndex, cursorColor);
       } else {
@@ -1206,7 +1353,7 @@ class CanvasViz {
         const to = this.positions[this.jumpLine.to];
         if (from && to) {
           const jumpColor = this.jumpFadeColors[step];
-          if (this.matrixMode) {
+          if (this.isMatrixMode) {
             // Highlight the jump as a crisp L-path through the (to.x, from.y) cell.
             this.overlayCtx.strokeStyle = jumpColor;
             this.overlayCtx.lineWidth = 2;
@@ -1219,6 +1366,13 @@ class CanvasViz {
             this.overlayCtx.beginPath();
             this.overlayCtx.arc(to.x, from.y, 4, 0, Math.PI * 2);
             this.overlayCtx.fill();
+          } else if (this.isTimeLagMode && customHelpers) {
+            drawTimeLagJump(
+              customHelpers,
+              this.jumpLine.from,
+              this.jumpLine.to,
+              jumpColor,
+            );
           } else if (this.jumpLine.control) {
             this.drawBentLineWithControl(
               this.overlayCtx,
@@ -1636,9 +1790,9 @@ class CanvasViz {
     const rect = this.overlayCanvas.getBoundingClientRect();
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
-    // In Matrix mode, clicking an off-diagonal branch cell takes priority over
-    // seeking inside the matrix square.
-    if (this.matrixMode && this.onEdgeSelect) {
+    // In Matrix and Time-Lag modes, clicking an off-diagonal/lag branch cell
+    // takes priority over seeking inside the plot area.
+    if ((this.isMatrixMode || this.isTimeLagMode) && this.onEdgeSelect) {
       const bestCellEdge = this.findNearestEdgeAt(x, y, EDGE_SELECT_RADIUS_PX);
       if (bestCellEdge) {
         const nextEdge = this.selectedEdge === bestCellEdge ? null : bestCellEdge;
@@ -1681,6 +1835,10 @@ class CanvasViz {
     if (!this.data) {
       return null;
     }
+    const timeLagBounds = this.isTimeLagMode
+      ? getTimeLagBounds(this.size.width, this.size.height)
+      : null;
+    const count = this.positions.length;
     let bestEdge: Edge | null = null;
     let bestEdgeDist = Infinity;
     for (const edge of this.data.edges) {
@@ -1693,8 +1851,16 @@ class CanvasViz {
         continue;
       }
       let dist: number;
-      if (this.matrixMode) {
+      if (this.isMatrixMode) {
         dist = Math.hypot(x - to.x, y - from.y);
+      } else if (timeLagBounds) {
+        const cell = getTimeLagCellPoint(
+          edge.src.which,
+          edge.dest.which,
+          count,
+          timeLagBounds,
+        );
+        dist = Math.hypot(x - cell.x, y - cell.y);
       } else {
         const geometry = this.getEdgeGeometry(edge);
         if (!geometry) {
@@ -1967,6 +2133,37 @@ class CanvasViz {
       }
     }
     ctx.restore();
+  }
+
+  /**
+   * Builds the shared helper adapter passed to standalone custom data-driven renderers.
+   */
+  private createCustomRenderHelpers(): CustomVizRenderHelpers | null {
+    if (!this.data) {
+      return null;
+    }
+    return {
+      baseCtx: this.baseCtx,
+      overlayCtx: this.overlayCtx,
+      size: this.size,
+      center: this.center,
+      data: this.data,
+      positions: this.positions,
+      theme: this.theme,
+      visualPreferences: this.visualPreferences,
+      anchorHighlightEnabled: this.anchorHighlightEnabled,
+      matrixGrid: this.matrixGrid,
+      resolveModeBeatColor: (beatIndex, alpha, fallback, similarityRatio) =>
+        this.resolveModeBeatColor(beatIndex, alpha, fallback, similarityRatio),
+      resolveBeatHighlightColor: (alpha) => this.resolveBeatHighlightColor(alpha),
+      resolveEngineBeatColor: (beatIndex, alpha, fallback) =>
+        this.resolveEngineBeatColor(beatIndex, alpha, fallback),
+      resolvePitchBeatColor: (beatIndex, alpha, fallback) =>
+        this.resolvePitchBeatColor(beatIndex, alpha, fallback),
+      drawEdge: (ctx, edge, color, lineWidth) =>
+        this.drawEdge(ctx, edge, color, lineWidth),
+      getEdgeGeometry: (edge) => this.getEdgeGeometry(edge),
+    };
   }
 
   /**
@@ -2552,7 +2749,63 @@ function getDefaultVisualizationDefinitions(): VisualizationDefinition[] {
       options: {
         forceBendEdges: true,
         edgeControlPointResolver: createMatrixControlPointResolver(),
-        matrixMode: true,
+        customMode: "matrix",
+      },
+    },
+    {
+      positioner: createSoundscapePositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createSoundscapeControlPointResolver(),
+        customMode: "soundscape",
+      },
+    },
+    {
+      positioner: createTimeLagPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createTimeLagControlPointResolver(),
+        customMode: "timeLag",
+      },
+    },
+    {
+      positioner: createHorizonPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createHorizonControlPointResolver(),
+        customMode: "horizon",
+      },
+    },
+    {
+      positioner: createFingerprintPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createFingerprintControlPointResolver(),
+        customMode: "fingerprint",
+      },
+    },
+    {
+      positioner: createConstellationPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createConstellationControlPointResolver(),
+        customMode: "constellation",
+      },
+    },
+    {
+      positioner: createTapestryPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createTapestryControlPointResolver(),
+        customMode: "tapestry",
+      },
+    },
+    {
+      positioner: createMetroPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createMetroControlPointResolver(),
+        customMode: "metro",
       },
     },
   ];

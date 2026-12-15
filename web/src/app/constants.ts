@@ -1,6 +1,9 @@
 export {
   DEFAULT_VISUALIZATION_INDEX,
+  MULTI_TRACK_VISUALIZATION_DESCRIPTION,
+  VISUALIZATION_DESCRIPTIONS,
   VISUALIZATION_LABELS,
+  getVisualizationDescription,
   visualizationSeparatesPairedEdges,
 } from "@forever-jukebox/shared/constants/visualization";
 

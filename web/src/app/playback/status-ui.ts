@@ -198,11 +198,12 @@ export function pulseVizStats(
   beatIndex?: number | null,
   beat?: BpmBarPulseBeat | null,
 ) {
-  if (!useAppStore.getState().bpmBarEnabled) {
+  const state = useAppStore.getState();
+  if (!state.bpmBarEnabled && !state.heroTitleBpmSyncEnabled) {
     return;
   }
   useAppStore.setState({
-    vizStatsPulseId: useAppStore.getState().vizStatsPulseId + 1,
+    vizStatsPulseId: state.vizStatsPulseId + 1,
     vizStatsPulseBeatIndex:
       typeof beatIndex === "number" && beatIndex >= 0 ? beatIndex : null,
     vizStatsPulseBeat: beat ?? null,

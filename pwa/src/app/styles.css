@@ -862,6 +862,8 @@ button,
 
 /* Floor at the viz-select box height, so the row keeps one height in every mode. */
 .viz-top {
+  position: relative;
+  z-index: 4;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -909,10 +911,46 @@ button,
 }
 
 .viz-select-group {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   font-size: 12px;
+}
+
+.viz-description {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: max-content;
+  max-width: 280px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-panel);
+  background: var(--viz-overlay);
+  backdrop-filter: blur(6px);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: right;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-2px);
+  transition:
+    opacity 0.2s ease,
+    transform 0.2s ease,
+    visibility 0.2s ease;
+  z-index: 4;
+}
+
+.viz-select-group:hover .viz-description,
+.viz-select-wrap:has(.viz-select:focus-visible) + .viz-description,
+.viz-description.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
 }
 
 .viz-select-wrap {
@@ -1686,6 +1724,11 @@ label.label-line {
   .viz-top {
     flex-wrap: wrap;
     gap: 8px;
+  }
+
+  .viz-description {
+    max-width: min(260px, calc(100vw - 48px));
+    font-size: 10.5px;
   }
 }
 

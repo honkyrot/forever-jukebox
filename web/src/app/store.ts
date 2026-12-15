@@ -19,6 +19,8 @@ import {
   resolveStoredBpmBarNumerator,
   resolveStoredBpmBarStyle,
   resolveStoredBpmBarTimeSignatureMode,
+  resolveStoredHeroTitleBpmSyncEnabled,
+  storeHeroTitleBpmSyncEnabled,
   type BpmBarPulseBeat,
   type BpmBarStyle,
   type BpmBarTimeSignatureMode,
@@ -186,6 +188,7 @@ type ShellSlice = {
   bpmText: string;
   bpmTrend: BpmTrend;
   bpmBarEnabled: boolean;
+  heroTitleBpmSyncEnabled: boolean;
   audioVisualizerEnabled: boolean;
   audioVisualizerSettings: AudioVisualizerSettings;
   bpmBarStyle: BpmBarStyle;
@@ -214,6 +217,7 @@ type ShellSlice = {
 type Actions = {
   setActiveTab: (tab: TabId) => void;
   setTheme: (theme: ThemeName) => void;
+  setHeroTitleBpmSyncEnabled: (enabled: boolean) => void;
   setPlayTabPulsing: (pulsing: boolean) => void;
   setFooterCredit: (credit: FooterCredit | null) => void;
   // Navigation requests are applied to browser history by <NavigationDriver>
@@ -309,6 +313,7 @@ const createUiSlice: Slice<
     | "bpmText"
     | "bpmTrend"
     | "bpmBarEnabled"
+    | "heroTitleBpmSyncEnabled"
     | "audioVisualizerEnabled"
     | "audioVisualizerSettings"
     | "bpmBarStyle"
@@ -402,6 +407,7 @@ const createUiSlice: Slice<
     bpmBarEnabled:
       typeof localStorage === "undefined" ||
       localStorage.getItem("bpmBarEnabled") !== "false",
+    heroTitleBpmSyncEnabled: resolveStoredHeroTitleBpmSyncEnabled(),
     audioVisualizerEnabled:
       typeof localStorage !== "undefined" &&
       localStorage.getItem("audioVisualizerEnabled") === "true",
@@ -433,6 +439,10 @@ const createUiSlice: Slice<
         infoModalOpen: activeTabId === "play" ? state.infoModalOpen : false,
       })),
     setTheme: (theme) => set({ theme }),
+    setHeroTitleBpmSyncEnabled: (enabled) => {
+      storeHeroTitleBpmSyncEnabled(enabled);
+      set({ heroTitleBpmSyncEnabled: enabled });
+    },
     setPlayTabPulsing: (isPlayTabPulsing) => set({ isPlayTabPulsing }),
     setFooterCredit: (footerCredit) => set({ footerCredit }),
     navigateToTabWithState: (tabId, options) => {

@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
 	CANONIZER_FINISH_KEY,
+	MULTI_TRACK_VISUALIZATION_DESCRIPTION,
 	VISUALIZATION_LABELS,
 	WUB_MACHINE_LOOP_KEY,
+	getVisualizationDescription,
 } from "../../constants";
 import { trackEvent } from "../../analytics";
 import { getAppContext } from "../../runtime";
@@ -176,6 +178,29 @@ export function VizTop() {
 		getAppContext().jukebox?.getCount() ?? VISUALIZATION_LABELS.length,
 		t,
 	);
+	const vizDescription = multiTrackEnabled
+		? MULTI_TRACK_VISUALIZATION_DESCRIPTION
+		: getVisualizationDescription(activeVizIndex);
+	const vizKey = `${activeVizIndex}:${multiTrackEnabled}`;
+	const prevVizKeyRef = useRef(vizKey);
+	const [descriptionVisible, setDescriptionVisible] = useState(false);
+
+	// Briefly reveal the description tooltip when switching visualizations, then fade out.
+	useEffect(() => {
+		if (prevVizKeyRef.current === vizKey) {
+			return;
+		}
+		prevVizKeyRef.current = vizKey;
+		if (playMode !== "jukebox" || !(audioLoaded && analysisLoaded)) {
+			setDescriptionVisible(false);
+			return;
+		}
+		setDescriptionVisible(true);
+		const timer = window.setTimeout(() => {
+			setDescriptionVisible(false);
+		}, 3500);
+		return () => window.clearTimeout(timer);
+	}, [vizKey, playMode, audioLoaded, analysisLoaded]);
 
 	if (anchorEditing) {
 		return <CustomAnchorToolbar />;
@@ -520,6 +545,7 @@ export function VizTop() {
 							id="viz-select"
 							className="viz-select"
 							aria-label={t("playback.visualization")}
+							aria-describedby={vizDescription ? "viz-description" : undefined}
 							disabled={vizSelectDisabled}
 							value={String(activeVizIndex)}
 							onChange={(event) => {
@@ -535,7 +561,11 @@ export function VizTop() {
 							}}
 						>
 							{entries.map((entry) => (
-								<option key={entry.index} value={String(entry.index)}>
+								<option
+									key={entry.index}
+									value={String(entry.index)}
+									title={getVisualizationDescription(entry.index) ?? undefined}
+								>
 									{entry.label}
 								</option>
 							))}
@@ -547,6 +577,23 @@ export function VizTop() {
 							arrow_drop_down
 						</span>
 					</span>
+					{playMode === "jukebox" &&
+					audioLoaded &&
+					analysisLoaded &&
+					vizDescription ? (
+						<span
+							id="viz-description"
+							role="tooltip"
+							className={
+								descriptionVisible
+									? "viz-description is-visible"
+									: "viz-description"
+							}
+							aria-live="polite"
+						>
+							{vizDescription}
+						</span>
+					) : null}
 				</label>
 			</div>
 			<label className="canonizer-finish">

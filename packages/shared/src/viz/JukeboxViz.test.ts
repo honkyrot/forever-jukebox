@@ -3,14 +3,35 @@ import { JukeboxViz, readStoredVisualPreferences } from "./JukeboxViz";
 import {
   MAX_EDGES_BASE,
   VISUALIZATION_LABELS,
+  getVisualizationDescription,
   visualizationSeparatesPairedEdges,
 } from "../constants/visualization";
 import {
+  computeConstellationData,
+  computeFingerprintLayout,
+  computeHorizonProfile,
   computeMatrixSimilarityGrid,
+  computeMetroLayout,
+  computeSoundscapeProjection,
+  computeTapestryLayout,
+  createConstellationPositioner,
+  createFingerprintPositioner,
+  createHorizonControlPointResolver,
+  createHorizonPositioner,
   createMatrixPositioner,
+  createMetroControlPointResolver,
+  createMetroPositioner,
   createRingsPositioner,
   createRosePositioner,
+  createSoundscapePositioner,
+  createTapestryControlPointResolver,
+  createTapestryPositioner,
+  createTimeLagPositioner,
+  getConstellationBounds,
+  getHorizonBounds,
   getMatrixBounds,
+  getTimeLagBounds,
+  getTimeLagCellPoint,
 } from "./extraLayouts";
 import { computeBeatPitchColor } from "../engine/beatColors";
 
@@ -88,7 +109,7 @@ describe("JukeboxViz", () => {
   it("tracks available visualization layouts but mounts one active viz", () => {
     const container = createContainer();
     const viz = new JukeboxViz(container);
-    expect(viz.getCount()).toBe(11);
+    expect(viz.getCount()).toBe(18);
     expect(canvases.length).toBe(2);
   });
 
@@ -1546,42 +1567,546 @@ describe("JukeboxViz", () => {
   });
 
   describe("extra visualization layouts", () => {
-    it("produces finite in-bounds positions for Rings, Rose, and Matrix across sizes", () => {
+    it("produces finite in-bounds positions for Rings, Rose, Matrix, and data-driven layouts across sizes", () => {
       const positioners = [
         createRingsPositioner(),
         createRosePositioner(),
         createMatrixPositioner(),
+        createSoundscapePositioner(),
+        createTimeLagPositioner(),
+        createHorizonPositioner(),
+        createFingerprintPositioner(),
+        createConstellationPositioner(),
+        createTapestryPositioner(),
+        createMetroPositioner(),
       ];
       const sec0 = { which: 0 };
       const sec1 = { which: 1 };
-      const makeBeats = (n: number) =>
+      const makeBeats = (n: number, withSegments: boolean) =>
         Array.from({ length: n }, (_, which) => ({
           which,
           start: which,
           duration: 1,
           neighbors: [],
           parent: { parent: which < n / 2 ? sec0 : sec1 },
+          overlappingSegments: withSegments
+            ? [
+                {
+                  duration: 1,
+                  loudness_max: -20 + (which % 5) * 4,
+                  pitches: Array.from({ length: 12 }, (_, pc) =>
+                    pc === which % 12 ? 1 : 0.1,
+                  ),
+                  timbre: [0, which * 2 - 10, (which % 3) * 15, (which % 4) * -5],
+                },
+              ]
+            : [],
         }));
 
       for (const pos of positioners) {
-        for (const count of [0, 1, 2, 16]) {
-          const beats = makeBeats(count);
-          const edges =
-            count >= 4
-              ? [{ id: 1, src: beats[0], dest: beats[count - 1], distance: 5, deleted: false }]
-              : [];
-          const pts = pos({ beats: beats as any, edges: edges as any }, 300, 300);
-          expect(pts).toHaveLength(count);
-          for (const p of pts) {
-            expect(Number.isFinite(p.x)).toBe(true);
-            expect(Number.isFinite(p.y)).toBe(true);
-            expect(p.x).toBeGreaterThanOrEqual(0);
-            expect(p.x).toBeLessThanOrEqual(300);
-            expect(p.y).toBeGreaterThanOrEqual(0);
-            expect(p.y).toBeLessThanOrEqual(300);
+        for (const withSegments of [false, true]) {
+          for (const count of [0, 1, 2, 16]) {
+            const beats = makeBeats(count, withSegments);
+            const edges =
+              count >= 4
+                ? [
+                    {
+                      id: 1,
+                      src: beats[0],
+                      dest: beats[count - 1],
+                      distance: 5,
+                      deleted: false,
+                    },
+                  ]
+                : [];
+            const pts = pos({ beats: beats as any, edges: edges as any }, 300, 300);
+            expect(pts).toHaveLength(count);
+            for (const p of pts) {
+              expect(Number.isFinite(p.x)).toBe(true);
+              expect(Number.isFinite(p.y)).toBe(true);
+              expect(p.x).toBeGreaterThanOrEqual(0);
+              expect(p.x).toBeLessThanOrEqual(300);
+              expect(p.y).toBeGreaterThanOrEqual(0);
+              expect(p.y).toBeLessThanOrEqual(300);
+            }
           }
         }
       }
+    });
+
+    it("registers indices 11..17, marks paired-edge separation, and provides descriptions", () => {
+      expect(VISUALIZATION_LABELS.slice(11)).toEqual([
+        "Soundscape",
+        "Time-Lag",
+        "Horizon",
+        "Fingerprint",
+        "Constellation",
+        "Tapestry",
+        "Metro",
+      ]);
+      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Arc"))).toBe(true);
+      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Matrix"))).toBe(true);
+      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Time-Lag"))).toBe(true);
+      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Horizon"))).toBe(true);
+      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Tapestry"))).toBe(true);
+      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Metro"))).toBe(true);
+      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Soundscape"))).toBe(false);
+      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Fingerprint"))).toBe(false);
+      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Constellation"))).toBe(false);
+
+      for (let i = 0; i < VISUALIZATION_LABELS.length; i += 1) {
+        const desc = getVisualizationDescription(i);
+        expect(typeof desc).toBe("string");
+        expect(desc!.length).toBeGreaterThan(10);
+      }
+      expect(getVisualizationDescription(-1)).toBeNull();
+      expect(getVisualizationDescription(VISUALIZATION_LABELS.length)).toBeNull();
+    });
+
+    it("clusters acoustically similar beats in Soundscape PCA and renders comet overlay", () => {
+      const soundscapeIndex = VISUALIZATION_LABELS.indexOf("Soundscape");
+      expect(soundscapeIndex).toBe(11);
+
+      const beats = [0, 1, 2, 3].map((which) => ({
+        which,
+        start: which,
+        duration: 1,
+        neighbors: [],
+        overlappingSegments: [
+          {
+            duration: 1,
+            pitches:
+              which === 0 || which === 2
+                ? [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+                : [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],
+            timbre:
+              which === 0 || which === 2
+                ? [0, 20, -10, 5]
+                : [0, -25, 30, -15],
+          },
+        ],
+      }));
+      const cache = computeSoundscapeProjection(beats as any);
+      const distSimilar = Math.hypot(
+        cache.nx[0] - cache.nx[2],
+        cache.ny[0] - cache.ny[2],
+      );
+      const distDifferent = Math.hypot(
+        cache.nx[0] - cache.nx[1],
+        cache.ny[0] - cache.ny[1],
+      );
+      expect(distSimilar).toBeLessThan(distDifferent);
+
+      const viz = new JukeboxViz(createContainer(), { initialIndex: soundscapeIndex });
+      const ctx = canvases[0].getContext("2d") as unknown as {
+        fillRect: ReturnType<typeof vi.fn>;
+        stroke: ReturnType<typeof vi.fn>;
+      };
+      ctx.fillRect = vi.fn();
+      viz.setData({
+        beats,
+        beatVisits: [0, 0, 0, 0],
+        beatColors: ["#111", "#222", "#333", "#444"],
+        edges: [{ id: 1, src: beats[0], dest: beats[2], distance: 2, deleted: false }],
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+      expect(ctx.fillRect).toHaveBeenCalled();
+
+      ctx.stroke.mockClear();
+      viz.update(3, false, 2);
+      expect(ctx.stroke).toHaveBeenCalled();
+    });
+
+    it("supports Time-Lag separation, heatmap, scanline, stepped jump, cell click, and ribbon seek", () => {
+      const timeLagIndex = VISUALIZATION_LABELS.indexOf("Time-Lag");
+      expect(timeLagIndex).toBe(12);
+      expect(visualizationSeparatesPairedEdges(timeLagIndex)).toBe(true);
+
+      const viz = new JukeboxViz(createContainer(), { initialIndex: timeLagIndex });
+      const ctx = canvases[0].getContext("2d") as unknown as {
+        fillRect: ReturnType<typeof vi.fn>;
+        moveTo: ReturnType<typeof vi.fn>;
+        lineTo: ReturnType<typeof vi.fn>;
+      };
+      ctx.fillRect = vi.fn();
+
+      const beats = Array.from({ length: 4 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        neighbors: [] as any[],
+        overlappingSegments: [
+          {
+            pitches: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            timbre: [0, which * 5, 0, 0],
+            duration: 1,
+          },
+        ],
+      }));
+      const fwdEdge = { id: 10, src: beats[0], dest: beats[3], distance: 4, deleted: false };
+      const bwdEdge = { id: 11, src: beats[3], dest: beats[0], distance: 4, deleted: false };
+      beats[0].neighbors = [fwdEdge];
+      beats[3].neighbors = [bwdEdge];
+
+      const bounds = getTimeLagBounds(300, 300);
+      const fwdCell = getTimeLagCellPoint(0, 3, 4, bounds);
+      const bwdCell = getTimeLagCellPoint(3, 0, 4, bounds);
+      expect(fwdCell.y).toBeLessThan(bounds.midY);
+      expect(bwdCell.y).toBeGreaterThan(bounds.midY);
+
+      const onSelect = vi.fn();
+      const onEdgeSelect = vi.fn();
+      viz.setOnSelect(onSelect);
+      viz.setOnEdgeSelect(onEdgeSelect);
+
+      viz.setData({
+        beats,
+        beatVisits: [0, 0, 0, 0],
+        beatColors: ["#111", "#222", "#333", "#444"],
+        edges: [fwdEdge, bwdEdge],
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+      expect(ctx.fillRect).toHaveBeenCalled();
+
+      ctx.moveTo.mockClear();
+      ctx.lineTo.mockClear();
+      viz.update(3, true, 0);
+      const fromX = bounds.left;
+      const toX = bounds.left + bounds.width;
+      expect(ctx.moveTo).toHaveBeenCalledWith(fromX, bounds.midY);
+      expect(ctx.lineTo).toHaveBeenCalledWith(fromX, fwdCell.y);
+      expect(ctx.lineTo).toHaveBeenCalledWith(toX, fwdCell.y);
+      expect(ctx.lineTo).toHaveBeenCalledWith(toX, bounds.midY);
+
+      // Clicking the forward lag cell selects the edge rather than seeking.
+      const inner = (viz as any).activeViz;
+      inner.handleCanvasClick({ clientX: fwdCell.x, clientY: fwdCell.y } as MouseEvent);
+      expect(onEdgeSelect).toHaveBeenCalledWith(fwdEdge);
+      expect(onSelect).not.toHaveBeenCalled();
+
+      // Clicking elsewhere in the ribbon seeks by x position.
+      onEdgeSelect.mockClear();
+      inner.handleCanvasClick({
+        clientX: bounds.left + bounds.width / 3,
+        clientY: bounds.midY,
+      } as MouseEvent);
+      expect(onSelect).toHaveBeenCalledWith(1);
+    });
+
+    it("plots Horizon loudness elevation and separates forward/backward arc directions", () => {
+      const horizonIndex = VISUALIZATION_LABELS.indexOf("Horizon");
+      expect(horizonIndex).toBe(13);
+      expect(visualizationSeparatesPairedEdges(horizonIndex)).toBe(true);
+
+      const beats = Array.from({ length: 6 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        neighbors: [],
+        overlappingSegments: [
+          {
+            duration: 1,
+            loudness_max: which < 3 ? -30 : -2,
+            timbre: [0, which < 3 ? -20 : 40, 0, 0],
+          },
+        ],
+      }));
+      const profile = computeHorizonProfile(beats as any);
+      expect(profile.energy[5]).toBeGreaterThan(profile.energy[0]);
+
+      const pos = createHorizonPositioner();
+      const pts = pos({ beats: beats as any, edges: [] }, 300, 300);
+      expect(pts[5].y).toBeLessThan(pts[0].y);
+
+      const bounds = getHorizonBounds(300, 300);
+      const resolver = createHorizonControlPointResolver();
+      const fwdCtrl = resolver({
+        edge: { id: 1, src: beats[0], dest: beats[5], distance: 1, deleted: false } as any,
+        from: pts[0],
+        to: pts[5],
+        fromIndex: 0,
+        toIndex: 5,
+        data: { beats: beats as any, edges: [] },
+        center: { x: 150, y: 150 },
+      });
+      const bwdCtrl = resolver({
+        edge: { id: 2, src: beats[5], dest: beats[0], distance: 1, deleted: false } as any,
+        from: pts[5],
+        to: pts[0],
+        fromIndex: 5,
+        toIndex: 0,
+        data: { beats: beats as any, edges: [] },
+        center: { x: 150, y: 150 },
+      });
+      expect(fwdCtrl[1]).toBeLessThan(Math.min(pts[0].y, pts[5].y));
+      expect(bwdCtrl[1]).toBeGreaterThan(bounds.baseY);
+
+      const viz = new JukeboxViz(createContainer(), { initialIndex: horizonIndex });
+      const ctx = canvases[0].getContext("2d") as unknown as {
+        fillRect: ReturnType<typeof vi.fn>;
+        stroke: ReturnType<typeof vi.fn>;
+      };
+      ctx.fillRect = vi.fn();
+      viz.setData({
+        beats,
+        beatVisits: Array(6).fill(0),
+        beatColors: Array(6).fill("#4ac7ff"),
+        edges: [{ id: 1, src: beats[0], dest: beats[5], distance: 1, deleted: false }],
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+      expect(ctx.fillRect).toHaveBeenCalled();
+      ctx.stroke.mockClear();
+      viz.update(2, false, 1);
+      expect(ctx.stroke).toHaveBeenCalled();
+    });
+
+    it("folds Fingerprint deterministically and pulls connected beats closer", () => {
+      const fingerprintIndex = VISUALIZATION_LABELS.indexOf("Fingerprint");
+      expect(fingerprintIndex).toBe(14);
+
+      const beats = Array.from({ length: 12 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        neighbors: [],
+      }));
+      const noEdgeLayout = computeFingerprintLayout(beats as any, []);
+      const noEdgeDist = Math.hypot(
+        noEdgeLayout.nx[0] - noEdgeLayout.nx[6],
+        noEdgeLayout.ny[0] - noEdgeLayout.ny[6],
+      );
+
+      const edge = { id: 1, src: beats[0], dest: beats[6], distance: 2, deleted: false };
+      const withEdgeA = computeFingerprintLayout(beats as any, [edge as any]);
+      const withEdgeB = computeFingerprintLayout(beats as any, [edge as any]);
+      expect(Array.from(withEdgeA.nx)).toEqual(Array.from(withEdgeB.nx));
+      expect(Array.from(withEdgeA.ny)).toEqual(Array.from(withEdgeB.ny));
+
+      const withEdgeDist = Math.hypot(
+        withEdgeA.nx[0] - withEdgeA.nx[6],
+        withEdgeA.ny[0] - withEdgeA.ny[6],
+      );
+      expect(withEdgeDist).toBeLessThan(noEdgeDist);
+
+      const viz = new JukeboxViz(createContainer(), { initialIndex: fingerprintIndex });
+      const ctx = canvases[0].getContext("2d") as unknown as {
+        arc: ReturnType<typeof vi.fn>;
+      };
+      viz.setData({
+        beats,
+        beatVisits: Array(12).fill(0),
+        beatColors: Array(12).fill("#4ac7ff"),
+        edges: [edge],
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+      ctx.arc.mockClear();
+      viz.update(4, false, 3);
+      expect(ctx.arc).toHaveBeenCalled();
+    });
+
+    it("maps Constellation beats onto the Circle of Fifths and renders anchors", () => {
+      const constellationIndex = VISUALIZATION_LABELS.indexOf("Constellation");
+      expect(constellationIndex).toBe(15);
+
+      const beats = [
+        {
+          which: 0,
+          start: 0,
+          duration: 1,
+          neighbors: [],
+          overlappingSegments: [
+            { duration: 1, pitches: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+          ],
+        },
+        {
+          which: 1,
+          start: 1,
+          duration: 1,
+          neighbors: [],
+          overlappingSegments: [
+            { duration: 1, pitches: [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0] },
+          ],
+        },
+      ];
+      const data = computeConstellationData(beats as any);
+      // C (pc=0) maps to fifthsPos=0 (12 o'clock) and G (pc=7) maps to fifthsPos=1 (1 o'clock).
+      expect(data.pitchTotals[0]).toBeGreaterThan(0);
+      expect(data.pitchTotals[1]).toBeGreaterThan(0);
+
+      const pos = createConstellationPositioner();
+      const pts = pos({ beats: beats as any, edges: [] }, 300, 300);
+      const bounds = getConstellationBounds(300, 300);
+      expect(Math.abs(pts[0].x - bounds.cx)).toBeLessThan(1e-3);
+      expect(pts[0].y).toBeLessThan(bounds.cy);
+      expect(pts[1].x).toBeGreaterThan(bounds.cx);
+      expect(pts[1].y).toBeLessThan(bounds.cy);
+
+      const viz = new JukeboxViz(createContainer(), { initialIndex: constellationIndex });
+      const ctx = canvases[0].getContext("2d") as unknown as {
+        fillText: ReturnType<typeof vi.fn>;
+        lineTo: ReturnType<typeof vi.fn>;
+      };
+      ctx.fillText = vi.fn();
+      viz.setData({
+        beats,
+        beatVisits: [0, 0],
+        beatColors: ["#111", "#222"],
+        edges: [{ id: 1, src: beats[0], dest: beats[1], distance: 3, deleted: false }],
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+      expect(ctx.fillText).toHaveBeenCalledWith("C", expect.any(Number), expect.any(Number));
+      ctx.lineTo.mockClear();
+      viz.update(1, false, 0);
+      expect(ctx.lineTo).toHaveBeenCalled();
+    });
+
+    it("aligns downbeats vertically in Tapestry and separates cross-row branches", () => {
+      const tapestryIndex = VISUALIZATION_LABELS.indexOf("Tapestry");
+      expect(tapestryIndex).toBe(16);
+      expect(visualizationSeparatesPairedEdges(tapestryIndex)).toBe(true);
+
+      // 8 bars of 4 beats = 32 beats -> 4 barsPerRow across 2 stacked rows.
+      const bars = Array.from({ length: 8 }, (_, b) => ({ which: b }));
+      const beats = Array.from({ length: 32 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        neighbors: [],
+        parent: bars[Math.floor(which / 4)],
+      }));
+      const layout = computeTapestryLayout(beats as any);
+      expect(layout.beatsPerBar).toBe(4);
+      expect(layout.barsPerRow).toBe(4);
+      expect(layout.rowCount).toBe(2);
+
+      const pos = createTapestryPositioner();
+      const pts = pos({ beats: beats as any, edges: [] }, 400, 300);
+      // Beat 0 (row 0, bar 0 downbeat) and Beat 16 (row 1, bar 4 downbeat) align on X.
+      expect(Math.abs(pts[0].x - pts[16].x)).toBeLessThan(1e-6);
+      expect(pts[16].y).toBeGreaterThan(pts[0].y);
+
+      const resolver = createTapestryControlPointResolver();
+      const fwdCtrl = resolver({
+        edge: { id: 1, src: beats[0], dest: beats[16], distance: 1, deleted: false } as any,
+        from: pts[0],
+        to: pts[16],
+        fromIndex: 0,
+        toIndex: 16,
+        data: { beats: beats as any, edges: [] },
+        center: { x: 200, y: 150 },
+      });
+      const bwdCtrl = resolver({
+        edge: { id: 2, src: beats[16], dest: beats[0], distance: 1, deleted: false } as any,
+        from: pts[16],
+        to: pts[0],
+        fromIndex: 16,
+        toIndex: 0,
+        data: { beats: beats as any, edges: [] },
+        center: { x: 200, y: 150 },
+      });
+      expect(fwdCtrl[0]).toBeGreaterThan(pts[0].x);
+      expect(bwdCtrl[0]).toBeLessThan(pts[0].x);
+
+      const viz = new JukeboxViz(createContainer(), { initialIndex: tapestryIndex });
+      const ctx = canvases[0].getContext("2d") as unknown as {
+        fillRect: ReturnType<typeof vi.fn>;
+        fillText: ReturnType<typeof vi.fn>;
+        stroke: ReturnType<typeof vi.fn>;
+      };
+      ctx.fillRect = vi.fn();
+      ctx.fillText = vi.fn();
+      viz.setData({
+        beats,
+        beatVisits: Array(32).fill(0),
+        beatColors: Array(32).fill("#4ac7ff"),
+        edges: [{ id: 1, src: beats[0], dest: beats[16], distance: 1, deleted: false }],
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+      expect(ctx.fillText).toHaveBeenCalledWith("B1", expect.any(Number), expect.any(Number));
+      ctx.stroke.mockClear();
+      viz.update(16, false, 15);
+      expect(ctx.stroke).toHaveBeenCalled();
+    });
+
+    it("maps Metro sections onto distinct horizontal rails with interchange rings", () => {
+      const metroIndex = VISUALIZATION_LABELS.indexOf("Metro");
+      expect(metroIndex).toBe(17);
+      expect(visualizationSeparatesPairedEdges(metroIndex)).toBe(true);
+
+      const sec0 = { which: 0 };
+      const sec1 = { which: 1 };
+      const beats = Array.from({ length: 8 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        neighbors: [],
+        parent: { parent: which < 4 ? sec0 : sec1 },
+      }));
+      const layout = computeMetroLayout(beats as any);
+      expect(layout.lines).toHaveLength(2);
+      expect(layout.lines[0].label).toBe("S1");
+      expect(layout.lines[1].label).toBe("S2");
+
+      const pos = createMetroPositioner();
+      const pts = pos({ beats: beats as any, edges: [] }, 400, 300);
+      expect(pts[0].y).toBeLessThan(pts[4].y);
+      expect(pts[0].y).toBe(pts[3].y);
+      expect(pts[4].y).toBe(pts[7].y);
+
+      const resolver = createMetroControlPointResolver();
+      const fwdCtrl = resolver({
+        edge: { id: 1, src: beats[1], dest: beats[5], distance: 1, deleted: false } as any,
+        from: pts[1],
+        to: pts[5],
+        fromIndex: 1,
+        toIndex: 5,
+        data: { beats: beats as any, edges: [] },
+        center: { x: 200, y: 150 },
+      });
+      const bwdCtrl = resolver({
+        edge: { id: 2, src: beats[5], dest: beats[1], distance: 1, deleted: false } as any,
+        from: pts[5],
+        to: pts[1],
+        fromIndex: 5,
+        toIndex: 1,
+        data: { beats: beats as any, edges: [] },
+        center: { x: 200, y: 150 },
+      });
+      expect(fwdCtrl[0]).toBeGreaterThan((pts[1].x + pts[5].x) * 0.5);
+      expect(bwdCtrl[0]).toBeLessThan((pts[1].x + pts[5].x) * 0.5);
+
+      const viz = new JukeboxViz(createContainer(), { initialIndex: metroIndex });
+      const ctx = canvases[0].getContext("2d") as unknown as {
+        fillText: ReturnType<typeof vi.fn>;
+        arc: ReturnType<typeof vi.fn>;
+      };
+      ctx.fillText = vi.fn();
+      viz.setData({
+        beats,
+        beatVisits: Array(8).fill(0),
+        beatColors: Array(8).fill("#4ac7ff"),
+        edges: [{ id: 1, src: beats[1], dest: beats[5], distance: 1, deleted: false }],
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+      expect(ctx.fillText).toHaveBeenCalledWith("S1", expect.any(Number), expect.any(Number));
+      expect(ctx.fillText).toHaveBeenCalledWith("S2", expect.any(Number), expect.any(Number));
+      ctx.arc.mockClear();
+      viz.update(5, false, 4);
+      expect(ctx.arc).toHaveBeenCalled();
     });
 
     it("supports Matrix similarity grid, crosshair, L-jump, edge cell click, and square seek", () => {

@@ -1,7 +1,11 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { SymbolIcon } from "@/ui/components/SymbolIcon";
-import { getVisualizationSelectEntries } from "./labels";
+import {
+  MULTI_TRACK_VISUALIZATION_DESCRIPTION,
+  getVisualizationDescription,
+  getVisualizationSelectEntries,
+} from "./labels";
 import type { PlayMode } from "@forever-jukebox/shared/constants/playback";
 import type {
   AutocanonizerMixAlignmentMode,
@@ -80,6 +84,30 @@ export function VizTop({
       : autocanonizerTrioMode
         ? 3
         : 2;
+
+  const vizDescription = activeMixEnabled
+    ? MULTI_TRACK_VISUALIZATION_DESCRIPTION
+    : getVisualizationDescription(activeVizIndex);
+  const vizKey = `${activeVizIndex}:${activeMixEnabled}`;
+  const prevVizKeyRef = useRef(vizKey);
+  const [descriptionVisible, setDescriptionVisible] = useState(false);
+
+  // Briefly reveal the description tooltip when switching visualizations, then fade out.
+  useEffect(() => {
+    if (prevVizKeyRef.current === vizKey) {
+      return;
+    }
+    prevVizKeyRef.current = vizKey;
+    if (playMode !== "jukebox") {
+      setDescriptionVisible(false);
+      return;
+    }
+    setDescriptionVisible(true);
+    const timer = window.setTimeout(() => {
+      setDescriptionVisible(false);
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [vizKey, playMode]);
 
   return (
     <div className="viz-top">
@@ -298,18 +326,37 @@ export function VizTop({
               id="viz-select"
               className="viz-select"
               aria-label={t("listen.visualization")}
+              aria-describedby={vizDescription ? "viz-description" : undefined}
               value={String(activeVizIndex)}
               onChange={(event) => onActiveVizChange(Number(event.target.value))}
               disabled={playMode !== "jukebox"}
             >
               {getVisualizationSelectEntries(vizCount, t).map((entry) => (
-                <option key={entry.index} value={String(entry.index)}>
+                <option
+                  key={entry.index}
+                  value={String(entry.index)}
+                  title={getVisualizationDescription(entry.index) ?? undefined}
+                >
                   {entry.label}
                 </option>
               ))}
             </select>
             <SymbolIcon className="viz-select-arrow" name="arrow_drop_down" />
           </span>
+          {playMode === "jukebox" && vizDescription ? (
+            <span
+              id="viz-description"
+              role="tooltip"
+              className={
+                descriptionVisible
+                  ? "viz-description is-visible"
+                  : "viz-description"
+              }
+              aria-live="polite"
+            >
+              {vizDescription}
+            </span>
+          ) : null}
         </label>
         {vizAction}
       </div>

@@ -182,6 +182,87 @@ button,
   }
 }
 
+.hero-title.is-bpm-synced {
+  animation: none;
+  will-change: filter;
+}
+
+.hero-title.is-bpm-synced .hero-title-jukebox {
+  animation: none;
+}
+
+.hero-title.is-bpm-pulse {
+  animation: hero-title-beat-pulse 0.32s ease-out;
+}
+
+.hero-title.is-bpm-pulse .hero-title-neon {
+  animation: hero-title-neon-beat-pulse 0.32s ease-out;
+}
+
+.hero-title.is-bpm-pulse-strong {
+  animation: hero-title-downbeat-pulse 0.38s ease-out;
+}
+
+.hero-title.is-bpm-pulse-strong .hero-title-neon {
+  animation: hero-title-neon-downbeat-pulse 0.38s ease-out;
+}
+
+@keyframes hero-title-beat-pulse {
+  0% {
+    filter: brightness(1.14);
+    box-shadow:
+      0 0 18px var(--title-glow),
+      inset 0 0 14px color-mix(in srgb, var(--title-glow) 68%, transparent);
+  }
+  100% {
+    filter: brightness(1);
+    box-shadow:
+      0 0 12px var(--title-glow),
+      inset 0 0 10px color-mix(in srgb, var(--title-glow) 55%, transparent);
+  }
+}
+
+@keyframes hero-title-downbeat-pulse {
+  0% {
+    filter: brightness(1.2);
+    box-shadow:
+      0 0 22px var(--title-glow),
+      inset 0 0 16px color-mix(in srgb, var(--title-glow) 76%, transparent);
+  }
+  100% {
+    filter: brightness(1);
+    box-shadow:
+      0 0 12px var(--title-glow),
+      inset 0 0 10px color-mix(in srgb, var(--title-glow) 55%, transparent);
+  }
+}
+
+@keyframes hero-title-neon-beat-pulse {
+  0% {
+    text-shadow:
+      0 0 16px var(--title-glow),
+      0 0 36px var(--title-glow);
+  }
+  100% {
+    text-shadow:
+      0 0 12px var(--title-glow),
+      0 0 28px var(--title-glow);
+  }
+}
+
+@keyframes hero-title-neon-downbeat-pulse {
+  0% {
+    text-shadow:
+      0 0 18px var(--title-glow),
+      0 0 42px var(--title-glow);
+  }
+  100% {
+    text-shadow:
+      0 0 12px var(--title-glow),
+      0 0 28px var(--title-glow);
+  }
+}
+
 .settings-button {
   display: inline-flex;
   align-items: center;
@@ -1354,6 +1435,14 @@ button.is-loading::after {
   align-items: center;
   gap: 6px;
   font-size: 14px;
+}
+
+.settings-toggle-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  cursor: pointer;
 }
 
 .sleep-timer-current {
@@ -2947,6 +3036,8 @@ body.playlist-add-enabled.playlist-add-sticky .playlist-add-button {
 
 /* Floor at the viz-select box height, so the row keeps one height in every mode. */
 .viz-top {
+  position: relative;
+  z-index: 4;
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
@@ -3175,11 +3266,47 @@ body.theme-light .viz-bpm.is-bpm-changed {
 }
 
 .viz-select-group {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   padding-bottom: 0;
   font-size: 12px;
+}
+
+.viz-description {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: max-content;
+  max-width: 280px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-panel);
+  background: var(--viz-overlay);
+  backdrop-filter: blur(6px);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: right;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-2px);
+  transition:
+    opacity 0.2s ease,
+    transform 0.2s ease,
+    visibility 0.2s ease;
+  z-index: 4;
+}
+
+.viz-select-group:hover .viz-description,
+.viz-select-wrap:has(.viz-select:focus-visible) + .viz-description,
+.viz-description.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
 }
 
 .viz-select-wrap {
@@ -3792,6 +3919,11 @@ body.theme-light .viz-bpm.is-bpm-changed {
 
   .viz-select-arrow {
     right: 6px;
+  }
+
+  .viz-description {
+    max-width: min(260px, calc(100vw - 48px));
+    font-size: 10.5px;
   }
 
   .viz-top .custom-anchor-button {
@@ -5408,6 +5540,10 @@ body.theme-light .viz-bpm.is-bpm-changed {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .hero-title.is-bpm-pulse,
+  .hero-title.is-bpm-pulse-strong,
+  .hero-title.is-bpm-pulse .hero-title-neon,
+  .hero-title.is-bpm-pulse-strong .hero-title-neon,
   .lyrics-karaoke-active-group,
   .lyrics-karaoke-exiting,
   .lyrics-karaoke-next-line,

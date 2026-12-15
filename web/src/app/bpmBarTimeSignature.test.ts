@@ -19,17 +19,20 @@ import {
   resolveBpmBarSegmentCount,
   resolveBpmBarSmoothAnimation,
   resolveEffectiveMetronomeConfig,
+  resolveHeroTitleBeatPulse,
   resolveStoredBpmBarBeatOffsetForTrack,
   resolveStoredBpmBarDenominator,
   resolveStoredBpmBarNumerator,
   resolveStoredBpmBarStyle,
   resolveStoredBpmBarTimeSignatureMode,
+  resolveStoredHeroTitleBpmSyncEnabled,
   resolveStoredTimeSignatureSimilarityRestrictForTrack,
   storeBpmBarBeatOffsetForTrack,
   storeBpmBarDenominator,
   storeBpmBarNumerator,
   storeBpmBarStyle,
   storeBpmBarTimeSignatureMode,
+  storeHeroTitleBpmSyncEnabled,
   storeTimeSignatureSimilarityRestrictForTrack,
   type BpmBarTimeSignatureInput,
 } from "./bpmBarTimeSignature";
@@ -491,5 +494,51 @@ describe("bpmBarTimeSignature", () => {
         denominator: 4,
       }),
     ).not.toThrow();
+  });
+
+  it("persists and resolves the hero-title BPM sync toggle with true default", () => {
+    expect(resolveStoredHeroTitleBpmSyncEnabled()).toBe(true);
+
+    storeHeroTitleBpmSyncEnabled(false);
+    expect(localStorage.getItem("fj-hero-title-bpm-sync")).toBe("false");
+    expect(resolveStoredHeroTitleBpmSyncEnabled()).toBe(false);
+
+    storeHeroTitleBpmSyncEnabled(true);
+    expect(localStorage.getItem("fj-hero-title-bpm-sync")).toBe("true");
+    expect(resolveStoredHeroTitleBpmSyncEnabled()).toBe(true);
+
+    vi.spyOn(localStorage, "getItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    expect(resolveStoredHeroTitleBpmSyncEnabled()).toBe(true);
+    expect(() => storeHeroTitleBpmSyncEnabled(false)).not.toThrow();
+  });
+
+  it("resolves hero-title light beat pulses and strong downbeat pulses", () => {
+    const input = makeInput();
+    expect(resolveHeroTitleBeatPulse(input, null, null)).toBeNull();
+    expect(resolveHeroTitleBeatPulse(input, -1, null)).toBeNull();
+
+    // Default 4/4 pulses strong on beat 0/4/8 and light on beats 1/2/3.
+    expect(resolveHeroTitleBeatPulse(input, 0, makeBeat(0))).toBe("strong");
+    expect(resolveHeroTitleBeatPulse(input, 1, makeBeat(1))).toBe("light");
+    expect(resolveHeroTitleBeatPulse(input, 2, makeBeat(2))).toBe("light");
+    expect(resolveHeroTitleBeatPulse(input, 3, makeBeat(3))).toBe("light");
+    expect(resolveHeroTitleBeatPulse(input, 4, makeBeat(4))).toBe("strong");
+
+    // Respects custom time signatures and BPM bar beat offsets.
+    const customInput = makeInput({
+      bpmBarTimeSignatureMode: "custom",
+      bpmBarNumerator: 3,
+      bpmBarDenominator: 4,
+      bpmBarBeatOffset: 1,
+    });
+    expect(resolveHeroTitleBeatPulse(customInput, 0, makeBeat(0))).toBe("light");
+    expect(resolveHeroTitleBeatPulse(customInput, 1, makeBeat(1))).toBe("strong");
+    expect(resolveHeroTitleBeatPulse(customInput, 2, makeBeat(2))).toBe("light");
+    expect(resolveHeroTitleBeatPulse(customInput, 4, makeBeat(4))).toBe("strong");
   });
 });

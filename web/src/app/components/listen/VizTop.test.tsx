@@ -3,7 +3,11 @@ import { act, cleanup, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useAppStore } from "../../store";
 import { VizTop } from "./VizTop";
-import { VISUALIZATION_LABELS } from "../../constants";
+import {
+  MULTI_TRACK_VISUALIZATION_DESCRIPTION,
+  VISUALIZATION_LABELS,
+  getVisualizationDescription,
+} from "../../constants";
 
 const h = vi.hoisted(() => ({
   setActiveVisualization: vi.fn(),
@@ -387,5 +391,66 @@ describe("VizTop", () => {
     });
     expect(document.getElementById("lyrics-karaoke-toggle")).toBeNull();
     expect(document.getElementById("lyrics-panel-toggle")).toBeNull();
+  });
+
+  it("renders #viz-description hidden initially, reveals on switch, and fades out after 3.5s", () => {
+    vi.useFakeTimers();
+    try {
+      h.getCount.mockReturnValue(VISUALIZATION_LABELS.length);
+      const fingerprintIdx = VISUALIZATION_LABELS.indexOf("Fingerprint");
+      const metroIdx = VISUALIZATION_LABELS.indexOf("Metro");
+      act(() => {
+        useAppStore.setState({
+          playMode: "jukebox",
+          activeVizIndex: fingerprintIdx,
+          audioLoaded: true,
+          analysisLoaded: true,
+          multiTrackEnabled: false,
+        });
+      });
+
+      render(<VizTop />);
+      const desc = document.getElementById("viz-description");
+      expect(desc).not.toBeNull();
+      expect(desc!.textContent).toBe(getVisualizationDescription(fingerprintIdx));
+      expect(desc!.classList.contains("is-visible")).toBe(false);
+
+      // Switching visualizations temporarily shows the tooltip, then fades out after 3.5s.
+      act(() => {
+        useAppStore.setState({ activeVizIndex: metroIdx });
+      });
+      expect(document.getElementById("viz-description")!.textContent).toBe(
+        getVisualizationDescription(metroIdx),
+      );
+      expect(
+        document.getElementById("viz-description")!.classList.contains("is-visible"),
+      ).toBe(true);
+
+      act(() => {
+        vi.advanceTimersByTime(3500);
+      });
+      expect(
+        document.getElementById("viz-description")!.classList.contains("is-visible"),
+      ).toBe(false);
+
+      // Switches to multi-track description when multi-track mixing is active.
+      act(() => {
+        useAppStore.setState({ multiTrackEnabled: true });
+      });
+      expect(document.getElementById("viz-description")!.textContent).toBe(
+        MULTI_TRACK_VISUALIZATION_DESCRIPTION,
+      );
+      expect(
+        document.getElementById("viz-description")!.classList.contains("is-visible"),
+      ).toBe(true);
+
+      // Hides when audio is not loaded.
+      act(() => {
+        useAppStore.setState({ audioLoaded: false });
+      });
+      expect(document.getElementById("viz-description")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

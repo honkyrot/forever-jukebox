@@ -1,8 +1,17 @@
 import type { TFunction } from "i18next";
 import type { JukeboxAudioMode } from "@forever-jukebox/shared/audio/BufferedAudioPlayer";
-import { VISUALIZATION_LABELS } from "@forever-jukebox/shared/constants/visualization";
+import {
+  MULTI_TRACK_VISUALIZATION_DESCRIPTION,
+  VISUALIZATION_LABELS,
+  getVisualizationDescription,
+} from "@forever-jukebox/shared/constants/visualization";
 import { formatAudioModeTitleLabel } from "./audioMode";
 import type { PlayMode } from "@forever-jukebox/shared/constants/playback";
+
+export {
+  MULTI_TRACK_VISUALIZATION_DESCRIPTION,
+  getVisualizationDescription,
+};
 
 export function getVisualizationLabel(index: number, t: TFunction) {
   return VISUALIZATION_LABELS[index] ??

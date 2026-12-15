@@ -28,6 +28,7 @@ function select() {
 
 describe("SettingsModal", () => {
   beforeEach(() => {
+    localStorage.clear();
     act(() => {
       useAppStore.setState({
         settingsModalOpen: false,
@@ -38,6 +39,7 @@ describe("SettingsModal", () => {
           feedback_form: "form,1,2,3,4",
         },
         theme: "dark",
+        heroTitleBpmSyncEnabled: true,
         sleepTimer: {
           configuredDurationMs: null,
           endTimeMs: null,
@@ -321,5 +323,28 @@ describe("SettingsModal", () => {
         "Cached audio cleared.",
       );
     });
+  });
+
+  it("toggles hero title BPM sync and persists the preference", async () => {
+    render(<SettingsModal />);
+    act(() => {
+      useAppStore.setState({ settingsModalOpen: true });
+    });
+
+    const toggle = document.getElementById(
+      "settings-hero-title-bpm-sync",
+    ) as HTMLInputElement;
+    expect(toggle).not.toBeNull();
+    expect(toggle.checked).toBe(true);
+
+    await userEvent.click(toggle);
+    expect(useAppStore.getState().heroTitleBpmSyncEnabled).toBe(false);
+    expect(localStorage.getItem("fj-hero-title-bpm-sync")).toBe("false");
+    expect(toggle.checked).toBe(false);
+
+    await userEvent.click(toggle);
+    expect(useAppStore.getState().heroTitleBpmSyncEnabled).toBe(true);
+    expect(localStorage.getItem("fj-hero-title-bpm-sync")).toBe("true");
+    expect(toggle.checked).toBe(true);
   });
 });

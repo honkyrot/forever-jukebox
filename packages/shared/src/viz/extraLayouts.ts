@@ -198,7 +198,7 @@ export function createMatrixControlPointResolver(): LayoutEdgeControlPointResolv
 /**
  * Extracts normalized 12-dim chroma and 3-dim timbre vectors for a beat's segments.
  */
-function extractBeatFeatureVectors(beat: QuantumBase): {
+export function extractBeatFeatureVectors(beat: QuantumBase): {
   chroma: Float64Array;
   timbre: Float64Array;
   hasChroma: boolean;
@@ -410,3 +410,53 @@ export function computeMatrixSimilarityGrid(
 
   return { size, values, repBeats };
 }
+
+export {
+  METRO_LINE_HUES,
+  PITCH_CLASS_LABELS,
+  computeConstellationData,
+  computeFingerprintLayout,
+  computeHorizonProfile,
+  computeMetroLayout,
+  computeSoundscapeProjection,
+  computeTapestryLayout,
+  createConstellationControlPointResolver,
+  createConstellationPositioner,
+  createFingerprintControlPointResolver,
+  createFingerprintPositioner,
+  createHorizonControlPointResolver,
+  createHorizonPositioner,
+  createMetroControlPointResolver,
+  createMetroPositioner,
+  createSoundscapeControlPointResolver,
+  createSoundscapePositioner,
+  createTapestryControlPointResolver,
+  createTapestryPositioner,
+  createTimeLagControlPointResolver,
+  createTimeLagPositioner,
+  getBeatSegments,
+  getConstellationBounds,
+  getHorizonBounds,
+  getMetroBounds,
+  getSectionRuns,
+  getSoundscapeBounds,
+  getTapestryBounds,
+  getTimeLagBounds,
+  getTimeLagCellPoint,
+  type ConstellationBounds,
+  type ConstellationData,
+  type CustomVizMode,
+  type FingerprintCache,
+  type HorizonBounds,
+  type HorizonProfile,
+  type MetroBounds,
+  type MetroLayout,
+  type MetroLine,
+  type SectionRun,
+  type SoundscapeBounds,
+  type SoundscapeCache,
+  type SoundscapeCluster,
+  type TapestryBounds,
+  type TapestryLayout,
+  type TimeLagBounds,
+} from "./dataDrivenLayouts";
