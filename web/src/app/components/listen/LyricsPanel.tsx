@@ -302,67 +302,71 @@ export function LyricsPanel() {
       </button>
 
       <div className="lyrics-panel-header">
-        <div className="lyrics-panel-heading">
-          <span className="material-symbols-outlined lyrics-panel-icon" aria-hidden="true">
-            lyrics
-          </span>
-          <div className="lyrics-panel-title-wrap">
+        <div className="lyrics-panel-header-top">
+          <div className="lyrics-panel-heading">
+            <span className="material-symbols-outlined lyrics-panel-icon" aria-hidden="true">
+              lyrics
+            </span>
             <h2 className="lyrics-panel-title">{t("lyrics.title")}</h2>
-            {trackTitle ? (
-              <div
-                className="lyrics-panel-subtitle"
-                title={`${trackTitle}${trackArtist ? ` — ${trackArtist}` : ""}`}
-              >
-                {trackTitle}
-                {trackArtist ? ` — ${trackArtist}` : ""}
-              </div>
-            ) : null}
+          </div>
+          <div className="lyrics-panel-header-actions">
+            <button
+              type="button"
+              id="lyrics-panel-manual"
+              className="lyrics-panel-icon-btn"
+              aria-label={t("lyrics.manualButton")}
+              title={t("lyrics.manualButton")}
+              onClick={() => useAppStore.setState({ lyricsManualModalOpen: true })}
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                search
+              </span>
+            </button>
+            <button
+              type="button"
+              id="lyrics-panel-refresh"
+              className="lyrics-panel-icon-btn"
+              aria-label={t("lyrics.refresh")}
+              title={t("lyrics.refresh")}
+              onClick={() => void loadLyricsForCurrentTrack({ refresh: true })}
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                refresh
+              </span>
+            </button>
+            <button
+              type="button"
+              id="lyrics-panel-close"
+              className="lyrics-panel-icon-btn"
+              aria-label={t("lyrics.close")}
+              title={t("lyrics.close")}
+              onClick={() => setLyricsPanelOpen(false)}
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                close
+              </span>
+            </button>
           </div>
         </div>
-        <div className="lyrics-panel-header-actions">
-          {syncBadgeLabel ? (
-            <span className="lyrics-sync-badge">{syncBadgeLabel}</span>
-          ) : null}
-          {lyricsManualOverride ? (
-            <span className="lyrics-manual-badge">{t("lyrics.manualBadge")}</span>
-          ) : null}
-          <button
-            type="button"
-            id="lyrics-panel-manual"
-            className="lyrics-panel-icon-btn"
-            aria-label={t("lyrics.manualButton")}
-            title={t("lyrics.manualButton")}
-            onClick={() => useAppStore.setState({ lyricsManualModalOpen: true })}
+        {trackTitle ? (
+          <div
+            className="lyrics-panel-subtitle"
+            title={`${trackTitle}${trackArtist ? ` — ${trackArtist}` : ""}`}
           >
-            <span className="material-symbols-outlined" aria-hidden="true">
-              search
-            </span>
-          </button>
-          <button
-            type="button"
-            id="lyrics-panel-refresh"
-            className="lyrics-panel-icon-btn"
-            aria-label={t("lyrics.refresh")}
-            title={t("lyrics.refresh")}
-            onClick={() => void loadLyricsForCurrentTrack({ refresh: true })}
-          >
-            <span className="material-symbols-outlined" aria-hidden="true">
-              refresh
-            </span>
-          </button>
-          <button
-            type="button"
-            id="lyrics-panel-close"
-            className="lyrics-panel-icon-btn"
-            aria-label={t("lyrics.close")}
-            title={t("lyrics.close")}
-            onClick={() => setLyricsPanelOpen(false)}
-          >
-            <span className="material-symbols-outlined" aria-hidden="true">
-              close
-            </span>
-          </button>
-        </div>
+            {trackTitle}
+            {trackArtist ? ` — ${trackArtist}` : ""}
+          </div>
+        ) : null}
+        {syncBadgeLabel || lyricsManualOverride ? (
+          <div className="lyrics-panel-badges">
+            {syncBadgeLabel ? (
+              <span className="lyrics-sync-badge">{syncBadgeLabel}</span>
+            ) : null}
+            {lyricsManualOverride ? (
+              <span className="lyrics-manual-badge">{t("lyrics.manualBadge")}</span>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {lyricsData && lyricsData.type !== "static" ? (
