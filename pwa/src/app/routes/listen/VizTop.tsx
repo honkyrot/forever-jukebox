@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { SymbolIcon } from "@/ui/components/SymbolIcon";
-import { getVisualizationLabel } from "./labels";
+import { getVisualizationSelectEntries } from "./labels";
 import type { PlayMode } from "@forever-jukebox/shared/constants/playback";
 import type {
   AutocanonizerMixAlignmentMode,
@@ -35,6 +35,7 @@ export function VizTop({
   onAutocanonizerQuadBranchModeChange,
   onAutocanonizerMixAlignmentChange,
   action,
+  vizAction,
 }: {
   playMode: PlayMode;
   onPlayModeChange: (mode: PlayMode) => void;
@@ -68,6 +69,8 @@ export function VizTop({
   ) => void;
   // Shown after the play-mode select, such as the custom anchor button.
   action?: ReactNode;
+  // Shown after the visualization select, such as the spectrum toggle.
+  vizAction?: ReactNode;
 }) {
   const { t } = useTranslation();
   const isCanonizer = playMode === "autocanonizer";
@@ -77,12 +80,6 @@ export function VizTop({
       : autocanonizerTrioMode
         ? 3
         : 2;
-  const entries = Array.from({ length: vizCount }, (_, index) => ({
-    index,
-    label: getVisualizationLabel(index, t),
-  })).sort((a, b) =>
-    a.label.localeCompare(b.label, undefined, { sensitivity: "base" }),
-  );
 
   return (
     <div className="viz-top">
@@ -305,8 +302,8 @@ export function VizTop({
               onChange={(event) => onActiveVizChange(Number(event.target.value))}
               disabled={playMode !== "jukebox"}
             >
-              {entries.map((entry) => (
-                <option key={entry.index} value={entry.index}>
+              {getVisualizationSelectEntries(vizCount, t).map((entry) => (
+                <option key={entry.index} value={String(entry.index)}>
                   {entry.label}
                 </option>
               ))}
@@ -314,6 +311,7 @@ export function VizTop({
             <SymbolIcon className="viz-select-arrow" name="arrow_drop_down" />
           </span>
         </label>
+        {vizAction}
       </div>
       <label className="canonizer-finish">
         <input

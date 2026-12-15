@@ -164,6 +164,10 @@ def source_info_is_live(info: dict) -> bool:
     return info.get("is_live") is True
 
 
+class SourceRejected(ValueError):
+    """A source the server refuses; its message is written for the user."""
+
+
 def resolve_source_info(source_url: str) -> SourceInfo:
     if _provider_for_host(urlsplit(source_url).hostname) == "youtube" and youtube_cooldown_active():
         raise ValueError(ERROR_YOUTUBE_COOLDOWN)
@@ -182,19 +186,19 @@ def resolve_source_info(source_url: str) -> SourceInfo:
     with YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(source_url, download=False)
     if not isinstance(info, dict):
-        raise ValueError("Unsupported URL")
+        raise SourceRejected("Unsupported URL")
     entries = info.get("entries")
     if isinstance(entries, list) and entries:
-        raise ValueError("Playlists and albums are not supported")
+        raise SourceRejected("Playlists and albums are not supported")
     canonical_url = _canonical_source_url(info, source_url)
     provider = _provider_from_info(info, canonical_url)
     if provider is None:
-        raise ValueError("Unsupported URL")
+        raise SourceRejected("Unsupported URL")
     if provider == "youtube" and source_info_is_live(info):
         raise ValueError(ERROR_YOUTUBE_LIVE)
     raw_id = info.get("id")
     if not isinstance(raw_id, str) or not raw_id.strip():
-        raise ValueError("Unable to resolve source id")
+        raise SourceRejected("Unable to resolve source id")
     return SourceInfo(
         provider=provider,
         source_id=raw_id.strip(),
@@ -511,6 +515,65 @@ def _send_ntfy(topic_key: str, message: str) -> bool:
     except Exception:
         return False
     return result.returncode == 0
+
+
+YTDLP_SOLVER_KEY = "ytdlp_solver_alert"
+YTDLP_RELEASE_KEY = "ytdlp_release_alert"
+YTDLP_RELEASE_URL = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
+YTDLP_RELEASE_CHECK_INTERVAL_S = 3600.0
+# Keeps the first check clear of the request that woke the machine.
+YTDLP_RELEASE_CHECK_DELAY_S = 60.0
+
+
+def _notify_once(key: str, token: str, message: str) -> None:
+    """Send message unless token is the key's stored value; a failed send restores the value."""
+    topic_key = os.environ.get(NTFY_TOPIC_ENV)
+    if not topic_key:
+        return
+    try:
+        previous, _ = update_notify_state(DB_PATH, key, lambda _: token)
+        if previous != token and not _send_ntfy(topic_key, f"[Forever Jukebox] {message}"):
+            update_notify_state(DB_PATH, key, lambda _: previous or "")
+    except sqlite3.Error as exc:
+        log_event("notify_once_failed", key=key, error=str(exc))
+
+
+def _ytdlp_version() -> str:
+    from yt_dlp.version import __version__
+
+    return __version__
+
+
+def notify_ytdlp_solver_failure() -> None:
+    """One alert a day for each installed yt-dlp build whose JS challenge solver fails."""
+    installed = _ytdlp_version()
+    token = f"{installed} {datetime.now(timezone.utc).date()}"
+    _notify_once(YTDLP_SOLVER_KEY, token, f"yt-dlp {installed} fails YouTube JS challenges.")
+
+
+def check_ytdlp_release() -> None:
+    """One alert for each stable yt-dlp release dated after the installed build."""
+    if not os.environ.get(NTFY_TOPIC_ENV):
+        return
+    try:
+        # The worker imports this module from an environment without httpx.
+        from ..http_client import get_client
+
+        tag = get_client().get(YTDLP_RELEASE_URL).raise_for_status().json()["tag_name"]
+        installed = _ytdlp_version()
+    except Exception as exc:
+        log_event("ytdlp_release_check_failed", error=str(exc))
+        return
+    # Versions start with a zero-padded YYYY.MM.DD, so the prefixes compare as text.
+    if tag[:10] > installed[:10]:
+        _notify_once(YTDLP_RELEASE_KEY, tag, f"yt-dlp stable {tag} is out. Installed {installed}.")
+
+
+def run_ytdlp_release_checks() -> None:
+    time.sleep(YTDLP_RELEASE_CHECK_DELAY_S)
+    while True:
+        check_ytdlp_release()
+        time.sleep(YTDLP_RELEASE_CHECK_INTERVAL_S)
 
 
 def _fmt_clock(moment: datetime) -> str:

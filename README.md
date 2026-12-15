@@ -64,9 +64,8 @@ Required:
 
 Optional:
 
-- `YOUTUBE_API_KEY`: optional fallback for `/api/search/youtube` when `yt-dlp` search fails.
 - `ADMIN_KEY`: optional; required only for admin-only actions (play-count updates, and deletes outside the 30-minute grace window). Send it via `X-Admin-Key` request header.
-- `NTFY_TOPIC_KEY`: optional; sends one ntfy message when YouTube blocks downloads (403 / bot-check / rate-limit errors) and one when a download succeeds again. `GET /api/status/youtube` shows the current state.
+- `NTFY_TOPIC_KEY`: optional; sends one ntfy message when YouTube blocks downloads (403 / bot-check / rate-limit errors) and one when a download succeeds again. `GET /api/status/youtube` shows the current state. Also sends one message a day while the installed `yt-dlp` build fails YouTube JS challenges, and one for each stable `yt-dlp` release newer than the installed build.
 - `WORKER_COUNT`: optional; defaults to `1` and controls worker concurrency. A single
   instance on a local/container volume supports modest concurrency such as `6`; do not
   point multiple running app instances at the same `jobs.db`.
@@ -78,6 +77,7 @@ Optional:
 - `ALLOW_FAVORITES_SYNC`: optional; defaults to `false`. Set `true` to enable favorites sync endpoints.
 - `HOSTED_BY_NAME`: optional; shows an instance host credit in the web footer.
 - `HOSTED_BY_URL`: optional; links the host credit when `HOSTED_BY_NAME` is set.
+- `FEEDBACK_FORM`: optional; shows the **Report a bug** button in Settings, which posts to your own Google Form. Format: `<form id>,<feedback entry>,<app version entry>,<device entry>,<host entry>`, with the numeric part of each field's `entry.<number>` name. Unset or malformed hides the button.
 - `PORT`: optional; defaults to `8000`.
 - `STORAGE_BACKEND`: optional; defaults to `local` (audio and analysis under `api/storage/`). Set `s3` to keep them in an S3-compatible bucket (such as Tigris on Fly.io) instead; see [`DEPLOYMENT.md`](./DEPLOYMENT.md#optional-s3-compatible-object-storage).
 
@@ -86,7 +86,6 @@ Example `.env`:
 ```bash
 SPOTIFY_CLIENT_ID=...
 SPOTIFY_CLIENT_SECRET=...
-YOUTUBE_API_KEY=
 ADMIN_KEY=
 NTFY_TOPIC_KEY=
 WORKER_COUNT=1
@@ -98,6 +97,7 @@ ALLOW_USER_URL=false
 ALLOW_FAVORITES_SYNC=false
 HOSTED_BY_NAME=
 HOSTED_BY_URL=
+FEEDBACK_FORM=
 PORT=8000
 ```
 

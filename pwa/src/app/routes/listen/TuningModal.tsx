@@ -1,4 +1,5 @@
 import React from "react";
+import { Modal } from "@forever-jukebox/shared/ui/Modal";
 import { useTranslation } from "react-i18next";
 import {
   MAX_MAX_BRANCHES,
@@ -393,15 +394,14 @@ export function TuningModal({
   };
 
   return (
-    <div
+    <Modal
       id="tuning-modal"
-      className="modal inline-modal open"
-      role="dialog"
-      aria-modal="false"
-      aria-labelledby="tuning-title"
+      open={open}
+      onClose={onClose}
+      inline
+      ariaLabelledBy="tuning-title"
     >
-      <div className="modal-panel">
-        <div className="modal-header">
+      <div className="modal-header">
           <div className="modal-header-main">
             <h2 id="tuning-title">
               <span id="tuning-title-text">{t("tuning.title")}</span>
@@ -1483,7 +1483,6 @@ export function TuningModal({
             </div>
           ) : null}
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

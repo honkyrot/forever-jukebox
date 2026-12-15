@@ -7,7 +7,8 @@
 }
 
 /* Material Symbols Outlined subset (opsz,wght,FILL,GRAD@20..30,300..350,0..1,0)
-   holding only the SymbolIcon names; re-download from Google Fonts with icon_names= when adding one. */
+   holding the SymbolIcon names plus equalizer for the shared SpectrumToggle;
+   re-download from Google Fonts with icon_names= when adding one. */
 @font-face {
   font-family: "Material Symbols Outlined";
   src: url("./material-symbols-outlined.woff2") format("woff2");
@@ -859,10 +860,12 @@ button,
   cursor: pointer;
 }
 
+/* Floor at the viz-select box height, so the row keeps one height in every mode. */
 .viz-top {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  min-height: 24px;
   margin: 12px 12px 0;
 }
 
@@ -1157,53 +1160,6 @@ button,
   color: var(--danger-text);
 }
 
-.toast-stack {
-  position: fixed;
-  top: 16px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  max-width: min(480px, calc(100vw - 40px));
-  z-index: 30;
-  pointer-events: none;
-}
-
-.toast {
-  padding: 10px 14px;
-  border-radius: 8px;
-  border: 1px solid var(--border-panel);
-  background: var(--surface-panel);
-  color: var(--text);
-  font-size: 13px;
-  box-shadow: 0 8px 20px var(--shadow-elevated);
-  animation: toast-enter 200ms ease-out;
-  transition:
-    opacity 200ms ease,
-    transform 200ms ease;
-}
-
-.toast.exiting {
-  opacity: 0;
-  transform: translateY(-6px);
-}
-
-@keyframes toast-enter {
-  from {
-    opacity: 0;
-    transform: translateY(-8px);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .toast {
-    animation: none;
-    transition: none;
-  }
-}
-
 .modifier-badges {
   position: absolute;
   top: 60px;
@@ -1251,10 +1207,6 @@ button,
 
 .modal-backdrop:hover {
   background: transparent;
-}
-
-.modal-backdrop:disabled {
-  cursor: default;
 }
 
 .modal-panel {

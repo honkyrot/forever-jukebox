@@ -11,7 +11,7 @@ import {
 } from "../../lyrics";
 import { useAppStore } from "../../store";
 import { showToast } from "../../ui";
-import { Modal, ModalHeader } from "../Modal";
+import { Modal, ModalHeader } from "@forever-jukebox/shared/ui/Modal";
 
 type ManualTab = "search" | "import";
 
@@ -241,6 +241,7 @@ export function LyricsManualModal() {
       <ModalHeader
         title={t("lyrics.manualTitle")}
         closeId="lyrics-manual-close"
+        closeLabel={t("common.close")}
         onClose={close}
       />
       <div className="modal-body lyrics-manual-body">

@@ -218,8 +218,7 @@ export class JukeboxEngine {
     this.currentBeatIndex = clamped;
     this.recordBeatVisit(clamped);
     this.nextAudioTime = audioNow + beat.duration / playbackRate;
-    this.curRandomBranchChance = this.config.minRandomBranchChance;
-    this.branchState.curRandomBranchChance = this.curRandomBranchChance;
+    this.resetBranchChance();
     this.branchState.lastDestBySource = null;
     this.lastJumped = false;
     this.lastJumpTime = null;
@@ -264,6 +263,15 @@ export class JukeboxEngine {
   updateConfig(partial: Partial<JukeboxConfig>) {
     this.config = { ...this.config, ...partial };
     this.maybeRerollRandomSeed();
+    this.invalidateLookahead();
+  }
+
+  /**
+   * Restarts the branch chance ramp at the configured minimum and invalidates lookahead predictions.
+   */
+  resetBranchChance() {
+    this.curRandomBranchChance = this.config.minRandomBranchChance;
+    this.branchState.curRandomBranchChance = this.curRandomBranchChance;
     this.invalidateLookahead();
   }
 
@@ -357,8 +365,7 @@ export class JukeboxEngine {
     this.resolveMinLongBranch();
     this.graph = buildJumpGraph(this.analysis, this.config);
     this.insertedUserAnchorEdge = null;
-    this.curRandomBranchChance = this.config.minRandomBranchChance;
-    this.branchState.curRandomBranchChance = this.curRandomBranchChance;
+    this.resetBranchChance();
     this.applyDeletedEdges();
     this.injectCustomAnchorEdge();
     this.insertUserAnchorEdge();
@@ -924,8 +931,7 @@ export class JukeboxEngine {
     this.nextAudioTime = 0;
     this.beatsPlayed = 0;
     this.beatVisits.fill(0);
-    this.curRandomBranchChance = this.config.minRandomBranchChance;
-    this.branchState.curRandomBranchChance = this.curRandomBranchChance;
+    this.resetBranchChance();
     this.branchState.lastDestBySource = null;
     this.lastJumped = false;
     this.lastJumpTime = null;

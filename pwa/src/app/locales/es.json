@@ -60,6 +60,7 @@
     "separate": "Separando voces"
   },
   "listen": {
+    "spectrumBars": "Barras de espectro",
     "noFile": "No se ha seleccionado ningún archivo.",
     "goBack": "Volver",
     "bringingHome": "Buscando el final de la canción...",
@@ -355,7 +356,7 @@
     "anchor": "A:",
     "anchorAction": "Establecer/restablecer rama ancla seleccionada",
     "customAnchor": "Editor de ancla:",
-    "customAnchorAction": "Izquierda/Derecha mueven el extremo seleccionado, Shift mueve un compás; Enter o Esc lo cierran",
+    "customAnchorAction": "Izquierda/Derecha mueven un extremo, Shift un compás",
     "delete": "Eliminar:",
     "deleteAction": "Eliminar rama seleccionada",
     "extras": "E:",

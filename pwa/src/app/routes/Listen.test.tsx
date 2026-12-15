@@ -705,13 +705,13 @@ class MockResizeObserver {
 
 type RenderedListen = {
   container: HTMLDivElement;
-  rerender: () => void;
+  rerender: (isActive?: boolean) => void;
   unmount: () => void;
 };
 
 const activeRenderedListens = new Set<() => void>();
 
-function renderListen(): RenderedListen {
+function renderListen(isActive = true): RenderedListen {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root: Root = createRoot(container);
@@ -720,7 +720,7 @@ function renderListen(): RenderedListen {
       <MemoryRouter
         future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
       >
-        <Listen />
+        <Listen isActive={isActive} />
       </MemoryRouter>
     );
   });
@@ -739,13 +739,13 @@ function renderListen(): RenderedListen {
   activeRenderedListens.add(cleanupRoot);
   return {
     container,
-    rerender: () => {
+    rerender: (nextActive = isActive) => {
       act(() => {
         root.render(
           <MemoryRouter
             future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
           >
-            <Listen />
+            <Listen isActive={nextActive} />
           </MemoryRouter>
         );
       });
@@ -981,6 +981,36 @@ describe("Listen route behavior", () => {
 
     expect(setFileHandle).not.toHaveBeenCalled();
     rendered.unmount();
+  });
+
+  it("toggles the spectrum beside the layout select in jukebox mode only", async () => {
+    const getContext = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
+    const rendered = renderListen();
+    await settleEffects();
+
+    const toggle = getRequired<HTMLButtonElement>(
+      rendered.container,
+      "#audio-visualizer-toggle",
+    );
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    await click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(window.localStorage.getItem("fj-audio-visualizer-enabled")).toBe("1");
+    expect(rendered.container.querySelector("#jukebox-viz canvas.audio-visualizer")).not.toBeNull();
+    rendered.rerender(false);
+    expect(rendered.container.querySelector("canvas.audio-visualizer")).toBeNull();
+    rendered.rerender(true);
+
+    await changeSelect(
+      getRequired<HTMLSelectElement>(rendered.container, "#play-mode-select"),
+      "autocanonizer",
+    );
+    expect(rendered.container.querySelector("#audio-visualizer-toggle")).toBeNull();
+    expect(rendered.container.querySelector("canvas.audio-visualizer")).toBeNull();
+    rendered.unmount();
+    getContext.mockRestore();
   });
 
   it("switches between jukebox and autocanonizer UI modes", async () => {

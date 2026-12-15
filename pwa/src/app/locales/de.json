@@ -60,6 +60,7 @@
     "separate": "Trenne Gesang"
   },
   "listen": {
+    "spectrumBars": "Spektrumbalken",
     "noFile": "Keine Datei ausgewählt.",
     "goBack": "Zurück",
     "bringingHome": "Spielt zu Ende",
@@ -355,7 +356,7 @@
     "anchor": "A:",
     "anchorAction": "Ausgewählten Anker-Sprungpfad festlegen/zurücksetzen",
     "customAnchor": "Anker-Editor:",
-    "customAnchorAction": "Links/Rechts bewegen das gewählte Ende, Shift einen Takt; Enter oder Esc schließt",
+    "customAnchorAction": "Links/Rechts bewegen ein Ende, Shift einen Takt",
     "delete": "Entf:",
     "deleteAction": "Ausgewählten Sprungpfad entfernen",
     "extras": "E:",

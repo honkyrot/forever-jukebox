@@ -11,7 +11,6 @@ services:
     environment:
       SPOTIFY_CLIENT_ID: "${SPOTIFY_CLIENT_ID:-}"
       SPOTIFY_CLIENT_SECRET: "${SPOTIFY_CLIENT_SECRET:-}"
-      YOUTUBE_API_KEY: "${YOUTUBE_API_KEY:-}"
       ADMIN_KEY: "${ADMIN_KEY:-}"
       NTFY_TOPIC_KEY: "${NTFY_TOPIC_KEY:-}"
       PORT: "${PORT:-8000}"
@@ -26,6 +25,7 @@ services:
       HOSTED_BY_URL: "${HOSTED_BY_URL:-}"
       SPICY_LYRICS_CLIENT_KEY: "${SPICY_LYRICS_CLIENT_KEY:-}"
       SPICY_LYRICS_API_KEY: "${SPICY_LYRICS_API_KEY:-}"
+      FEEDBACK_FORM: "${FEEDBACK_FORM:-}"
     restart: unless-stopped
 
 volumes:

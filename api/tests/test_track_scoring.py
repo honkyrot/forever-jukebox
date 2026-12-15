@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from api.track_scoring import (
     rank_candidates,
@@ -12,7 +12,10 @@ from api.track_scoring import (
     token_ratio,
     version_tag,
 )
-from api.youtube import search_youtube_api, search_youtube_ytdlp
+from fastapi import HTTPException
+
+from api.routes import search as search_module
+from api.youtube import search_youtube_ytdlp
 
 
 def entry(
@@ -207,44 +210,6 @@ class RankCandidatesTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in items], ["far", "near"])
 
 
-class SearchYoutubeApiTests(unittest.TestCase):
-    def test_ranks_results_and_keeps_the_response_shape(self) -> None:
-        search = MagicMock()
-        search.json.return_value = {
-            "items": [{"id": {"videoId": "live"}}, {"id": {"videoId": "topic"}}]
-        }
-        videos = MagicMock()
-        videos.json.return_value = {
-            "items": [
-                {
-                    "id": "live",
-                    "contentDetails": {"duration": "PT1M24S"},
-                    "snippet": {"title": "Poland - Live at Rolling Loud", "channelTitle": "Fan Cam"},
-                    "statistics": {"viewCount": "50000000"},
-                },
-                {
-                    "id": "topic",
-                    "contentDetails": {"duration": "PT1M26S"},
-                    "snippet": {"title": "Poland", "channelTitle": "Lil Yachty - Topic"},
-                    "statistics": {},
-                },
-            ]
-        }
-        client = MagicMock()
-        client.get.side_effect = [search, videos]
-
-        items = search_youtube_api(client, "key", "Lil Yachty - Poland", 5, 84)
-
-        self.assertEqual(
-            items,
-            [
-                {"id": "topic", "title": "Poland", "duration": 86},
-                {"id": "live", "title": "Poland - Live at Rolling Loud", "duration": 84},
-            ],
-        )
-        self.assertIn("statistics", client.get.call_args_list[1].kwargs["params"]["part"])
-
-
 class SearchYoutubeYtdlpTests(unittest.TestCase):
     def test_ranks_results_and_keeps_the_response_shape(self) -> None:
         info = {
@@ -265,6 +230,24 @@ class SearchYoutubeYtdlpTests(unittest.TestCase):
                 {"id": "live", "title": "Poland - Live at Rolling Loud", "duration": 84},
             ],
         )
+
+
+class SearchFailureTextTests(unittest.TestCase):
+    def test_upstream_text_stays_out_of_the_response(self) -> None:
+        cases = (
+            (search_module.search_spotify, "search_spotify_tracks", Exception, 502, search_module.ERROR_SPOTIFY_SEARCH),
+            (search_module.search_youtube, "search_youtube_ytdlp", RuntimeError, 500, search_module.ERROR_YOUTUBE_SEARCH),
+            (search_module.search_youtube, "search_youtube_ytdlp", Exception, 502, search_module.ERROR_YOUTUBE_SEARCH),
+        )
+        for route, target, error, status_code, detail in cases:
+            with (
+                patch.object(search_module, target, side_effect=error("Turnstile Unavailable")),
+                self.assertRaises(HTTPException) as raised,
+                self.assertLogs(level="INFO") as logs,
+            ):
+                route("daft punk")
+            self.assertEqual((raised.exception.status_code, raised.exception.detail), (status_code, detail))
+            self.assertIn("Turnstile Unavailable", logs.output[0])
 
 
 if __name__ == "__main__":

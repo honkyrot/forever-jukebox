@@ -18,6 +18,7 @@ import {
 } from "./audioModes";
 import { clampVolume } from "./volume";
 import { getStereoAnalysisTap } from "./stereoAnalysisTap";
+import { reattachAnalysisSource, registerAnalysisSource } from "./analysisTap";
 import {
   backgroundClearTimeout,
   backgroundSetTimeout,
@@ -77,6 +78,7 @@ export class BufferedAudioPlayer {
   private scheduledStopOffset: number | null = null;
   private readonly masterGain: GainNode;
   private analysisTapAttached = false;
+  private readonly unregisterAnalysis: () => void;
   private readonly sourceChainInput: GainNode;
   private readonly sourceChainOutput: GainNode;
   private limiter: DynamicsCompressorNode | null = null;
@@ -133,6 +135,7 @@ export class BufferedAudioPlayer {
       this.sourceChainOutput.connect(this.masterGain);
     }
     this.rebuildSourceChain();
+    this.unregisterAnalysis = registerAnalysisSource(this.context, this.masterGain);
   }
 
   loadBuffer(buffer: AudioBuffer) {
@@ -1135,6 +1138,7 @@ export class BufferedAudioPlayer {
         this.masterGain.connect(tap.input);
       }
     }
+    reattachAnalysisSource(this.context, this.masterGain);
   }
 
   /**
@@ -1326,6 +1330,7 @@ export class BufferedAudioPlayer {
     this.onEnded = null;
     this.stopPanMotion();
     this.clearSourceChain();
+    this.unregisterAnalysis();
     try {
       this.sourceChainOutput.disconnect();
     } catch {
