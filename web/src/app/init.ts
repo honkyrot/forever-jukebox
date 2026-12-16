@@ -277,7 +277,23 @@ export function initRuntime(): void {
       autocanonizerLimePan / 100,
     );
     jukebox.setAnchorHighlightEnabled(useAppStore.getState().highlightAnchorBranch);
+    jukebox.setVisualPreferences(useAppStore.getState().visualPreferences);
+    jukebox.setOnViewportChange((dirty) => {
+      if (useAppStore.getState().playMode === "jukebox") {
+        useAppStore.setState({ vizViewportDirty: dirty });
+      }
+    });
     jukebox.setActiveIndex(DEFAULT_VISUALIZATION_INDEX);
+    jukebox.setActiveMultiTrackIndex?.(useAppStore.getState().activeMultiTrackVizIndex);
+    songsync?.setLock2DViewport?.(
+      Boolean(useAppStore.getState().visualPreferences.lock2DViewport),
+    );
+    songsync?.setOnViewportChange?.((dirty) => {
+      if (useAppStore.getState().playMode === "songsync") {
+        useAppStore.setState({ vizViewportDirty: dirty });
+      }
+    });
+    songsync?.setActiveVizIndex?.(useAppStore.getState().activeSongSyncVizIndex);
     initializePlayback();
     resetForNewTrack(context);
     document.addEventListener(

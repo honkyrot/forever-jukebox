@@ -13,6 +13,7 @@ import {
 import { startAutocanonizerPlayback, syncPredictedJumps } from "../../playback";
 import { getAppContext } from "../../runtime";
 import { useAppStore } from "../../store";
+import { LyricsAttribution } from "./LyricsAttribution";
 import { getDisplayLineText, renderSyncedLyricsLine } from "./LyricsSyllables";
 
 const MANUAL_SCROLL_PAUSE_MS = 4000;
@@ -644,11 +645,20 @@ export function LyricsPanel() {
         )}
       </div>
 
-      {lyricsData?.songWriters && lyricsData.songWriters.length > 0 ? (
+      {(lyricsData?.songWriters && lyricsData.songWriters.length > 0) ||
+      lyricsData?.source ? (
         <div className="lyrics-panel-footer">
-          {t("lyrics.attribution", {
-            writers: lyricsData.songWriters.join(", "),
-          })}
+          {lyricsData.songWriters && lyricsData.songWriters.length > 0 ? (
+            <div className="lyrics-panel-writers">
+              {t("lyrics.attribution", {
+                writers: lyricsData.songWriters.join(", "),
+              })}
+            </div>
+          ) : null}
+          <LyricsAttribution
+            lyrics={lyricsData}
+            className="lyrics-panel-source"
+          />
         </div>
       ) : null}
     </aside>

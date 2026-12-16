@@ -4,6 +4,13 @@ import { SongSyncController } from "./SongSyncController";
 vi.mock("./SongSyncViz", () => ({
   SONG_SYNC_TRACK_COLORS: ["#4F8FFF", "#10DF00", "#FF4FE7", "#FFBF4F"],
   SongSyncViz: class SongSyncViz {
+    getVizCount = () => 5;
+    getActiveVizIndex = () => 0;
+    setActiveVizIndex() {}
+    setPlaybackMotion() {}
+    resetViewport() {}
+    setOnViewportChange() {}
+    setLock2DViewport() {}
     setVisible() {}
     resizeNow() {}
     setData() {}

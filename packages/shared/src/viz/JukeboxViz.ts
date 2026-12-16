@@ -17,54 +17,111 @@ import {
   ANCHOR_MATCH_COLORS,
   BEAT_AVOID_RADIUS_PX,
   BEAT_SELECT_RADIUS_PX,
+  DEFAULT_MULTI_TRACK_VISUALIZATION_INDEX,
   EDGE_SELECT_RADIUS_PX,
   MAX_EDGE_SAMPLES,
   MAX_EDGES_BASE,
 } from "../constants/visualization";
 import {
+  HIGHWAY_AHEAD_BEATS,
+  HIGHWAY_BEHIND_BEATS,
+  computeFollowTarget3D,
+  computeHighwayLayout,
   computeMatrixSimilarityGrid,
+  computeMultiBandHighwayDecks,
   createConstellationControlPointResolver,
   createConstellationPositioner,
   createFingerprintControlPointResolver,
   createFingerprintPositioner,
+  createGlobeControlPointResolver,
+  createGlobePositioner,
+  createHelixControlPointResolver,
+  createHelixPositioner,
+  createHighwayControlPointResolver,
+  createHighwayPositioner,
   createHorizonControlPointResolver,
   createHorizonPositioner,
   createMatrixControlPointResolver,
   createMatrixPositioner,
   createMetroControlPointResolver,
   createMetroPositioner,
+  createMultiBandHighwayControlPointResolver,
+  createMultiBandHighwayPositioner,
+  createMultiChordControlPointResolver,
+  createMultiChordPositioner,
+  createMultiCloudControlPointResolver,
+  createMultiCloudPositioner,
+  createMultiOrreryControlPointResolver,
+  createMultiOrreryPositioner,
+  createMultiTurntablesControlPointResolver,
+  createMultiTurntablesPositioner,
+  createOrreryControlPointResolver,
+  createOrreryPositioner,
+  createRidgeControlPointResolver,
+  createRidgePositioner,
   createRingsPositioner,
+  createRiverControlPointResolver,
+  createRiverPositioner,
   createRosePositioner,
   createSoundscapeControlPointResolver,
   createSoundscapePositioner,
   createTapestryControlPointResolver,
   createTapestryPositioner,
-  createTimeLagControlPointResolver,
-  createTimeLagPositioner,
+  createTorusControlPointResolver,
+  createTorusPositioner,
+  formatShortTrackLabel,
+  getDefaultCamera3D,
+  getHighwayBounds,
   getMatrixBounds,
-  getTimeLagBounds,
-  getTimeLagCellPoint,
+  getMultiTrackHue,
+  isThreeDVizMode,
+  projectBandHighwayNote,
+  projectHighwayNote,
+  projectViz3DBeats,
+  resolveBandDeckFocusBeat,
+  resolveTrackBeatWindow,
+  resolveTrackSlices,
+  resolveViz3DControlPoint,
+  type Camera3D,
   type CustomVizMode,
   type MatrixSimilarityGrid,
+  type ProjectedPoint3D,
+  type ThreeDVizMode,
+  type Viz3DGeometry,
 } from "./extraLayouts";
+import {
+  drawViz3DBase,
+  drawViz3DOverlay,
+} from "./viz3dRenderers";
 import {
   drawConstellationBase,
   drawConstellationOverlay,
   drawFingerprintBase,
   drawFingerprintOverlay,
+  drawHighwayBase,
+  drawHighwayOverlay,
   drawHorizonBase,
   drawHorizonOverlay,
   drawMetroBase,
   drawMetroOverlay,
+  drawRiverBase,
+  drawRiverOverlay,
   drawSoundscapeBase,
   drawSoundscapeOverlay,
   drawTapestryBase,
   drawTapestryOverlay,
-  drawTimeLagBase,
-  drawTimeLagJump,
-  drawTimeLagScanline,
   type CustomVizRenderHelpers,
 } from "./dataDrivenRenderers";
+import {
+  drawMultiBandHighwayBase,
+  drawMultiBandHighwayOverlay,
+  drawMultiChordBase,
+  drawMultiChordOverlay,
+  drawMultiHighwayBase,
+  drawMultiHighwayOverlay,
+  drawMultiTurntablesBase,
+  drawMultiTurntablesOverlay,
+} from "./multiTrackRenderers";
 
 type VizData = NonNullable<ReturnType<JukeboxEngine["getVisualizationData"]>>;
 
@@ -145,11 +202,20 @@ export type AnchorEditState = CustomAnchor & { active: CustomAnchorEnd };
 type AnchorEditHandler = (state: AnchorEditState) => void;
 
 export type VisualEffectMode = "0" | "1" | "2" | "3" | "4";
+export type ThreeDCameraMode = "orbit" | "follow" | "still";
+
+export type PlaybackMotionState = {
+  playing: boolean;
+  currentTime?: number;
+  playbackRate?: number;
+};
 
 export type VisualPreferences = {
   visualEffectMode: VisualEffectMode;
   useSquareBeats: boolean;
   useAltSeekShape: boolean;
+  lock2DViewport?: boolean;
+  threeDCameraMode?: ThreeDCameraMode;
 };
 
 export function readStoredVisualPreferences(): VisualPreferences {
@@ -158,6 +224,8 @@ export function readStoredVisualPreferences(): VisualPreferences {
       visualEffectMode: "0",
       useSquareBeats: false,
       useAltSeekShape: false,
+      lock2DViewport: false,
+      threeDCameraMode: "orbit",
     };
   }
   const rawMode = localStorage.getItem("visualEffectMode");
@@ -165,11 +233,42 @@ export function readStoredVisualPreferences(): VisualPreferences {
     rawMode === "1" || rawMode === "2" || rawMode === "3" || rawMode === "4"
       ? rawMode
       : "0";
+  const rawCam = localStorage.getItem("threeDCameraMode");
+  const threeDCameraMode: ThreeDCameraMode =
+    rawCam === "follow" || rawCam === "still" ? rawCam : "orbit";
   return {
     visualEffectMode,
     useSquareBeats: localStorage.getItem("useSquareBeats") === "true",
     useAltSeekShape: localStorage.getItem("useAltSeekShape") === "true",
+    lock2DViewport: localStorage.getItem("lock2DViewport") === "true",
+    threeDCameraMode,
   };
+}
+
+/**
+ * Persists a partial visual preference update to `localStorage` when available.
+ */
+export function persistVisualPreferences(
+  patch: Partial<VisualPreferences>,
+): void {
+  if (typeof localStorage === "undefined") {
+    return;
+  }
+  if (patch.visualEffectMode !== undefined) {
+    localStorage.setItem("visualEffectMode", patch.visualEffectMode);
+  }
+  if (patch.useSquareBeats !== undefined) {
+    localStorage.setItem("useSquareBeats", String(patch.useSquareBeats));
+  }
+  if (patch.useAltSeekShape !== undefined) {
+    localStorage.setItem("useAltSeekShape", String(patch.useAltSeekShape));
+  }
+  if (patch.lock2DViewport !== undefined) {
+    localStorage.setItem("lock2DViewport", String(patch.lock2DViewport));
+  }
+  if (patch.threeDCameraMode !== undefined) {
+    localStorage.setItem("threeDCameraMode", patch.threeDCameraMode);
+  }
 }
 
 const ANCHOR_HANDLE_RADIUS_PX = 7;
@@ -255,6 +354,48 @@ class CanvasViz {
   private visualPreferences: VisualPreferences = readStoredVisualPreferences();
   private pitchColors: Array<string | null> = [];
   private matrixGrid: MatrixSimilarityGrid | null = null;
+  private camera3D: Camera3D | null = null;
+  private projected3D: ProjectedPoint3D[] = [];
+  private geometry3D: Viz3DGeometry | null = null;
+  private orbitDrag: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    moved: boolean;
+  } | null = null;
+  private suppressNextClick = false;
+  private autoOrbitUntil = 0;
+  private autoOrbitRafId: number | null = null;
+  private lastAutoOrbitAt = 0;
+  private viewZoom = 1;
+  private viewPanX = 0;
+  private viewPanY = 0;
+  private panDrag: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    moved: boolean;
+  } | null = null;
+  private orbitDragMode: "orbit" | "pan" = "orbit";
+  private userOrbited3D = false;
+  private userZoomed3D = false;
+  private suppressNextContextMenu = false;
+  private viewportDirty = false;
+  private onViewportChange: ((dirty: boolean) => void) | null = null;
+  private traversedEdgeCounts = new Map<string, number>();
+  private recentTrail: number[] = [];
+  private beatEnteredAt = 0;
+  private playbackMotion = {
+    playing: false,
+    anchoredTime: null as number | null,
+    anchoredAt: 0,
+    playbackRate: 1,
+    updatedAt: 0,
+  };
 
   private edgeGeometry = new WeakMap<
     Edge,
@@ -278,6 +419,9 @@ class CanvasViz {
     this.forceBendEdges = options.forceBendEdges ?? false;
     this.edgeControlPointResolver = options.edgeControlPointResolver ?? null;
     this.customMode = options.customMode ?? null;
+    if (isThreeDVizMode(this.customMode)) {
+      this.camera3D = getDefaultCamera3D(this.customMode);
+    }
     this.background = options.background;
     this.baseCanvas = document.createElement("canvas");
     this.overlayCanvas = document.createElement("canvas");
@@ -308,15 +452,35 @@ class CanvasViz {
       this.overlayCanvas.addEventListener("pointerup", this.handlePointerUp);
       this.overlayCanvas.addEventListener("pointercancel", this.handlePointerCancel);
       this.overlayCanvas.addEventListener("touchstart", this.handleTouchStart, { passive: false });
+      this.overlayCanvas.addEventListener("wheel", this.handleWheel, { passive: false });
+      this.overlayCanvas.addEventListener("contextmenu", this.handleContextMenu);
     }
   }
 
   private get isMatrixMode(): boolean {
-    return this.customMode === "matrix";
+    return (
+      this.customMode === "matrix" || this.customMode === "multi-matrix"
+    );
   }
 
-  private get isTimeLagMode(): boolean {
-    return this.customMode === "timeLag";
+  private get isHighwayMode(): boolean {
+    return (
+      this.customMode === "highway" ||
+      this.customMode === "multi-highway" ||
+      this.customMode === "multi-band-highway"
+    );
+  }
+
+  private get threeDMode(): ThreeDVizMode | null {
+    return isThreeDVizMode(this.customMode) ? this.customMode : null;
+  }
+
+  private get threeDCameraMode(): ThreeDCameraMode {
+    return this.visualPreferences.threeDCameraMode ?? "orbit";
+  }
+
+  private get has2DViewportTransform(): boolean {
+    return !this.threeDMode && (this.viewZoom !== 1 || this.viewPanX !== 0 || this.viewPanY !== 0);
   }
 
   setVisible(visible: boolean) {
@@ -337,16 +501,18 @@ class CanvasViz {
     } else {
       this.clearHoveredBeat();
       this.cancelOverlayAnimation();
+      this.cancelAutoOrbit();
     }
   }
 
   setData(data: VisualizationData) {
     this.data = data;
     this.pitchColors = computePitchBeatColors(data.beats);
-    this.matrixGrid =
-      this.isMatrixMode || this.isTimeLagMode
-        ? computeMatrixSimilarityGrid(data.beats)
-        : null;
+    this.matrixGrid = this.isMatrixMode
+      ? computeMatrixSimilarityGrid(data.beats)
+      : null;
+    this.traversedEdgeCounts.clear();
+    this.recentTrail = [];
     this.clearHoveredBeat();
     this.computePositions();
     this.computeEdgeGeometry();
@@ -365,10 +531,141 @@ class CanvasViz {
     this.drawOverlay();
   }
 
+  /**
+   * Synchronizes continuous audio playback time and rate for smooth 60fps overlay scrolling.
+   */
+  setPlaybackMotion(state: PlaybackMotionState) {
+    const now = performance.now();
+    const prevPlaying = this.playbackMotion.playing;
+    const prevRate = this.playbackMotion.playbackRate;
+    const nextRate =
+      typeof state.playbackRate === "number" &&
+      Number.isFinite(state.playbackRate) &&
+      state.playbackRate > 0
+        ? state.playbackRate
+        : prevRate;
+    const hasExplicitTime =
+      typeof state.currentTime === "number" && Number.isFinite(state.currentTime);
+    if (hasExplicitTime) {
+      this.playbackMotion.anchoredTime = state.currentTime!;
+      this.playbackMotion.anchoredAt = now;
+    } else if (
+      prevPlaying &&
+      !state.playing &&
+      this.playbackMotion.anchoredTime !== null
+    ) {
+      this.playbackMotion.anchoredTime +=
+        (Math.max(0, now - this.playbackMotion.anchoredAt) / 1000) * prevRate;
+      this.playbackMotion.anchoredAt = now;
+    }
+    this.playbackMotion.playing = Boolean(state.playing);
+    this.playbackMotion.playbackRate = nextRate;
+    this.playbackMotion.updatedAt = now;
+
+    if (this.isHighwayMode && this.visible && this.data) {
+      if (this.playbackMotion.playing) {
+        if (this.overlayRafId === null) {
+          this.drawOverlay();
+        }
+      } else if (prevPlaying) {
+        this.drawOverlay();
+      }
+    }
+  }
+
+  /**
+   * Computes the continuous fractional beat index for Rhythm Highway scrolling
+   * from the latest audio clock anchor, falling back to elapsed wall time per beat.
+   */
+  private resolveHighwayFocusBeat(now: number): number {
+    if (this.currentIndex < 0 || !this.data || this.data.beats.length === 0) {
+      return 0;
+    }
+    if (this.prefersReducedMotion()) {
+      return this.currentIndex;
+    }
+    const beats = this.data.beats;
+    const beat = beats[this.currentIndex];
+    const nextBeat = beats[this.currentIndex + 1];
+    const durationFromBeat =
+      typeof beat?.duration === "number" &&
+      Number.isFinite(beat.duration) &&
+      beat.duration > 0.02
+        ? beat.duration
+        : null;
+    const durationFromNext =
+      nextBeat &&
+      typeof beat?.start === "number" &&
+      typeof nextBeat.start === "number" &&
+      nextBeat.start - beat.start > 0.02
+        ? nextBeat.start - beat.start
+        : null;
+    const beatDuration = durationFromBeat ?? durationFromNext ?? 0.5;
+
+    let frac = 0;
+    const { playing, anchoredTime, anchoredAt, playbackRate } =
+      this.playbackMotion;
+    if (
+      anchoredTime !== null &&
+      typeof beat?.start === "number" &&
+      Number.isFinite(beat.start)
+    ) {
+      const elapsedSec = playing
+        ? (Math.max(0, now - anchoredAt) / 1000) * playbackRate
+        : 0;
+      const rawFrac = (anchoredTime + elapsedSec - beat.start) / beatDuration;
+      if (rawFrac >= -0.25 && rawFrac <= 1.25) {
+        frac = Math.max(0, Math.min(0.999, rawFrac));
+      } else if (playing && this.beatEnteredAt > 0) {
+        const wallElapsed =
+          (Math.max(0, now - this.beatEnteredAt) / 1000) * playbackRate;
+        frac = Math.max(0, Math.min(0.999, wallElapsed / beatDuration));
+      }
+    } else if (playing && this.beatEnteredAt > 0) {
+      const wallElapsed =
+        (Math.max(0, now - this.beatEnteredAt) / 1000) * playbackRate;
+      frac = Math.max(0, Math.min(0.999, wallElapsed / beatDuration));
+    }
+
+    return Math.min(Math.max(0, beats.length - 1), this.currentIndex + frac);
+  }
+
+  /**
+   * Returns true while Rhythm Highway should keep scheduling 60fps scroll frames.
+   */
+  private shouldAnimateHighwayScroll(now: number): boolean {
+    return (
+      this.isHighwayMode &&
+      this.visible &&
+      this.data !== null &&
+      this.currentIndex >= 0 &&
+      this.playbackMotion.playing &&
+      !this.prefersReducedMotion() &&
+      now - this.playbackMotion.updatedAt <= 2500
+    );
+  }
+
   update(currentIndex: number, lastJumped: boolean, previousIndex: number | null) {
     this.syncTiles();
     if (currentIndex === this.currentIndex && !lastJumped) {
       return;
+    }
+    this.beatEnteredAt = performance.now();
+    if (!this.playbackMotion.playing) {
+      this.playbackMotion.anchoredTime = null;
+    }
+    if (previousIndex !== null && previousIndex !== currentIndex) {
+      const key = `${previousIndex}:${currentIndex}`;
+      this.traversedEdgeCounts.set(
+        key,
+        (this.traversedEdgeCounts.get(key) ?? 0) + 1,
+      );
+    }
+    if (currentIndex >= 0) {
+      this.recentTrail.push(currentIndex);
+      if (this.recentTrail.length > 20) {
+        this.recentTrail.shift();
+      }
     }
     this.currentIndex = currentIndex;
     if (lastJumped && previousIndex !== null) {
@@ -379,6 +676,45 @@ class CanvasViz {
         control: this.resolveJumpControl(previousIndex, currentIndex),
       };
     }
+    if (this.threeDMode && this.visible) {
+      const camMode = this.threeDCameraMode;
+      if (camMode === "orbit" && !this.prefersReducedMotion()) {
+        this.autoOrbitUntil = performance.now() + 1200;
+        if (this.autoOrbitRafId === null) {
+          this.lastAutoOrbitAt = performance.now();
+          this.scheduleAutoOrbitFrame();
+        }
+      } else if (camMode === "follow" && currentIndex >= 0 && this.camera3D && this.geometry3D) {
+        if (this.prefersReducedMotion()) {
+          const pt3 = this.geometry3D.points[currentIndex];
+          if (pt3) {
+            const target = computeFollowTarget3D(
+              this.threeDMode,
+              pt3,
+              this.camera3D.yaw,
+              this.geometry3D,
+              currentIndex,
+            );
+            this.camera3D.yaw = target.yaw;
+            this.camera3D.pitch = target.pitch;
+            this.camera3D.target = { ...target.target };
+            this.camera3D.focusPlanetIndex = target.focusPlanetIndex ?? null;
+            if (!this.userZoomed3D && target.zoom !== undefined) {
+              this.camera3D.zoom = target.zoom;
+            }
+            this.computePositions();
+            this.computeEdgeGeometry();
+            this.drawBase();
+          }
+        } else {
+          this.autoOrbitUntil = performance.now() + 1800;
+          if (this.autoOrbitRafId === null) {
+            this.lastAutoOrbitAt = performance.now();
+            this.scheduleAutoOrbitFrame();
+          }
+        }
+      }
+    }
     this.drawOverlay();
   }
 
@@ -388,7 +724,18 @@ class CanvasViz {
     this.selectedEdge = null;
     this.predictedJumps = [];
     this.predictedJumpControls = [];
+    this.traversedEdgeCounts.clear();
+    this.recentTrail = [];
+    this.beatEnteredAt = 0;
+    this.playbackMotion = {
+      playing: false,
+      anchoredTime: null,
+      anchoredAt: 0,
+      playbackRate: 1,
+      updatedAt: 0,
+    };
     this.cancelOverlayAnimation();
+    this.cancelAutoOrbit();
     this.syncTiles();
     this.drawOverlay();
   }
@@ -403,6 +750,8 @@ class CanvasViz {
     this.overlayCanvas.removeEventListener("pointerup", this.handlePointerUp);
     this.overlayCanvas.removeEventListener("pointercancel", this.handlePointerCancel);
     this.overlayCanvas.removeEventListener("touchstart", this.handleTouchStart);
+    this.overlayCanvas.removeEventListener("wheel", this.handleWheel);
+    this.overlayCanvas.removeEventListener("contextmenu", this.handleContextMenu);
     // Removed canvases hold their bitmaps until GC, too long on low-memory devices.
     for (const canvas of this.canvases) {
       canvas.width = 0;
@@ -413,11 +762,27 @@ class CanvasViz {
     this.positions = [];
     this.pitchColors = [];
     this.matrixGrid = null;
+    this.projected3D = [];
+    this.geometry3D = null;
+    this.orbitDrag = null;
+    this.panDrag = null;
+    this.onViewportChange = null;
     this.predictedJumps = [];
     this.predictedJumpControls = [];
+    this.traversedEdgeCounts.clear();
+    this.recentTrail = [];
+    this.beatEnteredAt = 0;
+    this.playbackMotion = {
+      playing: false,
+      anchoredTime: null,
+      anchoredAt: 0,
+      playbackRate: 1,
+      updatedAt: 0,
+    };
     this.edgeGeometry = new WeakMap();
     this.bendCache.clear();
     this.cancelOverlayAnimation();
+    this.cancelAutoOrbit();
   }
 
   setOnSelect(handler: (index: number) => void) {
@@ -426,6 +791,82 @@ class CanvasViz {
 
   setOnEdgeSelect(handler: (edge: Edge | null) => void) {
     this.onEdgeSelect = handler;
+  }
+
+  /**
+   * Registers a callback notified whenever the user modifies or resets the viewport.
+   */
+  setOnViewportChange(handler: ((dirty: boolean) => void) | null) {
+    this.onViewportChange = handler;
+  }
+
+  /**
+   * Resets 2D zoom/pan or 3D camera zoom/pan/orbit back to the layout default.
+   */
+  resetViewport() {
+    this.viewZoom = 1;
+    this.viewPanX = 0;
+    this.viewPanY = 0;
+    this.userOrbited3D = false;
+    this.userZoomed3D = false;
+    this.panDrag = null;
+    this.orbitDrag = null;
+    if (this.threeDMode) {
+      this.camera3D = getDefaultCamera3D(this.threeDMode);
+      if (this.data) {
+        this.computePositions();
+        this.computeEdgeGeometry();
+      }
+    }
+    this.drawBase();
+    this.drawTiles();
+    this.drawOverlay();
+    this.syncViewportDirty();
+  }
+
+  private computeViewportDirty(): boolean {
+    if (this.threeDMode && this.camera3D) {
+      return (
+        this.userOrbited3D ||
+        this.userZoomed3D ||
+        Math.abs(this.camera3D.panX ?? 0) > 0.5 ||
+        Math.abs(this.camera3D.panY ?? 0) > 0.5
+      );
+    }
+    return (
+      Math.abs(this.viewZoom - 1) > 1e-3 ||
+      Math.abs(this.viewPanX) > 0.5 ||
+      Math.abs(this.viewPanY) > 0.5
+    );
+  }
+
+  private syncViewportDirty(): void {
+    const next = this.computeViewportDirty();
+    if (next !== this.viewportDirty) {
+      this.viewportDirty = next;
+      this.onViewportChange?.(next);
+    }
+  }
+
+  private apply2DViewportTransform(ctx: CanvasRenderingContext2D): void {
+    if (
+      this.has2DViewportTransform &&
+      typeof ctx.translate === "function" &&
+      typeof ctx.scale === "function"
+    ) {
+      ctx.translate(this.viewPanX, this.viewPanY);
+      ctx.scale(this.viewZoom, this.viewZoom);
+    }
+  }
+
+  private screenToWorld(sx: number, sy: number): Point {
+    if (!this.has2DViewportTransform) {
+      return { x: sx, y: sy };
+    }
+    return {
+      x: (sx - this.viewPanX) / this.viewZoom,
+      y: (sy - this.viewPanY) / this.viewZoom,
+    };
   }
 
   setSelectedEdge(edge: Edge | null) {
@@ -550,7 +991,23 @@ class CanvasViz {
       return;
     }
     const { width, height } = this.size;
-    this.positions = this.positioner(this.data, width, height);
+    if (this.threeDMode && this.camera3D) {
+      const result = projectViz3DBeats(
+        this.threeDMode,
+        this.data.beats,
+        this.camera3D,
+        width,
+        height,
+        this.data.tracks,
+      );
+      this.positions = result.positions;
+      this.projected3D = result.projected;
+      this.geometry3D = result.geometry;
+    } else {
+      this.positions = this.positioner(this.data, width, height);
+      this.projected3D = [];
+      this.geometry3D = null;
+    }
     this.center = { x: width / 2, y: height / 2 };
     this.bendCache.clear();
     if (this.jumpLine) {
@@ -706,6 +1163,65 @@ class CanvasViz {
 
   setVisualPreferences(prefs: VisualPreferences) {
     this.visualPreferences = prefs;
+    if (!this.threeDMode && prefs.lock2DViewport) {
+      this.panDrag = null;
+    }
+    if (this.threeDMode) {
+      const camMode = this.threeDCameraMode;
+      const focusIndex =
+        this.currentIndex >= 0
+          ? this.currentIndex
+          : this.threeDMode === "orrery" || this.threeDMode === "multi-orrery"
+            ? 0
+            : -1;
+      if (camMode !== "follow" && this.camera3D) {
+        this.camera3D.focusPlanetIndex = null;
+        this.camera3D.target = { x: 0, y: 0, z: 0 };
+        if (!this.userZoomed3D) {
+          this.camera3D.zoom = getDefaultCamera3D(this.threeDMode).zoom;
+        }
+        if (this.data) {
+          this.computePositions();
+          this.computeEdgeGeometry();
+        }
+      }
+      if (camMode === "still") {
+        this.cancelAutoOrbit();
+      } else if (
+        camMode === "follow" &&
+        focusIndex >= 0 &&
+        this.camera3D &&
+        this.geometry3D
+      ) {
+        if (this.prefersReducedMotion()) {
+          const pt3 = this.geometry3D.points[focusIndex];
+          if (pt3) {
+            const target = computeFollowTarget3D(
+              this.threeDMode,
+              pt3,
+              this.camera3D.yaw,
+              this.geometry3D,
+              focusIndex,
+            );
+            this.camera3D.yaw = target.yaw;
+            this.camera3D.pitch = target.pitch;
+            this.camera3D.target = { ...target.target };
+            this.camera3D.focusPlanetIndex = target.focusPlanetIndex ?? null;
+            if (!this.userZoomed3D && target.zoom !== undefined) {
+              this.camera3D.zoom = target.zoom;
+            }
+            this.computePositions();
+            this.computeEdgeGeometry();
+          }
+        } else if (this.visible) {
+          this.autoOrbitUntil = performance.now() + 1800;
+          if (this.autoOrbitRafId === null) {
+            this.lastAutoOrbitAt = performance.now();
+            this.scheduleAutoOrbitFrame();
+          }
+        }
+      }
+    }
     this.drawBase();
     this.drawTiles();
     this.drawOverlay();
@@ -727,22 +1243,26 @@ class CanvasViz {
       return;
     }
     this.baseCtx.save();
+    this.apply2DViewportTransform(this.baseCtx);
     this.baseCtx.lineWidth = 1;
 
     const isMultiTrack = (this.data.tracks?.length ?? 0) >= 2;
-    if (isMultiTrack) {
-      this.drawMultiTrackLanes();
-    } else if (this.isMatrixMode) {
+    if (this.isMatrixMode) {
       this.drawMatrixBase(width, height);
       this.baseCtx.restore();
       return;
+    } else if (this.threeDMode && this.camera3D) {
+      const helpers = this.createCustomRenderHelpers();
+      if (helpers) {
+        drawViz3DBase(this.threeDMode, helpers, this.camera3D, this.projected3D);
+        this.baseCtx.restore();
+        return;
+      }
     } else if (this.customMode !== null) {
       const helpers = this.createCustomRenderHelpers();
       if (helpers) {
         if (this.customMode === "soundscape") {
           drawSoundscapeBase(helpers);
-        } else if (this.customMode === "timeLag") {
-          drawTimeLagBase(helpers);
         } else if (this.customMode === "horizon") {
           drawHorizonBase(helpers);
         } else if (this.customMode === "fingerprint") {
@@ -753,10 +1273,24 @@ class CanvasViz {
           drawTapestryBase(helpers);
         } else if (this.customMode === "metro") {
           drawMetroBase(helpers);
+        } else if (this.customMode === "highway") {
+          drawHighwayBase(helpers);
+        } else if (this.customMode === "river") {
+          drawRiverBase(helpers);
+        } else if (this.customMode === "multi-turntables") {
+          drawMultiTurntablesBase(helpers);
+        } else if (this.customMode === "multi-chord") {
+          drawMultiChordBase(helpers);
+        } else if (this.customMode === "multi-highway") {
+          drawMultiHighwayBase(helpers);
+        } else if (this.customMode === "multi-band-highway") {
+          drawMultiBandHighwayBase(helpers);
         }
         this.baseCtx.restore();
         return;
       }
+    } else if (isMultiTrack) {
+      this.drawMultiTrackLanes();
     }
 
     const edges = this.data.edges;
@@ -965,9 +1499,12 @@ class CanvasViz {
     this.paintedVisits = [...visits];
     this.tileScale = resolveTileScale(visits.reduce((max, n) => Math.max(max, n), 0));
     this.tileCtx.clearRect(0, 0, this.size.width, this.size.height);
+    this.tileCtx.save();
+    this.apply2DViewportTransform(this.tileCtx);
     for (let i = 0; i < visits.length; i += 1) {
       this.paintTile(this.tileCtx, i, this.resolveTileColor(i));
     }
+    this.tileCtx.restore();
   }
 
   // Repaints only tiles whose count changed, unless the scale moved, which resizes every tile.
@@ -988,6 +1525,11 @@ class CanvasViz {
       this.drawTiles();
       return;
     }
+    if (changed.length === 0) {
+      return;
+    }
+    this.tileCtx.save();
+    this.apply2DViewportTransform(this.tileCtx);
     for (const index of changed) {
       if (visits[index] < this.paintedVisits[index]) {
         this.eraseTile(this.tileCtx, index);
@@ -995,6 +1537,7 @@ class CanvasViz {
       this.paintTile(this.tileCtx, index, this.resolveTileColor(index));
       this.paintedVisits[index] = visits[index];
     }
+    this.tileCtx.restore();
   }
 
   private tileLevel(index: number) {
@@ -1115,28 +1658,98 @@ class CanvasViz {
         );
       }
     }
-    if (this.isTimeLagMode && this.positions.length > 0) {
-      const bounds = getTimeLagBounds(this.size.width, this.size.height);
-      if (
-        bounds.width > 0 &&
-        bounds.height > 0 &&
-        x >= bounds.left &&
-        x <= bounds.left + bounds.width &&
-        y >= bounds.top &&
-        y <= bounds.top + bounds.height
-      ) {
-        if (this.positions.length === 1) {
-          return 0;
-        }
-        const ratio = (x - bounds.left) / bounds.width;
-        return Math.max(
-          0,
-          Math.min(
-            this.positions.length - 1,
-            Math.round(ratio * (this.positions.length - 1)),
-          ),
+    if (this.isHighwayMode && this.data && this.positions.length > 0) {
+      const layout = computeHighwayLayout(this.data.beats);
+      const focusBeat = this.resolveHighwayFocusBeat(performance.now());
+      if (this.customMode === "multi-band-highway") {
+        const decks = computeMultiBandHighwayDecks(
+          this.data.beats,
+          this.data.tracks,
+          this.size.width,
+          this.size.height,
         );
+        const activeWindow = resolveTrackBeatWindow(
+          this.data.beats,
+          this.data.tracks,
+          this.currentIndex >= 0 ? this.currentIndex : 0,
+          focusBeat,
+        );
+        if (!activeWindow) return null;
+        let bestNote: number | null = null;
+        let bestNoteDist = Infinity;
+        for (const deck of decks) {
+          const deckFocus = resolveBandDeckFocusBeat(
+            deck,
+            activeWindow.trackIndex,
+            focusBeat,
+            activeWindow.slice,
+            this.data.beats,
+            this.predictedJumps,
+          );
+          const deckEnd = Math.min(
+            this.positions.length - 1,
+            deck.startBeatIndex + Math.max(0, deck.beatCount - 1),
+          );
+          const startBeat = Math.max(
+            deck.startBeatIndex,
+            Math.floor(deckFocus) - HIGHWAY_BEHIND_BEATS,
+          );
+          const endBeat = Math.min(
+            deckEnd,
+            Math.ceil(deckFocus) + HIGHWAY_AHEAD_BEATS,
+          );
+          for (let i = startBeat; i <= endBeat; i += 1) {
+            const p = projectBandHighwayNote(
+              i - deckFocus,
+              layout.lanes[i] ?? 0,
+              deck,
+            );
+            if (!p.visible) continue;
+            const d = Math.hypot(p.x - x, p.y - y);
+            const hitTol = Math.max(
+              BEAT_SELECT_RADIUS_PX * 1.4,
+              p.laneWidth * 0.45,
+            );
+            if (d <= hitTol && d < bestNoteDist) {
+              bestNoteDist = d;
+              bestNote = i;
+            }
+          }
+        }
+        return bestNote;
       }
+      const bounds = getHighwayBounds(this.size.width, this.size.height);
+      const windowBounds =
+        this.customMode === "multi-highway"
+          ? resolveTrackBeatWindow(
+              this.data.beats,
+              this.data.tracks,
+              this.currentIndex >= 0 ? this.currentIndex : 0,
+              focusBeat,
+            )
+          : null;
+      const startBeat =
+        windowBounds?.startBeat ??
+        Math.max(0, Math.floor(focusBeat) - HIGHWAY_BEHIND_BEATS);
+      const endBeat =
+        windowBounds?.endBeat ??
+        Math.min(
+          this.positions.length - 1,
+          Math.ceil(focusBeat) + HIGHWAY_AHEAD_BEATS,
+        );
+      let bestNote: number | null = null;
+      let bestNoteDist = Infinity;
+      for (let i = startBeat; i <= endBeat; i += 1) {
+        const p = projectHighwayNote(i - focusBeat, layout.lanes[i] ?? 0, bounds);
+        if (!p.visible) continue;
+        const d = Math.hypot(p.x - x, p.y - y);
+        const hitTol = Math.max(BEAT_SELECT_RADIUS_PX * 1.4, p.laneWidth * 0.42);
+        if (d <= hitTol && d < bestNoteDist) {
+          bestNoteDist = d;
+          bestNote = i;
+        }
+      }
+      return bestNote;
     }
     let bestIndex: number | null = null;
     let bestDist = Infinity;
@@ -1148,7 +1761,41 @@ class CanvasViz {
         bestIndex = i;
       }
     }
-    return bestDist <= BEAT_SELECT_RADIUS_PX ? bestIndex : null;
+    const hitRadius = Math.max(3, BEAT_SELECT_RADIUS_PX / Math.max(1, this.viewZoom));
+    return bestDist <= hitRadius ? bestIndex : null;
+  }
+
+  private resolveCursorColor(beatIndex: number): string {
+    if (beatIndex < 0) {
+      return this.theme.beatHighlight;
+    }
+    if (this.visualPreferences.visualEffectMode === "1") {
+      const progress = beatIndex / Math.max(1, this.positions.length);
+      return `hsl(${progress * 360}, 100%, 70%)`;
+    }
+    if (
+      this.visualPreferences.visualEffectMode === "3" &&
+      !this.tileCanvas
+    ) {
+      // Keep Classic's tile marker in the theme highlight so it stays visible
+      // over full-height tiles already painted with the same beat color.
+      return this.resolveEngineBeatColor(
+        beatIndex,
+        1,
+        this.theme.beatHighlight
+      );
+    }
+    if (
+      this.visualPreferences.visualEffectMode === "4" &&
+      !this.tileCanvas
+    ) {
+      return this.resolvePitchBeatColor(
+        beatIndex,
+        1,
+        this.theme.beatHighlight
+      );
+    }
+    return this.theme.beatHighlight;
   }
 
   private drawBeatCursor(point: Point, color: string, index?: number) {
@@ -1183,16 +1830,73 @@ class CanvasViz {
     if (!this.data || !this.visible) {
       return;
     }
-    const now = performance.now();
+    this.overlayCtx.save();
+    this.apply2DViewportTransform(this.overlayCtx);
+    try {
+      const now = performance.now();
     const hasAnimatedLookahead =
       this.predictedJumps.length > 0 && !this.prefersReducedMotion();
+    const customHelpers =
+      this.customMode !== null && this.customMode !== "matrix"
+        ? this.createCustomRenderHelpers(now)
+        : null;
+
+    if (this.isHighwayMode && customHelpers) {
+      if (this.anchorEdit) {
+        this.drawAnchorEditor(this.anchorEdit);
+      }
+      const cursorColor = this.resolveCursorColor(
+        this.currentIndex >= 0 ? this.currentIndex : 0,
+      );
+      const focusBeat = this.resolveHighwayFocusBeat(now);
+      if (this.customMode === "multi-band-highway") {
+        drawMultiBandHighwayOverlay(
+          customHelpers,
+          this.currentIndex,
+          cursorColor,
+          this.hoveredBeat,
+          focusBeat,
+        );
+      } else if (this.customMode === "multi-highway") {
+        drawMultiHighwayOverlay(
+          customHelpers,
+          this.currentIndex,
+          cursorColor,
+          this.hoveredBeat,
+          focusBeat,
+        );
+      } else {
+        drawHighwayOverlay(
+          customHelpers,
+          this.currentIndex,
+          cursorColor,
+          this.hoveredBeat,
+          focusBeat,
+        );
+      }
+      let fadeDelayMs: number | null = null;
+      if (this.jumpLine) {
+        const age = now - this.jumpLine.at;
+        const step = Math.floor((age * JUMP_FADE_STEPS) / JUMP_FADE_MS);
+        if (step < JUMP_FADE_STEPS) {
+          fadeDelayMs = ((step + 1) * JUMP_FADE_MS) / JUMP_FADE_STEPS - age;
+        } else {
+          this.jumpLine = null;
+        }
+      }
+      const scheduledRaf =
+        hasAnimatedLookahead || this.shouldAnimateHighwayScroll(now)
+          ? this.scheduleOverlayFrame()
+          : false;
+      if (!scheduledRaf && fadeDelayMs !== null) {
+        this.requestOverlayAnimation(fadeDelayMs);
+      }
+      return;
+    }
+
     if (this.predictedJumps.length > 0) {
       this.drawPredictedJumps(now);
     }
-    const customHelpers =
-      this.customMode !== null && this.customMode !== "matrix"
-        ? this.createCustomRenderHelpers()
-        : null;
 
     if (this.selectedEdge && !this.selectedEdge.deleted) {
       this.drawEdge(
@@ -1212,18 +1916,6 @@ class CanvasViz {
           this.overlayCtx.arc(cell.x, cell.y, 4.5, 0, Math.PI * 2);
           this.overlayCtx.fill();
         }
-      } else if (this.isTimeLagMode) {
-        const bounds = getTimeLagBounds(width, height);
-        const cell = getTimeLagCellPoint(
-          this.selectedEdge.src.which,
-          this.selectedEdge.dest.which,
-          this.positions.length,
-          bounds,
-        );
-        this.overlayCtx.fillStyle = this.theme.edgeSelected;
-        this.overlayCtx.beginPath();
-        this.overlayCtx.arc(cell.x, cell.y, 4.5, 0, Math.PI * 2);
-        this.overlayCtx.fill();
       }
     }
     if (this.anchorEdit) {
@@ -1232,13 +1924,6 @@ class CanvasViz {
     if (this.hoveredBeat !== null) {
       if (this.isMatrixMode) {
         this.drawMatrixCrosshair(
-          this.hoveredBeat,
-          this.resolveBeatHighlightColor(0.25),
-          this.theme.beatHighlight,
-        );
-      } else if (this.isTimeLagMode && customHelpers) {
-        drawTimeLagScanline(
-          customHelpers,
           this.hoveredBeat,
           this.resolveBeatHighlightColor(0.25),
           this.theme.beatHighlight,
@@ -1276,6 +1961,9 @@ class CanvasViz {
       }
     }
     if (this.currentIndex < 0) {
+      if (this.customMode === "river" && customHelpers) {
+        drawRiverOverlay(customHelpers, -1, this.theme.beatHighlight);
+      }
       if (hasAnimatedLookahead) {
         this.scheduleOverlayFrame();
       }
@@ -1289,42 +1977,19 @@ class CanvasViz {
           this.resolveBeatHighlightColor(0.35),
           this.theme.beatHighlight,
         );
-      } else if (this.isTimeLagMode && customHelpers) {
-        drawTimeLagScanline(
-          customHelpers,
-          this.currentIndex,
-          this.resolveBeatHighlightColor(0.35),
-          this.theme.beatHighlight,
-        );
       }
-      let cursorColor = this.theme.beatHighlight;
-      if (this.visualPreferences.visualEffectMode === "1") {
-        const progress =
-          this.currentIndex / Math.max(1, this.positions.length);
-        cursorColor = `hsl(${progress * 360}, 100%, 70%)`;
-      } else if (
-        this.visualPreferences.visualEffectMode === "3" &&
-        !this.tileCanvas
-      ) {
-        // Keep Classic's tile marker in the theme highlight so it stays visible
-        // over full-height tiles already painted with the same beat color.
-        cursorColor = this.resolveEngineBeatColor(
-          this.currentIndex,
-          1,
-          this.theme.beatHighlight
-        );
-      } else if (
-        this.visualPreferences.visualEffectMode === "4" &&
-        !this.tileCanvas
-      ) {
-        cursorColor = this.resolvePitchBeatColor(
-          this.currentIndex,
-          1,
-          this.theme.beatHighlight
-        );
-      }
+      const cursorColor = this.resolveCursorColor(this.currentIndex);
       if (customHelpers) {
-        if (this.customMode === "soundscape") {
+        if (this.threeDMode && this.camera3D) {
+          drawViz3DOverlay(
+            this.threeDMode,
+            customHelpers,
+            this.camera3D,
+            this.projected3D,
+            this.currentIndex,
+            cursorColor,
+          );
+        } else if (this.customMode === "soundscape") {
           drawSoundscapeOverlay(customHelpers, this.currentIndex);
         } else if (this.customMode === "horizon") {
           drawHorizonOverlay(customHelpers, this.currentIndex, cursorColor);
@@ -1336,6 +2001,12 @@ class CanvasViz {
           drawTapestryOverlay(customHelpers, this.currentIndex, cursorColor);
         } else if (this.customMode === "metro") {
           drawMetroOverlay(customHelpers, this.currentIndex, cursorColor);
+        } else if (this.customMode === "river") {
+          drawRiverOverlay(customHelpers, this.currentIndex, cursorColor);
+        } else if (this.customMode === "multi-turntables") {
+          drawMultiTurntablesOverlay(customHelpers, this.currentIndex, cursorColor);
+        } else if (this.customMode === "multi-chord") {
+          drawMultiChordOverlay(customHelpers, this.currentIndex, cursorColor);
         }
       }
       if (this.tileCanvas) {
@@ -1366,13 +2037,6 @@ class CanvasViz {
             this.overlayCtx.beginPath();
             this.overlayCtx.arc(to.x, from.y, 4, 0, Math.PI * 2);
             this.overlayCtx.fill();
-          } else if (this.isTimeLagMode && customHelpers) {
-            drawTimeLagJump(
-              customHelpers,
-              this.jumpLine.from,
-              this.jumpLine.to,
-              jumpColor,
-            );
           } else if (this.jumpLine.control) {
             this.drawBentLineWithControl(
               this.overlayCtx,
@@ -1401,6 +2065,9 @@ class CanvasViz {
       : false;
     if (!scheduledRaf && fadeDelayMs !== null) {
       this.requestOverlayAnimation(fadeDelayMs);
+    }
+    } finally {
+      this.overlayCtx.restore();
     }
   }
 
@@ -1549,6 +2216,115 @@ class CanvasViz {
     );
   }
 
+  private scheduleAutoOrbitFrame(): void {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.requestAnimationFrame === "function"
+    ) {
+      this.autoOrbitRafId = window.requestAnimationFrame((frameTime) => {
+        this.autoOrbitRafId = null;
+        const now = typeof frameTime === "number" ? frameTime : performance.now();
+        if (
+          !this.visible ||
+          !this.data ||
+          !this.threeDMode ||
+          !this.camera3D ||
+          this.orbitDrag?.moved
+        ) {
+          return;
+        }
+        const camMode = this.threeDCameraMode;
+        if (camMode === "still") {
+          return;
+        }
+        const dt = Math.min(0.05, Math.max(0, (now - this.lastAutoOrbitAt) / 1000));
+        this.lastAutoOrbitAt = now;
+        let keepRunning = false;
+        if (camMode === "orbit") {
+          if (now >= this.autoOrbitUntil) {
+            return;
+          }
+          this.camera3D.yaw += dt * 0.16;
+          keepRunning = true;
+        } else if (camMode === "follow" && this.geometry3D) {
+          const focusIndex =
+            this.currentIndex >= 0
+              ? this.currentIndex
+              : this.threeDMode === "orrery" || this.threeDMode === "multi-orrery"
+                ? 0
+                : -1;
+          const pt3 =
+            focusIndex >= 0 ? this.geometry3D.points[focusIndex] : undefined;
+          if (!pt3) {
+            return;
+          }
+          const target = computeFollowTarget3D(
+            this.threeDMode,
+            pt3,
+            this.camera3D.yaw,
+            this.geometry3D,
+            focusIndex,
+          );
+          const diffYaw = Math.atan2(
+            Math.sin(target.yaw - this.camera3D.yaw),
+            Math.cos(target.yaw - this.camera3D.yaw),
+          );
+          const diffPitch = target.pitch - this.camera3D.pitch;
+          const alpha = 1 - Math.exp(-dt * 4.8);
+          this.camera3D.yaw += diffYaw * alpha;
+          this.camera3D.pitch += diffPitch * alpha;
+          this.camera3D.focusPlanetIndex = target.focusPlanetIndex ?? null;
+
+          const curTarget = this.camera3D.target ?? { x: 0, y: 0, z: 0 };
+          const dxT = target.target.x - curTarget.x;
+          const dyT = target.target.y - curTarget.y;
+          const dzT = target.target.z - curTarget.z;
+          this.camera3D.target = {
+            x: curTarget.x + dxT * alpha,
+            y: curTarget.y + dyT * alpha,
+            z: curTarget.z + dzT * alpha,
+          };
+          const targetDist = Math.hypot(dxT, dyT, dzT);
+
+          let zoomDiff = 0;
+          if (!this.userZoomed3D) {
+            const desiredZoom =
+              target.zoom ?? getDefaultCamera3D(this.threeDMode).zoom;
+            zoomDiff = desiredZoom - this.camera3D.zoom;
+            this.camera3D.zoom += zoomDiff * alpha;
+          }
+
+          keepRunning =
+            now < this.autoOrbitUntil ||
+            Math.abs(diffYaw) > 0.004 ||
+            Math.abs(diffPitch) > 0.004 ||
+            targetDist > 0.004 ||
+            Math.abs(zoomDiff) > 0.008;
+        }
+        if (!keepRunning) {
+          return;
+        }
+        this.computePositions();
+        this.computeEdgeGeometry();
+        this.drawBase();
+        this.drawOverlay();
+        this.scheduleAutoOrbitFrame();
+      });
+    }
+  }
+
+  private cancelAutoOrbit(): void {
+    if (this.autoOrbitRafId !== null) {
+      if (
+        typeof window !== "undefined" &&
+        typeof window.cancelAnimationFrame === "function"
+      ) {
+        window.cancelAnimationFrame(this.autoOrbitRafId);
+      }
+      this.autoOrbitRafId = null;
+    }
+  }
+
   private scheduleOverlayFrame(): boolean {
     if (
       typeof window !== "undefined" &&
@@ -1655,9 +2431,14 @@ class CanvasViz {
     }
   }
 
-  private pointerPosition(event: { clientX: number; clientY: number }): Point {
+  private screenPointerPosition(event: { clientX: number; clientY: number }): Point {
     const rect = this.overlayCanvas.getBoundingClientRect();
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  }
+
+  private pointerPosition(event: { clientX: number; clientY: number }): Point {
+    const screen = this.screenPointerPosition(event);
+    return this.screenToWorld(screen.x, screen.y);
   }
 
   private anchorHandleAt(point: Point, pointerType: string): CustomAnchorEnd | null {
@@ -1695,24 +2476,116 @@ class CanvasViz {
   }
 
   private readonly handlePointerDown = (event: PointerEvent) => {
-    if (!this.anchorEdit || !this.data || !this.visible || this.anchorDrag) {
+    this.suppressNextClick = false;
+    if (!this.data || !this.visible) {
       return;
     }
-    const end = this.anchorHandleAt(this.pointerPosition(event), event.pointerType);
-    if (!end) {
+    if (this.anchorEdit) {
+      if (this.anchorDrag) {
+        return;
+      }
+      const end = this.anchorHandleAt(this.pointerPosition(event), event.pointerType);
+      if (!end) {
+        return;
+      }
+      event.preventDefault();
+      try {
+        this.overlayCanvas.setPointerCapture(event.pointerId);
+      } catch {
+        // Capture is best effort; the drag still works while the pointer stays on the canvas.
+      }
+      this.anchorDrag = { pointerId: event.pointerId, origin: { ...this.anchorEdit } };
+      this.anchorEdit = { ...this.anchorEdit, active: end };
+      this.overlayCanvas.style.cursor = "grabbing";
+      this.drawOverlay();
+      this.onAnchorEditChange?.({ ...this.anchorEdit });
+      return;
+    }
+    if (this.threeDMode && this.camera3D && !this.orbitDrag) {
+      const pos = this.screenPointerPosition(event);
+      this.orbitDragMode =
+        event.shiftKey || event.button === 1 || event.button === 2
+          ? "pan"
+          : "orbit";
+      this.orbitDrag = {
+        pointerId: event.pointerId,
+        startX: pos.x,
+        startY: pos.y,
+        lastX: pos.x,
+        lastY: pos.y,
+        moved: false,
+      };
+      return;
+    }
+    if (
+      !this.threeDMode &&
+      !this.visualPreferences.lock2DViewport &&
+      !this.panDrag &&
+      (event.button === 0 || event.button === undefined)
+    ) {
+      const pos = this.screenPointerPosition(event);
+      this.panDrag = {
+        pointerId: event.pointerId,
+        startX: pos.x,
+        startY: pos.y,
+        lastX: pos.x,
+        lastY: pos.y,
+        moved: false,
+      };
+    }
+  };
+
+  private readonly handleContextMenu = (event: MouseEvent) => {
+    if (this.suppressNextContextMenu) {
+      this.suppressNextContextMenu = false;
+      event.preventDefault();
+    }
+  };
+
+  private readonly handleWheel = (event: WheelEvent) => {
+    if (!this.data || !this.visible || this.anchorEdit) {
+      return;
+    }
+    if (!this.threeDMode && this.visualPreferences.lock2DViewport) {
       return;
     }
     event.preventDefault();
-    try {
-      this.overlayCanvas.setPointerCapture(event.pointerId);
-    } catch {
-      // Capture is best effort; the drag still works while the pointer stays on the canvas.
+    const clampedDelta = Math.max(-120, Math.min(120, event.deltaY));
+    const factor = Math.exp(-clampedDelta * 0.0018);
+
+    if (this.threeDMode && this.camera3D) {
+      this.userZoomed3D = true;
+      this.camera3D.zoom = Math.max(
+        0.5,
+        Math.min(3.2, this.camera3D.zoom * factor),
+      );
+      this.computePositions();
+      this.computeEdgeGeometry();
+      this.drawBase();
+      this.drawOverlay();
+      this.syncViewportDirty();
+      return;
     }
-    this.anchorDrag = { pointerId: event.pointerId, origin: { ...this.anchorEdit } };
-    this.anchorEdit = { ...this.anchorEdit, active: end };
-    this.overlayCanvas.style.cursor = "grabbing";
+
+    const screen = this.screenPointerPosition(event);
+    const nextZoom = Math.max(0.5, Math.min(4.5, this.viewZoom * factor));
+    const scaleRatio = nextZoom / this.viewZoom;
+    this.viewPanX = screen.x - (screen.x - this.viewPanX) * scaleRatio;
+    this.viewPanY = screen.y - (screen.y - this.viewPanY) * scaleRatio;
+    this.viewZoom = nextZoom;
+    if (
+      Math.abs(this.viewZoom - 1) < 1e-3 &&
+      Math.abs(this.viewPanX) < 0.5 &&
+      Math.abs(this.viewPanY) < 0.5
+    ) {
+      this.viewZoom = 1;
+      this.viewPanX = 0;
+      this.viewPanY = 0;
+    }
+    this.drawBase();
+    this.drawTiles();
     this.drawOverlay();
-    this.onAnchorEditChange?.({ ...this.anchorEdit });
+    this.syncViewportDirty();
   };
 
   // A touch on a handle must not scroll the page; a swipe anywhere else still does.
@@ -1729,6 +2602,27 @@ class CanvasViz {
   };
 
   private readonly handlePointerUp = (event: PointerEvent) => {
+    if (this.orbitDrag && event.pointerId === this.orbitDrag.pointerId) {
+      if (this.orbitDrag.moved) {
+        this.suppressNextClick = true;
+        if (event.button === 2) {
+          this.suppressNextContextMenu = true;
+        }
+        this.releaseAnchorPointer(event.pointerId);
+        this.overlayCanvas.style.cursor = "";
+      }
+      this.orbitDrag = null;
+      return;
+    }
+    if (this.panDrag && event.pointerId === this.panDrag.pointerId) {
+      if (this.panDrag.moved) {
+        this.suppressNextClick = true;
+        this.releaseAnchorPointer(event.pointerId);
+        this.overlayCanvas.style.cursor = "";
+      }
+      this.panDrag = null;
+      return;
+    }
     if (!this.anchorDrag || event.pointerId !== this.anchorDrag.pointerId || !this.anchorEdit) {
       return;
     }
@@ -1739,6 +2633,20 @@ class CanvasViz {
   };
 
   private readonly handlePointerCancel = (event: PointerEvent) => {
+    if (this.orbitDrag && event.pointerId === this.orbitDrag.pointerId) {
+      if (this.orbitDrag.moved) {
+        this.releaseAnchorPointer(event.pointerId);
+      }
+      this.orbitDrag = null;
+      this.overlayCanvas.style.cursor = "";
+    }
+    if (this.panDrag && event.pointerId === this.panDrag.pointerId) {
+      if (this.panDrag.moved) {
+        this.releaseAnchorPointer(event.pointerId);
+      }
+      this.panDrag = null;
+      this.overlayCanvas.style.cursor = "";
+    }
     if (this.anchorDrag && event.pointerId === this.anchorDrag.pointerId) {
       this.releaseAnchorPointer(event.pointerId);
       this.cancelAnchorDrag();
@@ -1784,15 +2692,18 @@ class CanvasViz {
   }
 
   private readonly handleCanvasClick = (event: MouseEvent) => {
+    if (this.suppressNextClick) {
+      this.suppressNextClick = false;
+      return;
+    }
     if (!this.data || !this.visible || this.anchorEdit) {
       return;
     }
-    const rect = this.overlayCanvas.getBoundingClientRect();
-    const x = event.clientX - rect.left;
-    const y = event.clientY - rect.top;
-    // In Matrix and Time-Lag modes, clicking an off-diagonal/lag branch cell
+    const screen = this.screenPointerPosition(event);
+    const { x, y } = this.screenToWorld(screen.x, screen.y);
+    // In Matrix mode, clicking an off-diagonal branch cell
     // takes priority over seeking inside the plot area.
-    if ((this.isMatrixMode || this.isTimeLagMode) && this.onEdgeSelect) {
+    if (this.isMatrixMode && this.onEdgeSelect) {
       const bestCellEdge = this.findNearestEdgeAt(x, y, EDGE_SELECT_RADIUS_PX);
       if (bestCellEdge) {
         const nextEdge = this.selectedEdge === bestCellEdge ? null : bestCellEdge;
@@ -1835,10 +2746,6 @@ class CanvasViz {
     if (!this.data) {
       return null;
     }
-    const timeLagBounds = this.isTimeLagMode
-      ? getTimeLagBounds(this.size.width, this.size.height)
-      : null;
-    const count = this.positions.length;
     let bestEdge: Edge | null = null;
     let bestEdgeDist = Infinity;
     for (const edge of this.data.edges) {
@@ -1853,14 +2760,6 @@ class CanvasViz {
       let dist: number;
       if (this.isMatrixMode) {
         dist = Math.hypot(x - to.x, y - from.y);
-      } else if (timeLagBounds) {
-        const cell = getTimeLagCellPoint(
-          edge.src.which,
-          edge.dest.which,
-          count,
-          timeLagBounds,
-        );
-        dist = Math.hypot(x - cell.x, y - cell.y);
       } else {
         const geometry = this.getEdgeGeometry(edge);
         if (!geometry) {
@@ -1881,7 +2780,8 @@ class CanvasViz {
         bestEdge = edge;
       }
     }
-    return bestEdge && bestEdgeDist <= thresholdPx ? bestEdge : null;
+    const edgeRadius = Math.max(3, thresholdPx / Math.max(1, this.viewZoom));
+    return bestEdge && bestEdgeDist <= edgeRadius ? bestEdge : null;
   }
 
   private readonly handlePointerMove = (event: PointerEvent) => {
@@ -1899,14 +2799,85 @@ class CanvasViz {
       this.overlayCanvas.style.cursor = over ? "grab" : "";
       return;
     }
+    if (
+      this.orbitDrag &&
+      event.pointerId === this.orbitDrag.pointerId &&
+      this.camera3D
+    ) {
+      const pos = this.screenPointerPosition(event);
+      if (!this.orbitDrag.moved) {
+        if (
+          Math.hypot(pos.x - this.orbitDrag.startX, pos.y - this.orbitDrag.startY) >
+          5
+        ) {
+          this.orbitDrag.moved = true;
+          this.overlayCanvas.style.cursor = "grabbing";
+          try {
+            this.overlayCanvas.setPointerCapture(event.pointerId);
+          } catch {
+            // Capture is best effort.
+          }
+        } else {
+          return;
+        }
+      }
+      const dx = pos.x - this.orbitDrag.lastX;
+      const dy = pos.y - this.orbitDrag.lastY;
+      this.orbitDrag.lastX = pos.x;
+      this.orbitDrag.lastY = pos.y;
+      if (this.orbitDragMode === "pan") {
+        this.camera3D.panX = (this.camera3D.panX ?? 0) + dx;
+        this.camera3D.panY = (this.camera3D.panY ?? 0) + dy;
+      } else {
+        this.camera3D.yaw += dx * 0.008;
+        this.camera3D.pitch = Math.max(
+          -1.25,
+          Math.min(1.25, this.camera3D.pitch + dy * 0.008),
+        );
+        this.userOrbited3D = true;
+      }
+      this.computePositions();
+      this.computeEdgeGeometry();
+      this.drawBase();
+      this.drawOverlay();
+      this.syncViewportDirty();
+      return;
+    }
+    if (this.panDrag && event.pointerId === this.panDrag.pointerId) {
+      const pos = this.screenPointerPosition(event);
+      if (!this.panDrag.moved) {
+        if (
+          Math.hypot(pos.x - this.panDrag.startX, pos.y - this.panDrag.startY) > 5
+        ) {
+          this.panDrag.moved = true;
+          this.overlayCanvas.style.cursor = "grabbing";
+          try {
+            this.overlayCanvas.setPointerCapture(event.pointerId);
+          } catch {
+            // Capture is best effort.
+          }
+        } else {
+          return;
+        }
+      }
+      const dx = pos.x - this.panDrag.lastX;
+      const dy = pos.y - this.panDrag.lastY;
+      this.panDrag.lastX = pos.x;
+      this.panDrag.lastY = pos.y;
+      this.viewPanX += dx;
+      this.viewPanY += dy;
+      this.drawBase();
+      this.drawTiles();
+      this.drawOverlay();
+      this.syncViewportDirty();
+      return;
+    }
     if (event.pointerType === "touch") {
       this.setHoveredBeat(null);
       return;
     }
-    const rect = this.overlayCanvas.getBoundingClientRect();
-    this.setHoveredBeat(
-      this.beatIndexAt(event.clientX - rect.left, event.clientY - rect.top),
-    );
+    const world = this.pointerPosition(event);
+    this.setHoveredBeat(this.beatIndexAt(world.x, world.y));
   };
 
   private readonly handlePointerLeave = () => {
@@ -1983,6 +2954,20 @@ class CanvasViz {
   ): { bend: boolean; control: [number, number] | null } {
     if (!this.data) {
       return { bend: false, control: null };
+    }
+    if (this.threeDMode && this.camera3D && this.geometry3D) {
+      return {
+        bend: true,
+        control: resolveViz3DControlPoint(
+          this.threeDMode,
+          fromIndex,
+          toIndex,
+          this.geometry3D,
+          this.camera3D,
+          this.size.width,
+          this.size.height,
+        ),
+      };
     }
     if (this.edgeControlPointResolver) {
       return {
@@ -2138,7 +3123,9 @@ class CanvasViz {
   /**
    * Builds the shared helper adapter passed to standalone custom data-driven renderers.
    */
-  private createCustomRenderHelpers(): CustomVizRenderHelpers | null {
+  private createCustomRenderHelpers(
+    now = performance.now(),
+  ): CustomVizRenderHelpers | null {
     if (!this.data) {
       return null;
     }
@@ -2153,6 +3140,11 @@ class CanvasViz {
       visualPreferences: this.visualPreferences,
       anchorHighlightEnabled: this.anchorHighlightEnabled,
       matrixGrid: this.matrixGrid,
+      traversedEdgeCounts: this.traversedEdgeCounts,
+      recentTrail: this.recentTrail,
+      predictedJumps: this.predictedJumps,
+      jumpLine: this.jumpLine,
+      now,
       resolveModeBeatColor: (beatIndex, alpha, fallback, similarityRatio) =>
         this.resolveModeBeatColor(beatIndex, alpha, fallback, similarityRatio),
       resolveBeatHighlightColor: (alpha) => this.resolveBeatHighlightColor(alpha),
@@ -2298,6 +3290,55 @@ class CanvasViz {
     }
     ctx.stroke();
 
+    // Track quadrant dividers & header strips in Multi-Song Matrix mode.
+    const multiSlices =
+      this.customMode === "multi-matrix" || (this.data.tracks?.length ?? 0) >= 2
+        ? resolveTrackSlices(this.data.beats, this.data.tracks)
+        : [];
+    if (multiSlices.length >= 2) {
+      ctx.save();
+      for (const slice of multiSlices) {
+        const startPos = this.positions[slice.startBeatIndex];
+        const endBeat = Math.min(
+          count - 1,
+          slice.startBeatIndex + Math.max(0, slice.beatCount - 1),
+        );
+        const endPos = this.positions[endBeat];
+        if (!startPos || !endPos) continue;
+        const hue = getMultiTrackHue(slice.trackIndex);
+        if (slice.startBeatIndex > 0) {
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.34)";
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(left, startPos.y);
+          ctx.lineTo(left + side, startPos.y);
+          ctx.moveTo(startPos.x, top);
+          ctx.lineTo(startPos.x, top + side);
+          ctx.stroke();
+        }
+        if (typeof ctx.fillRect === "function") {
+          const spanX = Math.max(2, endPos.x - startPos.x);
+          const spanY = Math.max(2, endPos.y - startPos.y);
+          ctx.fillStyle = `hsla(${hue}, 88%, 62%, 0.72)`;
+          ctx.fillRect(startPos.x, top - 6, spanX, 4);
+          ctx.fillRect(left - 6, startPos.y, 4, spanY);
+        }
+        if (typeof ctx.fillText === "function") {
+          ctx.font = "700 9px system-ui, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "bottom";
+          ctx.fillStyle = `hsla(${hue}, 92%, 78%, 0.9)`;
+          ctx.fillText(
+            formatShortTrackLabel(slice),
+            (startPos.x + endPos.x) * 0.5,
+            top - 8,
+            Math.max(48, endPos.x - startPos.x - 4),
+          );
+        }
+      }
+      ctx.restore();
+    }
+
     // 3. Plot non-deleted branch edges at their off-diagonal cell `(to.x, from.y)`.
     const dotRadius = Math.max(
       1.8,
@@ -2316,15 +3357,26 @@ class CanvasViz {
       if (!cell) {
         continue;
       }
+      const srcTrack = this.data.beats[edge.src.which]?.trackIndex ?? 0;
+      const destTrack = this.data.beats[edge.dest.which]?.trackIndex ?? 0;
+      const isCrossTrackDot = multiSlices.length >= 2 && srcTrack !== destTrack;
       const similarity =
         maxDistance > 0 ? 1 - edge.distance / maxDistance : 1;
-      const fallback = this.resolveBeatHighlightColor(0.8);
+      const fallback = isCrossTrackDot
+        ? `hsla(${getMultiTrackHue(srcTrack)}, 92%, 66%, 0.88)`
+        : this.resolveBeatHighlightColor(0.8);
       ctx.fillStyle =
         visualEffectMode === "0"
           ? fallback
           : this.resolveModeBeatColor(edge.src.which, 0.85, fallback, similarity);
       ctx.beginPath();
-      ctx.arc(cell.x, cell.y, dotRadius, 0, Math.PI * 2);
+      ctx.arc(
+        cell.x,
+        cell.y,
+        isCrossTrackDot ? dotRadius + 0.7 : dotRadius,
+        0,
+        Math.PI * 2,
+      );
       ctx.fill();
     }
 
@@ -2761,14 +3813,6 @@ function getDefaultVisualizationDefinitions(): VisualizationDefinition[] {
       },
     },
     {
-      positioner: createTimeLagPositioner(),
-      options: {
-        forceBendEdges: true,
-        edgeControlPointResolver: createTimeLagControlPointResolver(),
-        customMode: "timeLag",
-      },
-    },
-    {
       positioner: createHorizonPositioner(),
       options: {
         forceBendEdges: true,
@@ -2808,23 +3852,143 @@ function getDefaultVisualizationDefinitions(): VisualizationDefinition[] {
         customMode: "metro",
       },
     },
+    {
+      positioner: createHelixPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createHelixControlPointResolver(),
+        customMode: "helix",
+      },
+    },
+    {
+      positioner: createGlobePositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createGlobeControlPointResolver(),
+        customMode: "globe",
+      },
+    },
+    {
+      positioner: createTorusPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createTorusControlPointResolver(),
+        customMode: "torus",
+      },
+    },
+    {
+      positioner: createRidgePositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createRidgeControlPointResolver(),
+        customMode: "ridge",
+      },
+    },
+    {
+      positioner: createOrreryPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createOrreryControlPointResolver(),
+        customMode: "orrery",
+      },
+    },
+    {
+      positioner: createHighwayPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createHighwayControlPointResolver(),
+        customMode: "highway",
+      },
+    },
+    {
+      positioner: createRiverPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createRiverControlPointResolver(),
+        customMode: "river",
+      },
+    },
+  ];
+}
+
+function getMultiTrackVisualizationDefinitions(): VisualizationDefinition[] {
+  return [
+    {
+      positioner: JukeboxViz.createMultiTrackLinePositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createMultiTrackLineControlPointResolver(),
+      },
+    },
+    {
+      positioner: createMultiTurntablesPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createMultiTurntablesControlPointResolver(),
+        customMode: "multi-turntables",
+      },
+    },
+    {
+      positioner: createMultiChordPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createMultiChordControlPointResolver(),
+        customMode: "multi-chord",
+      },
+    },
+    {
+      positioner: createMatrixPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createMatrixControlPointResolver(),
+        customMode: "multi-matrix",
+      },
+    },
+    {
+      positioner: createHighwayPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createHighwayControlPointResolver(),
+        customMode: "multi-highway",
+      },
+    },
+    {
+      positioner: createMultiOrreryPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createMultiOrreryControlPointResolver(),
+        customMode: "multi-orrery",
+      },
+    },
+    {
+      positioner: createMultiCloudPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createMultiCloudControlPointResolver(),
+        customMode: "multi-cloud",
+      },
+    },
+    {
+      positioner: createMultiBandHighwayPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createMultiBandHighwayControlPointResolver(),
+        customMode: "multi-band-highway",
+      },
+    },
   ];
 }
 
 export class JukeboxViz {
   private readonly vizLayer: HTMLElement;
   private readonly definitions: VisualizationDefinition[];
-  private readonly multiTrackDefinition: VisualizationDefinition = {
-    positioner: JukeboxViz.createMultiTrackLinePositioner(),
-    options: {
-      forceBendEdges: true,
-      edgeControlPointResolver: createMultiTrackLineControlPointResolver(),
-    },
-  };
+  private readonly multiTrackDefinitions: VisualizationDefinition[] =
+    getMultiTrackVisualizationDefinitions();
   private readonly enableInteraction: boolean;
   private readonly background: CanvasVizOptions["background"];
   private activeViz: CanvasViz | null = null;
   private activeIndex = 0;
+  private activeMultiTrackIndex = DEFAULT_MULTI_TRACK_VISUALIZATION_INDEX;
   private multiTrackMode = false;
   private visible = true;
   private data: VizData | null = null;
@@ -2838,6 +4002,9 @@ export class JukeboxViz {
   private anchorEdit: AnchorEditState | null = null;
   private onAnchorEditChangeHandler: AnchorEditHandler | null = null;
   private onAnchorEditCommitHandler: AnchorEditHandler | null = null;
+  private onViewportChangeHandler: ((dirty: boolean) => void) | null = null;
+  private playbackMotion: (PlaybackMotionState & { anchoredAt: number }) | null =
+    null;
 
   static createClassicPositioner(): Positioner {
     return (data: VisualizationData, width: number, height: number) => {
@@ -2948,9 +4115,17 @@ export class JukeboxViz {
     return this.definitions.length;
   }
 
+  /**
+   * Returns the total number of dedicated multi-song visualization layouts.
+   */
+  getMultiTrackCount() {
+    return this.multiTrackDefinitions.length;
+  }
+
   private createVisualization(index: number): CanvasViz | null {
     const definition = this.multiTrackMode
-      ? this.multiTrackDefinition
+      ? (this.multiTrackDefinitions[this.activeMultiTrackIndex] ??
+        this.multiTrackDefinitions[0])
       : this.definitions[index];
     if (!definition) {
       return null;
@@ -2968,6 +4143,9 @@ export class JukeboxViz {
     }
     if (this.onEdgeSelectHandler) {
       viz.setOnEdgeSelect(this.onEdgeSelectHandler);
+    }
+    if (this.onViewportChangeHandler) {
+      viz.setOnViewportChange(this.onViewportChangeHandler);
     }
     if (this.data) {
       viz.setData(this.data);
@@ -2995,6 +4173,23 @@ export class JukeboxViz {
         this.lastUpdate.previousIndex
       );
     }
+    if (this.playbackMotion) {
+      const now = performance.now();
+      const rate = this.playbackMotion.playbackRate ?? 1;
+      const elapsedSec =
+        this.playbackMotion.playing &&
+        typeof this.playbackMotion.currentTime === "number"
+          ? (Math.max(0, now - this.playbackMotion.anchoredAt) / 1000) * rate
+          : 0;
+      viz.setPlaybackMotion({
+        playing: this.playbackMotion.playing,
+        playbackRate: rate,
+        currentTime:
+          typeof this.playbackMotion.currentTime === "number"
+            ? this.playbackMotion.currentTime + elapsedSec
+            : undefined,
+      });
+    }
     return viz;
   }
 
@@ -3005,6 +4200,7 @@ export class JukeboxViz {
     }
     this.activeViz = this.createVisualization(index);
     this.activeViz?.resizeNow();
+    this.onViewportChangeHandler?.(false);
   }
 
   setActiveIndex(index: number) {
@@ -3017,6 +4213,25 @@ export class JukeboxViz {
     }
     this.activeIndex = index;
     this.mountActiveVisualization(index);
+  }
+
+  /**
+   * Selects the active multi-song visualization index and remounts if currently in multi-track mode.
+   */
+  setActiveMultiTrackIndex(index: number) {
+    if (index < 0 || index >= this.multiTrackDefinitions.length) {
+      return;
+    }
+    if (this.activeMultiTrackIndex === index) {
+      if (this.multiTrackMode) {
+        this.activeViz?.resizeNow();
+      }
+      return;
+    }
+    this.activeMultiTrackIndex = index;
+    if (this.multiTrackMode) {
+      this.mountActiveVisualization(this.activeIndex);
+    }
   }
 
   setVisible(visible: boolean) {
@@ -3062,8 +4277,46 @@ export class JukeboxViz {
     this.activeViz?.update(index, animate, previousIndex);
   }
 
+  /**
+   * Forwards continuous audio playback time and rate to the active visualization.
+   */
+  setPlaybackMotion(state: PlaybackMotionState) {
+    const now = performance.now();
+    const prevRate = this.playbackMotion?.playbackRate ?? 1;
+    const prevTime = this.playbackMotion?.currentTime;
+    const prevPlaying = this.playbackMotion?.playing ?? false;
+    const prevAnchoredAt = this.playbackMotion?.anchoredAt ?? now;
+    const nextRate =
+      typeof state.playbackRate === "number" &&
+      Number.isFinite(state.playbackRate) &&
+      state.playbackRate > 0
+        ? state.playbackRate
+        : prevRate;
+    let nextTime =
+      typeof state.currentTime === "number" && Number.isFinite(state.currentTime)
+        ? state.currentTime
+        : prevTime;
+    if (
+      state.currentTime === undefined &&
+      prevPlaying &&
+      !state.playing &&
+      typeof prevTime === "number"
+    ) {
+      nextTime =
+        prevTime + (Math.max(0, now - prevAnchoredAt) / 1000) * prevRate;
+    }
+    this.playbackMotion = {
+      playing: Boolean(state.playing),
+      playbackRate: nextRate,
+      currentTime: nextTime,
+      anchoredAt: now,
+    };
+    this.activeViz?.setPlaybackMotion(state);
+  }
+
   reset() {
     this.predictedJumps = [];
+    this.playbackMotion = null;
     this.activeViz?.reset();
   }
 
@@ -3074,13 +4327,31 @@ export class JukeboxViz {
     this.selectedEdge = null;
     this.predictedJumps = [];
     this.lastUpdate = null;
+    this.playbackMotion = null;
     this.visible = false;
     this.activeIndex = 0;
+    this.activeMultiTrackIndex = DEFAULT_MULTI_TRACK_VISUALIZATION_INDEX;
     this.onSelectHandler = null;
     this.onEdgeSelectHandler = null;
     this.anchorEdit = null;
     this.onAnchorEditChangeHandler = null;
     this.onAnchorEditCommitHandler = null;
+    this.onViewportChangeHandler = null;
+  }
+
+  /**
+   * Registers a callback notified when the active visualization's viewport becomes dirty or clean.
+   */
+  setOnViewportChange(handler: ((dirty: boolean) => void) | null) {
+    this.onViewportChangeHandler = handler;
+    this.activeViz?.setOnViewportChange(handler);
+  }
+
+  /**
+   * Resets zoom, pan, and 3D camera orientation on the active visualization.
+   */
+  resetViewport() {
+    this.activeViz?.resetViewport();
   }
 
   setOnSelect(handler: (index: number) => void) {

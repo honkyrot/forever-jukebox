@@ -148,6 +148,11 @@ export function pausePlayback(context: AppContext) {
   } else {
     engine.pauseJukebox();
     engine.syncToPlaybackPosition();
+    context.jukebox?.setPlaybackMotion?.({
+      playing: false,
+      currentTime: player.getCurrentTime?.() ?? undefined,
+      playbackRate: player.getPlaybackRate?.() ?? 1,
+    });
   }
   const { lastPlayStamp, playTimerMs } = useAppStore.getState();
   if (lastPlayStamp !== null) {

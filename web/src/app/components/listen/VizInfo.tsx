@@ -9,10 +9,12 @@ import {
   AUTOCANONIZER_RED_COLOR,
   AUTOCANONIZER_VIOLET_COLOR,
 } from "@forever-jukebox/shared/autocanonizer/AutocanonizerViz";
+import { isNonLinearVisualization } from "../../constants";
 import { formatCursorTime, formatPlaybackTitle } from "../../format";
 import { useMarquee } from "../../hooks/useMarquee";
 import type { BpmTrend } from "../../liveBpm";
 import { useAppStore } from "../../store";
+import { VizSeekBar } from "./VizSeekBar";
 import { useTranslation } from "react-i18next";
 
 /**
@@ -83,6 +85,9 @@ export function VizInfo() {
   const isSingleQuad = !autocanonizerMixEnabled && singleVoiceCount >= 4;
   const wubMachineDurationSec = useAppStore((s) => s.wubMachineDurationSec);
   const songSyncTracks = useAppStore((s) => s.songSyncTracks);
+  const activeVizIndex = useAppStore((s) => s.activeVizIndex);
+  const multiTrackEnabled = useAppStore((s) => s.multiTrackEnabled);
+  const vizBeats = useAppStore((s) => s.vizData?.beats);
   const titleRef = useRef<HTMLDivElement | null>(null);
   const listenTimeRef = useRef<HTMLSpanElement | null>(null);
   const beatsPlayedRef = useRef<HTMLSpanElement | null>(null);
@@ -103,6 +108,11 @@ export function VizInfo() {
   const songSyncTimeRefs = useRef<Array<HTMLSpanElement | null>>([]);
 
   const isJukebox = playMode === "jukebox";
+  const showSeekBar =
+    isJukebox &&
+    !multiTrackEnabled &&
+    isNonLinearVisualization(activeVizIndex) &&
+    (vizBeats?.length ?? 0) > 0;
   const isCanonizer = playMode === "autocanonizer";
   const isSongSync = playMode === "songsync";
   const isWubMachine = playMode === "wubmachine";
@@ -358,11 +368,14 @@ export function VizInfo() {
   return (
     <>
       <div className="viz-title" id="viz-now-playing" ref={titleRef}></div>
+      <VizSeekBar />
       <div className="viz-meta">
         <span
           id="jukebox-times"
           className={
-            isJukebox ? "autocanonizer-times" : "autocanonizer-times is-hidden"
+            isJukebox && !showSeekBar
+              ? "autocanonizer-times"
+              : "autocanonizer-times is-hidden"
           }
         >
           <span id="jukebox-current-time" ref={jukeboxCursorTimeRef}></span>

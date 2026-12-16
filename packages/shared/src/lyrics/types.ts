@@ -35,6 +35,18 @@ export interface LyricsLine {
   backgroundVocals?: LyricsBackgroundVocal[];
 }
 
+export interface LyricsContributor {
+  id?: string;
+  username: string;
+  url?: string;
+  avatar?: string;
+}
+
+export interface LyricsUploadAttribution {
+  uploader?: LyricsContributor;
+  maker?: LyricsContributor;
+}
+
 export interface NormalizedLyrics {
   type: LyricsSyncType;
   trackId: string | null;
@@ -45,6 +57,7 @@ export interface NormalizedLyrics {
   lines: LyricsLine[];
   songWriters: string[];
   source: string | null;
+  uploadAttribution?: LyricsUploadAttribution;
   hasTransliterations: boolean;
 }
 

@@ -2,19 +2,31 @@ import type { Edge, QuantumBase, Segment } from "../engine/types";
 import {
   extractBeatFeatureVectors,
   type LayoutEdgeControlPointResolver,
-  type LayoutPoint,
   type LayoutPositioner,
 } from "./extraLayouts";
 
 export type CustomVizMode =
   | "matrix"
   | "soundscape"
-  | "timeLag"
   | "horizon"
   | "fingerprint"
   | "constellation"
   | "tapestry"
-  | "metro";
+  | "metro"
+  | "helix"
+  | "globe"
+  | "torus"
+  | "ridge"
+  | "orrery"
+  | "highway"
+  | "river"
+  | "multi-turntables"
+  | "multi-chord"
+  | "multi-matrix"
+  | "multi-highway"
+  | "multi-band-highway"
+  | "multi-orrery"
+  | "multi-cloud";
 
 export type SectionRun = {
   start: number;
@@ -44,15 +56,6 @@ export type SoundscapeCache = {
   densityValues: Float32Array;
   densityRepBeats: Int32Array;
   sectionClusters: SoundscapeCluster[];
-};
-
-export type TimeLagBounds = {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-  midY: number;
-  halfH: number;
 };
 
 export type HorizonBounds = {
@@ -152,8 +155,6 @@ export const PITCH_CLASS_LABELS = [
 
 const SOUNDSCAPE_PADDING_PX = 34;
 const SOUNDSCAPE_DENSITY_SIZE = 48;
-const TIMELAG_PADDING_X_PX = 30;
-const TIMELAG_PADDING_Y_PX = 28;
 const HORIZON_PADDING_X_PX = 30;
 const HORIZON_PADDING_Y_PX = 28;
 const FINGERPRINT_PADDING_PX = 32;
@@ -176,6 +177,8 @@ const constellationCache = new WeakMap<
 >();
 const tapestryCache = new WeakMap<readonly QuantumBase[], TapestryLayout>();
 const metroCache = new WeakMap<readonly QuantumBase[], MetroLayout>();
+const highwayCache = new WeakMap<readonly QuantumBase[], HighwayLayout>();
+const riverCache = new WeakMap<readonly QuantumBase[], RiverLayout>();
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -672,85 +675,6 @@ export function createSoundscapeControlPointResolver(): LayoutEdgeControlPointRe
     const bow = Math.min(28, chord * 0.22);
     const sign = toIndex >= fromIndex ? -1 : 1;
     return [midX + (-dy / chord) * bow * sign, midY + (dx / chord) * bow * sign];
-  };
-}
-
-/**
- * Computes the rectangular ribbon plot bounds for the Time-Lag recurrence layout.
- */
-export function getTimeLagBounds(width: number, height: number): TimeLagBounds {
-  const plotW = Math.max(0, width - TIMELAG_PADDING_X_PX * 2);
-  const plotH = Math.max(0, height - TIMELAG_PADDING_Y_PX * 2);
-  const left = (width - plotW) / 2;
-  const top = (height - plotH) / 2;
-  return {
-    left,
-    top,
-    width: plotW,
-    height: plotH,
-    midY: top + plotH / 2,
-    halfH: plotH / 2,
-  };
-}
-
-/**
- * Maps a `(srcIndex, destIndex)` pair into the 45-degree sheared Time-Lag coordinate space,
- * placing forward jumps above `midY` and backward jumps below `midY`.
- */
-export function getTimeLagCellPoint(
-  srcIndex: number,
-  destIndex: number,
-  count: number,
-  bounds: TimeLagBounds,
-): LayoutPoint {
-  const t = count > 1 ? srcIndex / (count - 1) : 0.5;
-  const lagRatio = count > 1 ? (destIndex - srcIndex) / (count - 1) : 0;
-  return {
-    x: bounds.left + t * bounds.width,
-    y: bounds.midY - lagRatio * bounds.halfH,
-  };
-}
-
-/**
- * Places beats sequentially along the horizontal centerline of the Time-Lag ribbon.
- */
-export function createTimeLagPositioner(): LayoutPositioner {
-  return (data, width, height) => {
-    const count = data.beats.length;
-    if (count <= 0) {
-      return [];
-    }
-    const bounds = getTimeLagBounds(width, height);
-    if (count === 1) {
-      return [{ x: bounds.left + bounds.width / 2, y: bounds.midY }];
-    }
-    return Array.from({ length: count }, (_, i) => ({
-      x: bounds.left + (i / (count - 1)) * bounds.width,
-      y: bounds.midY,
-    }));
-  };
-}
-
-/**
- * Routes Time-Lag branch arcs vertically to their signed jump lag height above or below the centerline.
- */
-export function createTimeLagControlPointResolver(): LayoutEdgeControlPointResolver {
-  return ({ from, to, fromIndex, toIndex, data, center }) => {
-    const width = center.x * 2;
-    const height = center.y * 2;
-    const bounds = getTimeLagBounds(width, height);
-    const cell = getTimeLagCellPoint(
-      fromIndex,
-      toIndex,
-      data.beats.length,
-      bounds,
-    );
-    const controlY = clamp(
-      bounds.midY + (cell.y - bounds.midY) * 1.45,
-      8,
-      Math.max(8, height - 8),
-    );
-    return [(from.x + to.x) * 0.5, controlY];
   };
 }
 
@@ -1846,5 +1770,347 @@ export function createMetroControlPointResolver(): LayoutEdgeControlPointResolve
     }
     const offsetX = Math.min(36, Math.max(14, Math.abs(to.y - from.y) * 0.25));
     return [midX + (forward ? offsetX : -offsetX), midY];
+  };
+}
+
+// ============================================================================
+// Rhythm Highway
+// ============================================================================
+
+export const HIGHWAY_LANE_COUNT = 6;
+export const HIGHWAY_BEHIND_BEATS = 3;
+export const HIGHWAY_AHEAD_BEATS = 24;
+export const HIGHWAY_LANE_LABELS = [
+  "C/G",
+  "D/A",
+  "E/B",
+  "F♯/D♭",
+  "A♭/E♭",
+  "B♭/F",
+] as const;
+export const HIGHWAY_LANE_HUES = [194, 146, 46, 12, 316, 266] as const;
+
+export type HighwayBounds = {
+  cx: number;
+  topY: number;
+  hitY: number;
+  bottomY: number;
+  topHalfW: number;
+  bottomHalfW: number;
+};
+
+export type HighwayLayout = {
+  lanes: Uint8Array;
+  energy: Float32Array;
+  isDownbeat: Uint8Array;
+};
+
+export type HighwayProjectedNote = {
+  x: number;
+  y: number;
+  scale: number;
+  laneWidth: number;
+  depth: number;
+  visible: boolean;
+};
+
+/**
+ * Computes perspective trapezoid bounds for the Rhythm Highway deck.
+ */
+export function getHighwayBounds(width: number, height: number): HighwayBounds {
+  const topY = Math.min(Math.max(36, height * 0.14), Math.max(36, height - 80));
+  const bottomY = Math.max(topY + 40, height - 28);
+  const hitY = topY + (bottomY - topY) * 0.84;
+  const bottomHalfW = Math.max(48, Math.min(width * 0.41, 290));
+  const topHalfW = Math.max(24, bottomHalfW * 0.23);
+  return {
+    cx: width * 0.5,
+    topY,
+    hitY,
+    bottomY,
+    topHalfW,
+    bottomHalfW,
+  };
+}
+
+/**
+ * Assigns each beat to one of 6 harmonic Circle-of-Fifths lanes plus energy and downbeat flags.
+ */
+export function computeHighwayLayout(
+  beats: readonly QuantumBase[],
+): HighwayLayout {
+  const cached = highwayCache.get(beats);
+  if (cached) {
+    return cached;
+  }
+
+  const count = beats.length;
+  const lanes = new Uint8Array(count);
+  const profile = computeHorizonProfile(beats);
+  const tapestry = computeTapestryLayout(beats);
+
+  for (let i = 0; i < count; i += 1) {
+    const segs = getBeatSegments(beats[i]);
+    const chroma = new Float64Array(12);
+    let hasChroma = false;
+
+    for (const seg of segs) {
+      if (!seg.pitches || seg.pitches.length < 12) {
+        continue;
+      }
+      const w =
+        typeof seg.duration === "number" &&
+        Number.isFinite(seg.duration) &&
+        seg.duration > 0
+          ? seg.duration
+          : 1;
+      for (let pc = 0; pc < 12; pc += 1) {
+        const val = seg.pitches[pc];
+        if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+          chroma[pc] += val * w;
+          hasChroma = true;
+        }
+      }
+    }
+
+    if (hasChroma) {
+      let bestPc = 0;
+      let bestVal = -1;
+      for (let pc = 0; pc < 12; pc += 1) {
+        if (chroma[pc] > bestVal) {
+          bestVal = chroma[pc];
+          bestPc = pc;
+        }
+      }
+      const fifthsPos = (bestPc * 7) % 12;
+      lanes[i] = Math.floor(fifthsPos / 2) % HIGHWAY_LANE_COUNT;
+    } else {
+      lanes[i] = i % HIGHWAY_LANE_COUNT;
+    }
+  }
+
+  const layout: HighwayLayout = {
+    lanes,
+    energy: profile.energy,
+    isDownbeat: tapestry.isDownbeat,
+  };
+  highwayCache.set(beats, layout);
+  return layout;
+}
+
+/**
+ * Projects a beat offset (`deltaBeats = beatIndex - focusBeat`) onto the Rhythm Highway deck
+ * along a single continuous perspective curve (`deltaBeats === 0` lands at `bounds.hitY`).
+ */
+export function projectHighwayNote(
+  deltaBeats: number,
+  laneIndex: number,
+  bounds: HighwayBounds,
+): HighwayProjectedNote {
+  const rawMax = 1 / (1 + HIGHWAY_AHEAD_BEATS * 0.15);
+  // Keep denominator strictly positive while extending smoothly past the hit bar toward bottomY.
+  const safeDelta = Math.max(-5, deltaBeats);
+  const raw = 1 / (1 + safeDelta * 0.15);
+  const depth = (raw - rawMax) / (1 - rawMax);
+  const maxDepth =
+    1 + (bounds.bottomY - bounds.hitY) / Math.max(1, bounds.hitY - bounds.topY);
+  const visible =
+    deltaBeats >= -HIGHWAY_BEHIND_BEATS &&
+    deltaBeats <= HIGHWAY_AHEAD_BEATS &&
+    depth >= 0 &&
+    depth <= maxDepth;
+  const clampedDepth = clamp(depth, 0, maxDepth);
+
+  const hitFrac = 0.84;
+  const hitHalfW =
+    bounds.topHalfW + hitFrac * (bounds.bottomHalfW - bounds.topHalfW);
+  const y = bounds.topY + clampedDepth * (bounds.hitY - bounds.topY);
+  const halfW = bounds.topHalfW + clampedDepth * (hitHalfW - bounds.topHalfW);
+  const laneWidth = (halfW * 2) / HIGHWAY_LANE_COUNT;
+  const clampedLane = clamp(laneIndex, 0, HIGHWAY_LANE_COUNT - 1);
+  const x = bounds.cx - halfW + (clampedLane + 0.5) * laneWidth;
+  const scale = clamp(0.32 + 0.68 * clampedDepth, 0.25, 1.28);
+
+  return { x, y, scale, laneWidth, depth: clampedDepth, visible };
+}
+
+/**
+ * Positions beats deterministically across the Rhythm Highway deck for base edge/hover lookup.
+ */
+export function createHighwayPositioner(): LayoutPositioner {
+  return (data, width, height) => {
+    const count = data.beats.length;
+    if (count <= 0) {
+      return [];
+    }
+    const bounds = getHighwayBounds(width, height);
+    const layout = computeHighwayLayout(data.beats);
+    const hitHalfW =
+      bounds.topHalfW + 0.84 * (bounds.bottomHalfW - bounds.topHalfW);
+
+    return Array.from({ length: count }, (_, i) => {
+      const t = count > 1 ? i / (count - 1) : 1;
+      const y = bounds.topY + t * (bounds.hitY - bounds.topY);
+      const halfW = bounds.topHalfW + t * (hitHalfW - bounds.topHalfW);
+      const laneWidth = (halfW * 2) / HIGHWAY_LANE_COUNT;
+      const lane = layout.lanes[i] ?? i % HIGHWAY_LANE_COUNT;
+      return {
+        x: clamp(bounds.cx - halfW + (lane + 0.5) * laneWidth, 0, width),
+        y: clamp(y, 0, height),
+      };
+    });
+  };
+}
+
+/**
+ * Bows Rhythm Highway branch curves right for forward jumps and left for backward loops.
+ */
+export function createHighwayControlPointResolver(): LayoutEdgeControlPointResolver {
+  return ({ from, to, fromIndex, toIndex }) => {
+    const midX = (from.x + to.x) * 0.5;
+    const midY = (from.y + to.y) * 0.5;
+    const forward = toIndex >= fromIndex;
+    const offset = Math.min(48, Math.max(18, Math.abs(to.y - from.y) * 0.25));
+    return [midX + (forward ? offset : -offset), midY];
+  };
+}
+
+// ============================================================================
+// Live River Delta
+// ============================================================================
+
+export type RiverBounds = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+
+export type RiverLayout = {
+  nx: Float32Array;
+  ny: Float32Array;
+  sectionIndex: Int32Array;
+  sectionCount: number;
+};
+
+const RIVER_PADDING_X_PX = 34;
+const RIVER_PADDING_Y_PX = 30;
+
+/**
+ * Computes padded plot bounds for the Live River Delta visualization.
+ */
+export function getRiverBounds(width: number, height: number): RiverBounds {
+  const plotW = Math.max(0, width - RIVER_PADDING_X_PX * 2);
+  const plotH = Math.max(0, height - RIVER_PADDING_Y_PX * 2);
+  return {
+    left: RIVER_PADDING_X_PX,
+    top: RIVER_PADDING_Y_PX,
+    width: plotW,
+    height: plotH,
+  };
+}
+
+/**
+ * Computes braided river-delta coordinates fanning left-to-right from headwaters
+ * into section tributaries at the delta mouth.
+ */
+export function computeRiverLayout(
+  beats: readonly QuantumBase[],
+): RiverLayout {
+  const cached = riverCache.get(beats);
+  if (cached) {
+    return cached;
+  }
+
+  const count = beats.length;
+  const nx = new Float32Array(count);
+  const ny = new Float32Array(count);
+  const sectionIndex = new Int32Array(count);
+  if (count === 0) {
+    const empty: RiverLayout = { nx, ny, sectionIndex, sectionCount: 0 };
+    riverCache.set(beats, empty);
+    return empty;
+  }
+
+  const profile = computeHorizonProfile(beats);
+  let runs = getSectionRuns(beats);
+  if (runs.length === 0) {
+    const chunkCount =
+      count < 8 ? 1 : clamp(Math.round(count / 24), 2, 6);
+    runs = [];
+    for (let c = 0; c < chunkCount; c += 1) {
+      const start = Math.floor((c * count) / chunkCount);
+      const end = Math.floor(((c + 1) * count) / chunkCount) - 1;
+      if (end >= start) {
+        runs.push({ start, end });
+      }
+    }
+  }
+
+  const sectionCount = Math.max(1, runs.length);
+  for (let s = 0; s < runs.length; s += 1) {
+    const run = runs[s];
+    const parityOffset =
+      sectionCount <= 1
+        ? 0
+        : (s % 2 === 0 ? 1 : -1) *
+          (0.28 + 0.72 * (Math.floor(s / 2) / Math.max(1, Math.ceil(sectionCount / 2) - 1)));
+    for (let i = run.start; i <= run.end; i += 1) {
+      sectionIndex[i] = s;
+      const t = count > 1 ? i / (count - 1) : 0.5;
+      nx[i] = 0.05 + 0.9 * t;
+      const spread = 0.14 + 0.34 * Math.pow(t, 0.72);
+      const meander = 0.14 * Math.sin(t * Math.PI * 5 + s * 1.3);
+      const bright = ((profile.brightness[i] ?? 0.5) - 0.5) * 0.18;
+      ny[i] = clamp(
+        0.5 + (parityOffset * 0.72 + meander + bright) * spread,
+        0.06,
+        0.94,
+      );
+    }
+  }
+
+  const layout: RiverLayout = { nx, ny, sectionIndex, sectionCount };
+  riverCache.set(beats, layout);
+  return layout;
+}
+
+/**
+ * Positions beats along the braided headwaters-to-delta riverbed.
+ */
+export function createRiverPositioner(): LayoutPositioner {
+  return (data, width, height) => {
+    const count = data.beats.length;
+    if (count <= 0) {
+      return [];
+    }
+    const bounds = getRiverBounds(width, height);
+    const layout = computeRiverLayout(data.beats);
+    return Array.from({ length: count }, (_, i) => ({
+      x: clamp(bounds.left + layout.nx[i] * bounds.width, 0, width),
+      y: clamp(bounds.top + layout.ny[i] * bounds.height, 0, height),
+    }));
+  };
+}
+
+/**
+ * Curves Live River Delta distributary jumps softly perpendicular to the channel chord.
+ */
+export function createRiverControlPointResolver(): LayoutEdgeControlPointResolver {
+  return ({ from, to, fromIndex, toIndex }) => {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const chord = Math.hypot(dx, dy);
+    const midX = (from.x + to.x) * 0.5;
+    const midY = (from.y + to.y) * 0.5;
+    if (chord <= 1e-4) {
+      return [midX, midY];
+    }
+    const bow = Math.min(36, Math.max(10, chord * 0.18));
+    const sign = toIndex >= fromIndex ? -1 : 1;
+    return [
+      midX + (-dy / chord) * bow * sign,
+      midY + (dx / chord) * bow * sign,
+    ];
   };
 }

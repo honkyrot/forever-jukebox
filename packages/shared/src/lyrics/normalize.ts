@@ -1,7 +1,9 @@
 import type {
   LyricsBackgroundVocal,
+  LyricsContributor,
   LyricsLine,
   LyricsSyllable,
+  LyricsUploadAttribution,
   NormalizedLyrics,
 } from "./types";
 
@@ -20,6 +22,75 @@ function asNonEmptyString(value: unknown): string | null {
     return null;
   }
   return value.length > 0 ? value : null;
+}
+
+/**
+ * Validates and normalizes an external HTTP(S) URL, rejecting invalid or non-HTTP schemes.
+ */
+function asSafeHttpUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Parses a Spicy Lyrics community contributor (`Uploader` or `Maker`) object.
+ */
+function parseContributor(raw: unknown): LyricsContributor | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const rawUsername = raw.username ?? raw.Username;
+  if (typeof rawUsername !== "string") {
+    return undefined;
+  }
+  const username = rawUsername.trim();
+  if (!username) {
+    return undefined;
+  }
+  const rawId = raw.id ?? raw.Id;
+  const id = typeof rawId === "string" && rawId.trim() ? rawId.trim() : undefined;
+  const url = asSafeHttpUrl(raw.url ?? raw.Url);
+  const avatar = asSafeHttpUrl(raw.avatar ?? raw.Avatar);
+  return {
+    ...(id ? { id } : {}),
+    username,
+    ...(url ? { url } : {}),
+    ...(avatar ? { avatar } : {}),
+  };
+}
+
+/**
+ * Parses Spicy Lyrics `UploadAttribution` metadata (`Uploader` and optional `Maker`).
+ */
+function parseUploadAttribution(
+  raw: unknown,
+): LyricsUploadAttribution | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const uploader = parseContributor(raw.Uploader ?? raw.uploader);
+  const maker = parseContributor(raw.Maker ?? raw.maker);
+  if (!uploader && !maker) {
+    return undefined;
+  }
+  return {
+    ...(uploader ? { uploader } : {}),
+    ...(maker ? { maker } : {}),
+  };
 }
 
 /**
@@ -161,6 +232,12 @@ export function normalizeSpicyLyrics(raw: unknown): NormalizedLyrics | null {
     typeof body.source === "string" && body.source.trim()
       ? body.source.trim()
       : null;
+
+  // Community uploader/maker attribution only applies to spicy_lyrics responses.
+  const uploadAttribution =
+    source?.toLowerCase() === "spicy_lyrics"
+      ? parseUploadAttribution(body.UploadAttribution ?? body.uploadAttribution)
+      : undefined;
 
   const lines: LyricsLine[] = [];
 
@@ -322,6 +399,7 @@ export function normalizeSpicyLyrics(raw: unknown): NormalizedLyrics | null {
     lines,
     songWriters,
     source,
+    ...(uploadAttribution ? { uploadAttribution } : {}),
     hasTransliterations,
   };
 }

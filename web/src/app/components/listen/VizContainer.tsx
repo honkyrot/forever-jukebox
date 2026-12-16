@@ -12,6 +12,7 @@ import { BranchStatsPopup } from "./BranchStatsPopup";
 import { CustomAnchorInfo } from "./CustomAnchorEditor";
 import { LyricsKaraokeBar } from "./LyricsKaraokeBar";
 import { isLyricsSupportedMode } from "../../lyrics";
+import { isNonLinearVisualization } from "../../constants";
 import { PlayControls } from "./PlayControls";
 import { VizBottomRight } from "./VizBottomRight";
 import { VizInfo } from "./VizInfo";
@@ -79,7 +80,13 @@ export function VizContainer() {
   );
   const appConfig = useAppStore((s) => s.appConfig);
   const lyricsKaraokeEnabled = useAppStore((s) => s.lyricsKaraokeEnabled);
+  const activeVizIndex = useAppStore((s) => s.activeVizIndex);
   const vizBeats = useAppStore((s) => s.vizData?.beats);
+  const showNonLinearSeekBar =
+    playMode === "jukebox" &&
+    !multiTrackEnabled &&
+    isNonLinearVisualization(activeVizIndex) &&
+    (vizBeats?.length ?? 0) > 0;
   const vizStatsRef = useRef<HTMLDivElement | null>(null);
   const segmentRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const smoothFillRef = useRef<HTMLSpanElement | null>(null);
@@ -304,6 +311,7 @@ export function VizContainer() {
     visible,
     playMode,
     showKaraokeLyrics,
+    showNonLinearSeekBar,
     autocanonizerTrioMode,
     autocanonizerSingleVoiceCount,
   ]);

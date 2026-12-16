@@ -2,15 +2,37 @@ import type { TFunction } from "i18next";
 import type { JukeboxAudioMode } from "@forever-jukebox/shared/audio/BufferedAudioPlayer";
 import {
   MULTI_TRACK_VISUALIZATION_DESCRIPTION,
+  MULTI_TRACK_VISUALIZATION_LABELS,
+  NON_LINEAR_VISUALIZATIONS,
+  SONG_SYNC_VISUALIZATION_LABELS,
   VISUALIZATION_LABELS,
+  getMultiTrackVisualizationDescription,
+  getMultiTrackVisualizationDimension,
+  getSongSyncVisualizationDescription,
   getVisualizationDescription,
+  getVisualizationDimension,
+  isNonLinearVisualization,
+  isThreeDMultiTrackVisualization,
+  isThreeDVisualization,
+  type VisualizationDimension,
 } from "@forever-jukebox/shared/constants/visualization";
 import { formatAudioModeTitleLabel } from "./audioMode";
 import type { PlayMode } from "@forever-jukebox/shared/constants/playback";
 
 export {
   MULTI_TRACK_VISUALIZATION_DESCRIPTION,
+  MULTI_TRACK_VISUALIZATION_LABELS,
+  NON_LINEAR_VISUALIZATIONS,
+  SONG_SYNC_VISUALIZATION_LABELS,
+  getMultiTrackVisualizationDescription,
+  getMultiTrackVisualizationDimension,
+  getSongSyncVisualizationDescription,
   getVisualizationDescription,
+  getVisualizationDimension,
+  isNonLinearVisualization,
+  isThreeDMultiTrackVisualization,
+  isThreeDVisualization,
+  type VisualizationDimension,
 };
 
 export function getVisualizationLabel(index: number, t: TFunction) {
@@ -23,6 +45,30 @@ export function getVisualizationSelectEntries(count: number, t: TFunction) {
   return Array.from({ length: count }, (_, index) => ({
     index,
     label: getVisualizationLabel(index, t),
+  })).sort((a, b) =>
+    a.label.localeCompare(b.label, undefined, { sensitivity: "base" }),
+  );
+}
+
+export function getMultiTrackVisualizationSelectEntries(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    index,
+    label:
+      MULTI_TRACK_VISUALIZATION_LABELS[index] ?? `Multi-Song ${index + 1}`,
+  })).sort((a, b) =>
+    a.label.localeCompare(b.label, undefined, { sensitivity: "base" }),
+  );
+}
+
+/**
+ * Returns alphabetically sorted dropdown entries for Song Sync visualizers,
+ * preserving each entry's canonical index.
+ */
+export function getSongSyncVisualizationSelectEntries(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    index,
+    label:
+      SONG_SYNC_VISUALIZATION_LABELS[index] ?? `Song Sync ${index + 1}`,
   })).sort((a, b) =>
     a.label.localeCompare(b.label, undefined, { sensitivity: "base" }),
   );

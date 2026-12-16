@@ -2,36 +2,64 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { JukeboxViz, readStoredVisualPreferences } from "./JukeboxViz";
 import {
   MAX_EDGES_BASE,
+  MULTI_TRACK_VISUALIZATION_LABELS,
+  NON_LINEAR_VISUALIZATIONS,
+  THREE_D_VISUALIZATIONS,
   VISUALIZATION_LABELS,
+  getMultiTrackVisualizationDescription,
+  getMultiTrackVisualizationDimension,
   getVisualizationDescription,
+  getVisualizationDimension,
+  isNonLinearVisualization,
+  isThreeDMultiTrackVisualization,
+  isThreeDVisualization,
+  multiTrackVisualizationSeparatesPairedEdges,
   visualizationSeparatesPairedEdges,
 } from "../constants/visualization";
 import {
   computeConstellationData,
   computeFingerprintLayout,
+  computeFollowTarget3D,
+  computeHighwayLayout,
   computeHorizonProfile,
   computeMatrixSimilarityGrid,
   computeMetroLayout,
+  computeMultiBandHighwayDecks,
+  computeRiverLayout,
   computeSoundscapeProjection,
   computeTapestryLayout,
+  computeViz3DGeometry,
   createConstellationPositioner,
   createFingerprintPositioner,
+  createGlobePositioner,
+  createHelixPositioner,
+  createHighwayPositioner,
   createHorizonControlPointResolver,
   createHorizonPositioner,
   createMatrixPositioner,
   createMetroControlPointResolver,
   createMetroPositioner,
+  createOrreryControlPointResolver,
+  createOrreryPositioner,
+  createRidgeControlPointResolver,
+  createRidgePositioner,
   createRingsPositioner,
+  createRiverPositioner,
   createRosePositioner,
   createSoundscapePositioner,
   createTapestryControlPointResolver,
   createTapestryPositioner,
-  createTimeLagPositioner,
+  createTorusPositioner,
   getConstellationBounds,
+  getDefaultCamera3D,
+  getHighwayBounds,
   getHorizonBounds,
   getMatrixBounds,
-  getTimeLagBounds,
-  getTimeLagCellPoint,
+  projectHighwayNote,
+  projectBandHighwayNote,
+  projectPoint3D,
+  resolveBandDeckFocusBeat,
+  resolveTrackBeatWindow,
 } from "./extraLayouts";
 import { computeBeatPitchColor } from "../engine/beatColors";
 
@@ -109,7 +137,7 @@ describe("JukeboxViz", () => {
   it("tracks available visualization layouts but mounts one active viz", () => {
     const container = createContainer();
     const viz = new JukeboxViz(container);
-    expect(viz.getCount()).toBe(18);
+    expect(viz.getCount()).toBe(VISUALIZATION_LABELS.length);
     expect(canvases.length).toBe(2);
   });
 
@@ -1543,7 +1571,7 @@ describe("JukeboxViz", () => {
         which,
         start: which,
         duration: 1,
-        neighbors: [],
+        neighbors: [] as any[],
         overlappingSegments: [],
       }));
       const edge = { src: beats[0], dest: beats[1], deleted: false, id: 1 };
@@ -1573,12 +1601,15 @@ describe("JukeboxViz", () => {
         createRosePositioner(),
         createMatrixPositioner(),
         createSoundscapePositioner(),
-        createTimeLagPositioner(),
         createHorizonPositioner(),
         createFingerprintPositioner(),
         createConstellationPositioner(),
         createTapestryPositioner(),
         createMetroPositioner(),
+        createHelixPositioner(),
+        createGlobePositioner(),
+        createTorusPositioner(),
+        createRidgePositioner(),
       ];
       const sec0 = { which: 0 };
       const sec1 = { which: 1 };
@@ -1634,31 +1665,51 @@ describe("JukeboxViz", () => {
       }
     });
 
-    it("registers indices 11..17, marks paired-edge separation, and provides descriptions", () => {
+    it("registers indices 11..23, marks 2D/3D, non-linear, and paired-edge separation, and provides descriptions", () => {
       expect(VISUALIZATION_LABELS.slice(11)).toEqual([
         "Soundscape",
-        "Time-Lag",
         "Horizon",
         "Fingerprint",
         "Constellation",
         "Tapestry",
         "Metro",
+        "Helix",
+        "Globe",
+        "Torus",
+        "Ridge",
+        "Orrery",
+        "Highway",
+        "River",
       ]);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Arc"))).toBe(true);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Matrix"))).toBe(true);
-      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Time-Lag"))).toBe(true);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Horizon"))).toBe(true);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Tapestry"))).toBe(true);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Metro"))).toBe(true);
+      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Ridge"))).toBe(true);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Soundscape"))).toBe(false);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Fingerprint"))).toBe(false);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Constellation"))).toBe(false);
 
       for (let i = 0; i < VISUALIZATION_LABELS.length; i += 1) {
+        const label = VISUALIZATION_LABELS[i];
         const desc = getVisualizationDescription(i);
         expect(typeof desc).toBe("string");
         expect(desc!.length).toBeGreaterThan(10);
+        const expected3D = THREE_D_VISUALIZATIONS.has(label);
+        expect(getVisualizationDimension(i)).toBe(expected3D ? "3D" : "2D");
+        expect(isThreeDVisualization(i)).toBe(expected3D);
+        expect(isNonLinearVisualization(i)).toBe(NON_LINEAR_VISUALIZATIONS.has(label));
       }
+      expect(isNonLinearVisualization(VISUALIZATION_LABELS.indexOf("Classic"))).toBe(false);
+      expect(isNonLinearVisualization(VISUALIZATION_LABELS.indexOf("Arc"))).toBe(false);
+      expect(isNonLinearVisualization(VISUALIZATION_LABELS.indexOf("Orrery"))).toBe(true);
+      expect(isNonLinearVisualization(VISUALIZATION_LABELS.indexOf("Highway"))).toBe(true);
+      expect(isNonLinearVisualization(VISUALIZATION_LABELS.indexOf("River"))).toBe(true);
+      expect(isNonLinearVisualization(-1)).toBe(false);
+      expect(isNonLinearVisualization(VISUALIZATION_LABELS.length)).toBe(false);
+      expect(getVisualizationDimension(-1)).toBe("2D");
+      expect(isThreeDVisualization(-1)).toBe(false);
       expect(getVisualizationDescription(-1)).toBeNull();
       expect(getVisualizationDescription(VISUALIZATION_LABELS.length)).toBeNull();
     });
@@ -1671,7 +1722,7 @@ describe("JukeboxViz", () => {
         which,
         start: which,
         duration: 1,
-        neighbors: [],
+        neighbors: [] as any[],
         overlappingSegments: [
           {
             duration: 1,
@@ -1719,94 +1770,16 @@ describe("JukeboxViz", () => {
       expect(ctx.stroke).toHaveBeenCalled();
     });
 
-    it("supports Time-Lag separation, heatmap, scanline, stepped jump, cell click, and ribbon seek", () => {
-      const timeLagIndex = VISUALIZATION_LABELS.indexOf("Time-Lag");
-      expect(timeLagIndex).toBe(12);
-      expect(visualizationSeparatesPairedEdges(timeLagIndex)).toBe(true);
-
-      const viz = new JukeboxViz(createContainer(), { initialIndex: timeLagIndex });
-      const ctx = canvases[0].getContext("2d") as unknown as {
-        fillRect: ReturnType<typeof vi.fn>;
-        moveTo: ReturnType<typeof vi.fn>;
-        lineTo: ReturnType<typeof vi.fn>;
-      };
-      ctx.fillRect = vi.fn();
-
-      const beats = Array.from({ length: 4 }, (_, which) => ({
-        which,
-        start: which,
-        duration: 1,
-        neighbors: [] as any[],
-        overlappingSegments: [
-          {
-            pitches: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            timbre: [0, which * 5, 0, 0],
-            duration: 1,
-          },
-        ],
-      }));
-      const fwdEdge = { id: 10, src: beats[0], dest: beats[3], distance: 4, deleted: false };
-      const bwdEdge = { id: 11, src: beats[3], dest: beats[0], distance: 4, deleted: false };
-      beats[0].neighbors = [fwdEdge];
-      beats[3].neighbors = [bwdEdge];
-
-      const bounds = getTimeLagBounds(300, 300);
-      const fwdCell = getTimeLagCellPoint(0, 3, 4, bounds);
-      const bwdCell = getTimeLagCellPoint(3, 0, 4, bounds);
-      expect(fwdCell.y).toBeLessThan(bounds.midY);
-      expect(bwdCell.y).toBeGreaterThan(bounds.midY);
-
-      const onSelect = vi.fn();
-      const onEdgeSelect = vi.fn();
-      viz.setOnSelect(onSelect);
-      viz.setOnEdgeSelect(onEdgeSelect);
-
-      viz.setData({
-        beats,
-        beatVisits: [0, 0, 0, 0],
-        beatColors: ["#111", "#222", "#333", "#444"],
-        edges: [fwdEdge, bwdEdge],
-        lastBranchPoint: -1,
-        anchorEdgeId: null,
-        userAnchorEdgeId: null,
-      } as any);
-      expect(ctx.fillRect).toHaveBeenCalled();
-
-      ctx.moveTo.mockClear();
-      ctx.lineTo.mockClear();
-      viz.update(3, true, 0);
-      const fromX = bounds.left;
-      const toX = bounds.left + bounds.width;
-      expect(ctx.moveTo).toHaveBeenCalledWith(fromX, bounds.midY);
-      expect(ctx.lineTo).toHaveBeenCalledWith(fromX, fwdCell.y);
-      expect(ctx.lineTo).toHaveBeenCalledWith(toX, fwdCell.y);
-      expect(ctx.lineTo).toHaveBeenCalledWith(toX, bounds.midY);
-
-      // Clicking the forward lag cell selects the edge rather than seeking.
-      const inner = (viz as any).activeViz;
-      inner.handleCanvasClick({ clientX: fwdCell.x, clientY: fwdCell.y } as MouseEvent);
-      expect(onEdgeSelect).toHaveBeenCalledWith(fwdEdge);
-      expect(onSelect).not.toHaveBeenCalled();
-
-      // Clicking elsewhere in the ribbon seeks by x position.
-      onEdgeSelect.mockClear();
-      inner.handleCanvasClick({
-        clientX: bounds.left + bounds.width / 3,
-        clientY: bounds.midY,
-      } as MouseEvent);
-      expect(onSelect).toHaveBeenCalledWith(1);
-    });
-
     it("plots Horizon loudness elevation and separates forward/backward arc directions", () => {
       const horizonIndex = VISUALIZATION_LABELS.indexOf("Horizon");
-      expect(horizonIndex).toBe(13);
+      expect(horizonIndex).toBe(12);
       expect(visualizationSeparatesPairedEdges(horizonIndex)).toBe(true);
 
       const beats = Array.from({ length: 6 }, (_, which) => ({
         which,
         start: which,
         duration: 1,
-        neighbors: [],
+        neighbors: [] as any[],
         overlappingSegments: [
           {
             duration: 1,
@@ -1868,7 +1841,7 @@ describe("JukeboxViz", () => {
 
     it("folds Fingerprint deterministically and pulls connected beats closer", () => {
       const fingerprintIndex = VISUALIZATION_LABELS.indexOf("Fingerprint");
-      expect(fingerprintIndex).toBe(14);
+      expect(fingerprintIndex).toBe(13);
 
       const beats = Array.from({ length: 12 }, (_, which) => ({
         which,
@@ -1914,7 +1887,7 @@ describe("JukeboxViz", () => {
 
     it("maps Constellation beats onto the Circle of Fifths and renders anchors", () => {
       const constellationIndex = VISUALIZATION_LABELS.indexOf("Constellation");
-      expect(constellationIndex).toBe(15);
+      expect(constellationIndex).toBe(14);
 
       const beats = [
         {
@@ -1972,7 +1945,7 @@ describe("JukeboxViz", () => {
 
     it("aligns downbeats vertically in Tapestry and separates cross-row branches", () => {
       const tapestryIndex = VISUALIZATION_LABELS.indexOf("Tapestry");
-      expect(tapestryIndex).toBe(16);
+      expect(tapestryIndex).toBe(15);
       expect(visualizationSeparatesPairedEdges(tapestryIndex)).toBe(true);
 
       // 8 bars of 4 beats = 32 beats -> 4 barsPerRow across 2 stacked rows.
@@ -2042,7 +2015,7 @@ describe("JukeboxViz", () => {
 
     it("maps Metro sections onto distinct horizontal rails with interchange rings", () => {
       const metroIndex = VISUALIZATION_LABELS.indexOf("Metro");
-      expect(metroIndex).toBe(17);
+      expect(metroIndex).toBe(16);
       expect(visualizationSeparatesPairedEdges(metroIndex)).toBe(true);
 
       const sec0 = { which: 0 };
@@ -2190,6 +2163,927 @@ describe("JukeboxViz", () => {
       const midY = bounds.top + bounds.side * 0.75;
       inner.handleCanvasClick({ clientX: midX, clientY: midY } as MouseEvent);
       expect(onSelect).toHaveBeenCalledWith(1);
+    });
+
+    it("renders 3D layouts (Helix, Globe, Torus, Ridge), supports drag-to-orbit vs click, and cancels auto-orbit", () => {
+      const beats = Array.from({ length: 8 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        neighbors: [] as any[],
+        overlappingSegments: [
+          {
+            duration: 1,
+            loudness_max: -20 + which * 2,
+            pitches: Array.from({ length: 12 }, (_, pc) =>
+              pc === which % 12 ? 1 : 0.1,
+            ),
+            timbre: [0, which * 3, 0, 0],
+          },
+        ],
+      }));
+      const edges = [
+        { id: 1, src: beats[0], dest: beats[6], distance: 2, deleted: false },
+        { id: 2, src: beats[6], dest: beats[0], distance: 2, deleted: false },
+      ];
+
+      for (const label of ["Helix", "Globe", "Torus", "Ridge"] as const) {
+        const idx = VISUALIZATION_LABELS.indexOf(label);
+        expect(idx).toBeGreaterThanOrEqual(17);
+        const viz = new JukeboxViz(createContainer(), { initialIndex: idx });
+        viz.setData({
+          beats,
+          beatVisits: Array(8).fill(0),
+          beatColors: Array(8).fill("#4ac7ff"),
+          edges,
+          lastBranchPoint: -1,
+          anchorEdgeId: null,
+          userAnchorEdgeId: null,
+        } as any);
+        viz.update(2, true, 0);
+        viz.destroy();
+      }
+
+      // Ridge separates forward (above) and backward (below) control points.
+      const ridgePts = createRidgePositioner()(
+        { beats: beats as any, edges: edges as any },
+        300,
+        300,
+      );
+      const ridgeResolver = createRidgeControlPointResolver();
+      const fwdCtrl = ridgeResolver({
+        edge: edges[0] as any,
+        from: ridgePts[0],
+        to: ridgePts[6],
+        fromIndex: 0,
+        toIndex: 6,
+        data: { beats: beats as any, edges: edges as any },
+        center: { x: 150, y: 150 },
+      });
+      const bwdCtrl = ridgeResolver({
+        edge: edges[1] as any,
+        from: ridgePts[6],
+        to: ridgePts[0],
+        fromIndex: 6,
+        toIndex: 0,
+        data: { beats: beats as any, edges: edges as any },
+        center: { x: 150, y: 150 },
+      });
+      expect(fwdCtrl[1]).toBeLessThan(bwdCtrl[1]);
+
+      // Dragging >5px rotates camera3D and suppresses the trailing click; short click seeks.
+      const cancelRaf = vi.fn();
+      let nextRafId = 1;
+      (globalThis as any).window.requestAnimationFrame = vi.fn(() => nextRafId++);
+      (globalThis as any).window.cancelAnimationFrame = cancelRaf;
+
+      const helixViz = new JukeboxViz(createContainer(), {
+        initialIndex: VISUALIZATION_LABELS.indexOf("Helix"),
+      });
+      const onSelect = vi.fn();
+      helixViz.setOnSelect(onSelect);
+      helixViz.setData({
+        beats,
+        beatVisits: Array(8).fill(0),
+        beatColors: Array(8).fill("#4ac7ff"),
+        edges,
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+
+      const inner = (helixViz as any).activeViz;
+      const initialYaw = inner.camera3D.yaw;
+      const initialPitch = inner.camera3D.pitch;
+
+      inner.handlePointerDown({
+        pointerId: 1,
+        clientX: 100,
+        clientY: 100,
+        pointerType: "mouse",
+      } as PointerEvent);
+      inner.handlePointerMove({
+        pointerId: 1,
+        clientX: 130,
+        clientY: 120,
+        pointerType: "mouse",
+      } as PointerEvent);
+      inner.handlePointerUp({
+        pointerId: 1,
+        clientX: 130,
+        clientY: 120,
+        pointerType: "mouse",
+      } as PointerEvent);
+
+      expect(inner.camera3D.yaw).not.toBe(initialYaw);
+      expect(inner.camera3D.pitch).not.toBe(initialPitch);
+
+      // Trailing click after orbit drag is suppressed.
+      const pos0 = inner.positions[0];
+      inner.handleCanvasClick({ clientX: pos0.x, clientY: pos0.y } as MouseEvent);
+      expect(onSelect).not.toHaveBeenCalled();
+
+      // A direct click without drag seeks to the beat.
+      inner.handlePointerDown({
+        pointerId: 2,
+        clientX: pos0.x,
+        clientY: pos0.y,
+        pointerType: "mouse",
+      } as PointerEvent);
+      inner.handlePointerUp({
+        pointerId: 2,
+        clientX: pos0.x,
+        clientY: pos0.y,
+        pointerType: "mouse",
+      } as PointerEvent);
+      inner.handleCanvasClick({ clientX: pos0.x, clientY: pos0.y } as MouseEvent);
+      expect(onSelect).toHaveBeenCalledWith(0);
+
+      // Update schedules auto-orbit frame and destroy cancels it cleanly.
+      helixViz.update(3, false, 2);
+      expect((globalThis as any).window.requestAnimationFrame).toHaveBeenCalled();
+      helixViz.destroy();
+      expect(cancelRaf).toHaveBeenCalled();
+    });
+
+    it("supports 2D wheel zoom, drag pan, Reset View dirty callbacks, and lock2DViewport", () => {
+      const arcIdx = VISUALIZATION_LABELS.indexOf("Arc");
+      const viz = new JukeboxViz(createContainer(), { initialIndex: arcIdx });
+      const ctx = canvases[0].getContext("2d") as unknown as {
+        translate: ReturnType<typeof vi.fn>;
+        scale: ReturnType<typeof vi.fn>;
+      };
+      ctx.translate = vi.fn();
+      ctx.scale = vi.fn();
+
+      const onViewportChange = vi.fn();
+      viz.setOnViewportChange(onViewportChange);
+
+      const beats = Array.from({ length: 4 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        neighbors: [],
+      }));
+      viz.setData({
+        beats,
+        beatVisits: [0, 0, 0, 0],
+        beatColors: ["#111", "#222", "#333", "#444"],
+        edges: [],
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+
+      const inner = (viz as any).activeViz;
+      const wheelEvent = {
+        deltaY: -100,
+        clientX: 150,
+        clientY: 150,
+        preventDefault: vi.fn(),
+      } as unknown as WheelEvent;
+      inner.handleWheel(wheelEvent);
+      expect(wheelEvent.preventDefault).toHaveBeenCalled();
+      expect(onViewportChange).toHaveBeenLastCalledWith(true);
+      expect(inner.viewZoom).toBeGreaterThan(1);
+      expect(ctx.scale).toHaveBeenCalled();
+
+      // Drag pan shifts 2D viewport.
+      const panBeforeX = inner.viewPanX;
+      inner.handlePointerDown({
+        pointerId: 1,
+        button: 0,
+        clientX: 100,
+        clientY: 100,
+        pointerType: "mouse",
+      } as PointerEvent);
+      inner.handlePointerMove({
+        pointerId: 1,
+        clientX: 130,
+        clientY: 120,
+        pointerType: "mouse",
+      } as PointerEvent);
+      inner.handlePointerUp({
+        pointerId: 1,
+        clientX: 130,
+        clientY: 120,
+        pointerType: "mouse",
+      } as PointerEvent);
+      expect(inner.viewPanX).toBeGreaterThan(panBeforeX);
+
+      // Reset View clears zoom/pan and notifies clean state.
+      viz.resetViewport();
+      expect(inner.viewZoom).toBe(1);
+      expect(inner.viewPanX).toBe(0);
+      expect(inner.viewPanY).toBe(0);
+      expect(onViewportChange).toHaveBeenLastCalledWith(false);
+
+      // Locking 2D viewport blocks wheel zoom and drag pan.
+      viz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        lock2DViewport: true,
+        threeDCameraMode: "orbit",
+      });
+      const lockedWheel = {
+        deltaY: -100,
+        clientX: 150,
+        clientY: 150,
+        preventDefault: vi.fn(),
+      } as unknown as WheelEvent;
+      inner.handleWheel(lockedWheel);
+      expect(lockedWheel.preventDefault).not.toHaveBeenCalled();
+      expect(inner.viewZoom).toBe(1);
+
+      inner.handlePointerDown({
+        pointerId: 2,
+        button: 0,
+        clientX: 100,
+        clientY: 100,
+        pointerType: "mouse",
+      } as PointerEvent);
+      inner.handlePointerMove({
+        pointerId: 2,
+        clientX: 140,
+        clientY: 140,
+        pointerType: "mouse",
+      } as PointerEvent);
+      expect(inner.viewPanX).toBe(0);
+    });
+
+    it("supports 3D camera modes (still, follow, orbit), 3D pan/zoom, and Reset View", () => {
+      const cancelRaf = vi.fn();
+      let rafCb: ((t: number) => void) | undefined;
+      (globalThis as any).window.requestAnimationFrame = vi.fn((cb: (t: number) => void) => {
+        rafCb = cb;
+        return 1;
+      });
+      (globalThis as any).window.cancelAnimationFrame = cancelRaf;
+
+      const helixIdx = VISUALIZATION_LABELS.indexOf("Helix");
+      const viz = new JukeboxViz(createContainer(), { initialIndex: helixIdx });
+      const onViewportChange = vi.fn();
+      viz.setOnViewportChange(onViewportChange);
+
+      const beats = Array.from({ length: 8 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        neighbors: [],
+      }));
+      viz.setData({
+        beats,
+        beatVisits: Array(8).fill(0),
+        beatColors: Array(8).fill("#4ac7ff"),
+        edges: [],
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+
+      // "still" mode does not schedule auto-orbit frames.
+      viz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        lock2DViewport: false,
+        threeDCameraMode: "still",
+      });
+      (globalThis as any).window.requestAnimationFrame.mockClear();
+      viz.update(2, false, 1);
+      expect((globalThis as any).window.requestAnimationFrame).not.toHaveBeenCalled();
+
+      // "follow" mode glides camera toward target without marking viewport dirty.
+      const inner = (viz as any).activeViz;
+      const yawBeforeFollow = inner.camera3D.yaw;
+      viz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        lock2DViewport: false,
+        threeDCameraMode: "follow",
+      });
+      viz.update(5, false, 4);
+      expect((globalThis as any).window.requestAnimationFrame).toHaveBeenCalled();
+      (rafCb as ((t: number) => void) | undefined)?.(performance.now() + 20);
+      expect(inner.camera3D.yaw).not.toBe(yawBeforeFollow);
+      expect(onViewportChange).not.toHaveBeenCalledWith(true);
+
+      // 3D wheel zoom and Shift+drag pan mark viewport dirty and reset cleanly.
+      inner.handleWheel({
+        deltaY: -100,
+        clientX: 150,
+        clientY: 150,
+        preventDefault: vi.fn(),
+      } as unknown as WheelEvent);
+      expect(onViewportChange).toHaveBeenLastCalledWith(true);
+
+      inner.handlePointerDown({
+        pointerId: 3,
+        button: 0,
+        shiftKey: true,
+        clientX: 100,
+        clientY: 100,
+        pointerType: "mouse",
+      } as PointerEvent);
+      inner.handlePointerMove({
+        pointerId: 3,
+        shiftKey: true,
+        clientX: 125,
+        clientY: 115,
+        pointerType: "mouse",
+      } as PointerEvent);
+      inner.handlePointerUp({
+        pointerId: 3,
+        shiftKey: true,
+        clientX: 125,
+        clientY: 115,
+        pointerType: "mouse",
+      } as PointerEvent);
+      expect(inner.camera3D.panX).toBe(25);
+      expect(inner.camera3D.panY).toBe(15);
+
+      viz.resetViewport();
+      expect(inner.camera3D.panX).toBe(0);
+      expect(inner.camera3D.panY).toBe(0);
+      expect(onViewportChange).toHaveBeenLastCalledWith(false);
+    });
+
+    it("builds Harmonic Orrery section planets, comet transfer arcs, and supports 3D camera orbit", () => {
+      const orreryIdx = VISUALIZATION_LABELS.indexOf("Orrery");
+      expect(orreryIdx).toBe(21);
+      expect(isThreeDVisualization(orreryIdx)).toBe(true);
+
+      const secA = { start: 0, duration: 4 } as any;
+      const secB = { start: 4, duration: 4 } as any;
+      const beats = Array.from({ length: 8 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        parent: { parent: which < 4 ? secA : secB },
+        neighbors: [],
+        overlappingSegments: [
+          {
+            start: which,
+            duration: 1,
+            confidence: 1,
+            loudness_start: -14,
+            loudness_max: which % 2 === 0 ? -6 : -12,
+            loudness_max_time: 0.2,
+            pitches: Array.from({ length: 12 }, (_, p) => (p === 0 ? 1 : 0.1)),
+            timbre: [0, 0, 0],
+            which,
+          },
+        ],
+      }));
+      const edges = [
+        { id: 0, src: beats[1], dest: beats[6], distance: 4, deleted: false },
+        { id: 1, src: beats[6], dest: beats[1], distance: 4, deleted: false },
+      ];
+
+      const geometry = computeViz3DGeometry("orrery", beats as any);
+      expect(geometry.orrery?.planets).toHaveLength(2);
+      expect(geometry.orrery?.sunPitchClass).toBe(0);
+      expect(geometry.orrery?.beatPlanetIndex[0]).toBe(0);
+      expect(geometry.orrery?.beatPlanetIndex[6]).toBe(1);
+
+      const pts = createOrreryPositioner()(
+        { beats: beats as any, edges: edges as any },
+        300,
+        300,
+      );
+      expect(pts).toHaveLength(8);
+      for (const p of pts) {
+        expect(Number.isFinite(p.x)).toBe(true);
+        expect(Number.isFinite(p.y)).toBe(true);
+      }
+
+      const resolver = createOrreryControlPointResolver();
+      const fwdCtrl = resolver({
+        edge: edges[0] as any,
+        from: pts[1],
+        to: pts[6],
+        fromIndex: 1,
+        toIndex: 6,
+        data: { beats: beats as any, edges: edges as any },
+        center: { x: 150, y: 150 },
+      });
+      const bwdCtrl = resolver({
+        edge: edges[1] as any,
+        from: pts[6],
+        to: pts[1],
+        fromIndex: 6,
+        toIndex: 1,
+        data: { beats: beats as any, edges: edges as any },
+        center: { x: 150, y: 150 },
+      });
+      expect(fwdCtrl).not.toEqual(bwdCtrl);
+
+      const viz = new JukeboxViz(createContainer(), { initialIndex: orreryIdx });
+      viz.setData({
+        beats,
+        beatVisits: Array(8).fill(0),
+        beatColors: Array(8).fill("#4ac7ff"),
+        edges,
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+      viz.update(2, true, 0);
+      const inner = (viz as any).activeViz;
+      expect(inner.camera3D).toEqual(getDefaultCamera3D("orrery"));
+
+      // projectPoint3D centers a point matching camera.target and flags points behind the camera.
+      const planet1 = geometry.orrery!.planets[1];
+      const centeredProj = projectPoint3D(
+        planet1.center,
+        { ...getDefaultCamera3D("orrery"), target: planet1.center },
+        400,
+        300,
+      );
+      expect(centeredProj.x).toBeCloseTo(200, 4);
+      expect(centeredProj.y).toBeCloseTo(150, 4);
+      expect(centeredProj.behindCamera).toBe(false);
+
+      const behindProj = projectPoint3D(
+        { x: 0, y: 0, z: 4 },
+        { yaw: 0, pitch: 0, fov: 3.4, zoom: 1 },
+        400,
+        300,
+      );
+      expect(behindProj.behindCamera).toBe(true);
+
+      // computeFollowTarget3D targets the beat's owning planet instead of the Sun.
+      const followBeat6 = computeFollowTarget3D(
+        "orrery",
+        geometry.points[6],
+        0,
+        geometry,
+        6,
+      );
+      expect(followBeat6.focusPlanetIndex).toBe(1);
+      expect(followBeat6.zoom).toBeGreaterThan(1.5);
+      expect(
+        Math.hypot(
+          followBeat6.target.x - planet1.center.x,
+          followBeat6.target.y - planet1.center.y,
+          followBeat6.target.z - planet1.center.z,
+        ),
+      ).toBeLessThan(0.05);
+
+      // Switching to follow mode glides camera3D.target & zoom without marking viewport dirty.
+      const cancelRaf = vi.fn();
+      let rafCb: ((t: number) => void) | undefined;
+      (globalThis as any).window.requestAnimationFrame = vi.fn((cb: (t: number) => void) => {
+        rafCb = cb;
+        return 1;
+      });
+      (globalThis as any).window.cancelAnimationFrame = cancelRaf;
+      const onViewportChange = vi.fn();
+      viz.setOnViewportChange(onViewportChange);
+
+      viz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        lock2DViewport: false,
+        threeDCameraMode: "follow",
+      });
+      viz.update(6, true, 2);
+      (rafCb as ((t: number) => void) | undefined)?.(performance.now() + 25);
+      expect(inner.camera3D.focusPlanetIndex).toBe(1);
+      expect(inner.camera3D.zoom).toBeGreaterThan(1.0);
+      expect(
+        Math.hypot(
+          inner.camera3D.target.x,
+          inner.camera3D.target.y,
+          inner.camera3D.target.z,
+        ),
+      ).toBeGreaterThan(0.01);
+      expect(onViewportChange).not.toHaveBeenCalledWith(true);
+
+      // Switching back to a beat on planet 0 shifts focusPlanetIndex cleanly.
+      viz.update(1, true, 6);
+      (rafCb as ((t: number) => void) | undefined)?.(performance.now() + 50);
+      expect(inner.camera3D.focusPlanetIndex).toBe(0);
+
+      // Leaving follow mode restores wide solar-system framing at origin.
+      viz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        lock2DViewport: false,
+        threeDCameraMode: "orbit",
+      });
+      expect(inner.camera3D.focusPlanetIndex).toBeNull();
+      expect(inner.camera3D.target).toEqual({ x: 0, y: 0, z: 0 });
+      expect(inner.camera3D.zoom).toBe(getDefaultCamera3D("orrery").zoom);
+      viz.destroy();
+    });
+
+    it("projects Rhythm Highway notes, renders idle/predicted forks, and seeks approaching beats on click", () => {
+      const highwayIdx = VISUALIZATION_LABELS.indexOf("Highway");
+      expect(highwayIdx).toBe(22);
+
+      const beats = Array.from({ length: 12 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        neighbors: [] as any[],
+        overlappingSegments: [
+          {
+            start: which,
+            duration: 1,
+            confidence: 1,
+            loudness_start: -14,
+            loudness_max: -8,
+            loudness_max_time: 0.2,
+            pitches: Array.from({ length: 12 }, (_, p) => (p === which % 12 ? 1 : 0.05)),
+            timbre: [0, 0, 0],
+            which,
+          },
+        ],
+      }));
+      const edges = [
+        { id: 0, src: beats[2], dest: beats[8], distance: 3, deleted: false },
+      ];
+      beats[2].neighbors = [edges[0] as any];
+
+      const bounds = getHighwayBounds(400, 320);
+      const hitNote = projectHighwayNote(0, 2, bounds);
+      const aheadNote = projectHighwayNote(10, 2, bounds);
+      const qBefore = projectHighwayNote(0.25, 2, bounds);
+      const qAfter = projectHighwayNote(-0.25, 2, bounds);
+      expect(hitNote.visible).toBe(true);
+      expect(hitNote.y).toBeCloseTo(bounds.hitY, 4);
+      expect(aheadNote.y).toBeLessThan(hitNote.y);
+      expect(qBefore.y).toBeLessThan(hitNote.y);
+      expect(qAfter.y).toBeGreaterThan(hitNote.y);
+      expect(projectHighwayNote(-1.5, 2, bounds).visible).toBe(false);
+      expect(projectHighwayNote(30, 0, bounds).visible).toBe(false);
+
+      const layout = computeHighwayLayout(beats as any);
+      expect(layout.lanes).toHaveLength(12);
+      const pts = createHighwayPositioner()(
+        { beats: beats as any, edges: edges as any },
+        400,
+        320,
+      );
+      expect(pts).toHaveLength(12);
+
+      const viz = new JukeboxViz(createContainer(), { initialIndex: highwayIdx });
+      const onSelect = vi.fn();
+      viz.setOnSelect(onSelect);
+      viz.setData({
+        beats,
+        beatVisits: Array(12).fill(0),
+        beatColors: Array(12).fill("#4ac7ff"),
+        edges,
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+      // Idle preview draws beat 0..24 even before update(); predictedJumps renders fork.
+      viz.setPredictedJumps([{ fromIndex: 2, toIndex: 8, edgeId: 0 }]);
+      viz.update(1, true, 0);
+
+      const inner = (viz as any).activeViz;
+      const targetNote = projectHighwayNote(4, layout.lanes[5], getHighwayBounds(300, 300));
+      inner.handleCanvasClick({
+        clientX: targetNote.x,
+        clientY: targetNote.y,
+        shiftKey: false,
+      } as MouseEvent);
+      expect(onSelect).toHaveBeenCalledWith(5);
+      viz.destroy();
+    });
+
+    it("scrolls Rhythm Highway smoothly with audio time, freezes on pause, and respects reduced motion", () => {
+      const highwayIdx = VISUALIZATION_LABELS.indexOf("Highway");
+      const classicIdx = VISUALIZATION_LABELS.indexOf("Classic");
+      const beats = Array.from({ length: 12 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        neighbors: [] as any[],
+        overlappingSegments: [],
+      }));
+      const layout = computeHighwayLayout(beats as any);
+
+      const win = (globalThis as any).window;
+      const origRaf = win.requestAnimationFrame;
+      const origCancelRaf = win.cancelAnimationFrame;
+      const origMatchMedia = win.matchMedia;
+      let nextRafId = 1;
+      const rafMock = vi.fn(() => nextRafId++);
+      const cancelRafMock = vi.fn();
+      let reducedMotion = false;
+
+      win.requestAnimationFrame = rafMock;
+      win.cancelAnimationFrame = cancelRafMock;
+      win.matchMedia = vi.fn(() => ({ matches: reducedMotion }));
+
+      try {
+        const viz = new JukeboxViz(createContainer(), { initialIndex: classicIdx });
+        const onSelect = vi.fn();
+        viz.setOnSelect(onSelect);
+        viz.setData({
+          beats,
+          beatVisits: Array(12).fill(0),
+          beatColors: Array(12).fill("#4ac7ff"),
+          edges: [],
+          lastBranchPoint: -1,
+          anchorEdgeId: null,
+          userAnchorEdgeId: null,
+        } as any);
+        viz.update(1, false, 0);
+        viz.setPlaybackMotion({ playing: true, currentTime: 1.5, playbackRate: 1 });
+
+        // Switching into Highway while playing carries over playbackMotion and starts RAF scroll.
+        rafMock.mockClear();
+        viz.setActiveIndex(highwayIdx);
+        expect(rafMock).toHaveBeenCalled();
+
+        const inner = (viz as any).activeViz;
+        const focusBeat = inner.resolveHighwayFocusBeat(performance.now());
+        expect(focusBeat).toBeGreaterThanOrEqual(1.49);
+        expect(focusBeat).toBeLessThan(1.7);
+
+        // Hit-testing follows the fractionally shifted position (delta = 5 - focusBeat).
+        const shiftedNote = projectHighwayNote(
+          5 - focusBeat,
+          layout.lanes[5],
+          getHighwayBounds(300, 300),
+        );
+        inner.handleCanvasClick({
+          clientX: shiftedNote.x,
+          clientY: shiftedNote.y,
+          shiftKey: false,
+        } as MouseEvent);
+        expect(onSelect).toHaveBeenCalledWith(5);
+
+        // Pausing freezes at the anchored time and stops scheduling Highway scroll RAF.
+        rafMock.mockClear();
+        viz.setPlaybackMotion({ playing: false, currentTime: 1.5, playbackRate: 1 });
+        expect(inner.resolveHighwayFocusBeat(performance.now() + 500)).toBeCloseTo(1.5, 4);
+        expect(rafMock).not.toHaveBeenCalled();
+
+        // Reduced motion snaps to integer currentIndex and does not schedule scroll RAF.
+        reducedMotion = true;
+        rafMock.mockClear();
+        viz.setPlaybackMotion({ playing: true, currentTime: 1.5, playbackRate: 1 });
+        expect(inner.resolveHighwayFocusBeat(performance.now())).toBe(1);
+        expect(rafMock).not.toHaveBeenCalled();
+
+        viz.destroy();
+      } finally {
+        win.requestAnimationFrame = origRaf;
+        win.cancelAnimationFrame = origCancelRaf;
+        win.matchMedia = origMatchMedia;
+      }
+    });
+
+    it("tracks live edge traversals in River Delta and clears them on reset", () => {
+      const riverIdx = VISUALIZATION_LABELS.indexOf("River");
+      expect(riverIdx).toBe(23);
+
+      const secA = { start: 0, duration: 4 } as any;
+      const secB = { start: 4, duration: 4 } as any;
+      const beats = Array.from({ length: 8 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        parent: { parent: which < 4 ? secA : secB },
+        neighbors: [],
+        overlappingSegments: [],
+      }));
+      const edges = [
+        { id: 0, src: beats[2], dest: beats[6], distance: 4, deleted: false },
+      ];
+
+      const riverLayout = computeRiverLayout(beats as any);
+      expect(riverLayout.sectionCount).toBe(2);
+      expect(riverLayout.nx[0]).toBeLessThan(riverLayout.nx[7]);
+      const pts = createRiverPositioner()(
+        { beats: beats as any, edges: edges as any },
+        400,
+        300,
+      );
+      expect(pts).toHaveLength(8);
+
+      const viz = new JukeboxViz(createContainer(), { initialIndex: riverIdx });
+      const visits = Array(8).fill(0);
+      viz.setData({
+        beats,
+        beatVisits: visits,
+        beatColors: Array(8).fill("#4ac7ff"),
+        edges,
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+
+      visits[0] = 1;
+      viz.update(0, false, null);
+      visits[1] = 1;
+      viz.update(1, false, 0);
+      visits[6] = 1;
+      viz.update(6, true, 1);
+
+      const inner = (viz as any).activeViz;
+      expect(inner.traversedEdgeCounts.get("1:6")).toBe(1);
+      expect(inner.recentTrail).toEqual([0, 1, 6]);
+
+      viz.reset();
+      expect(inner.traversedEdgeCounts.size).toBe(0);
+      expect(inner.recentTrail).toEqual([]);
+      viz.destroy();
+    });
+
+    it("supports all 8 multi-song visualizers, separates 3D Focus/window behavior, and preserves single-song activeIndex", () => {
+      expect(MULTI_TRACK_VISUALIZATION_LABELS).toEqual([
+        "Lanes",
+        "Turntables",
+        "Chord Wheel",
+        "Matrix",
+        "Highway",
+        "Orrery",
+        "Acoustic Cloud",
+        "Multi-Highway",
+      ]);
+      expect(getMultiTrackVisualizationDimension(0)).toBe("2D");
+      expect(isThreeDMultiTrackVisualization(5)).toBe(true);
+      expect(isThreeDMultiTrackVisualization(6)).toBe(true);
+      expect(multiTrackVisualizationSeparatesPairedEdges(0)).toBe(true);
+      expect(multiTrackVisualizationSeparatesPairedEdges(3)).toBe(true);
+      expect(getMultiTrackVisualizationDescription(1)).toBeTruthy();
+
+      const beats = Array.from({ length: 12 }, (_, which) => {
+        const trackIndex = which < 6 ? 0 : 1;
+        const localWhich = which < 6 ? which : which - 6;
+        return {
+          which,
+          localWhich,
+          trackIndex,
+          trackBeatCount: 6,
+          start: which,
+          duration: 1,
+          neighbors: [] as any[],
+          overlappingSegments: [
+            {
+              start: which,
+              duration: 1,
+              confidence: 1,
+              loudness_start: -14,
+              loudness_max: -8,
+              loudness_max_time: 0.2,
+              pitches: Array.from({ length: 12 }, (_, p) =>
+                p === (trackIndex * 4 + localWhich) % 12 ? 1 : 0.05,
+              ),
+              timbre: [trackIndex * 10, localWhich * 2, 0],
+              which,
+            },
+          ],
+        };
+      });
+      const edges = [
+        { id: 0, src: beats[1], dest: beats[4], distance: 2, deleted: false },
+        { id: 1, src: beats[2], dest: beats[8], distance: 3, deleted: false },
+      ];
+      beats[2].neighbors = [edges[1] as any];
+      const tracks = [
+        {
+          trackIndex: 0,
+          title: "Mischievous Function Extended Mix",
+          duration: 6,
+          tempo: 120,
+          tempoRatio: 1,
+          startTimeOffset: 0,
+          startBeatIndex: 0,
+          beatCount: 6,
+        },
+        {
+          trackIndex: 1,
+          title: "Song Beta",
+          duration: 6,
+          tempo: 124,
+          tempoRatio: 1,
+          startTimeOffset: 6,
+          startBeatIndex: 6,
+          beatCount: 6,
+        },
+      ];
+
+      const viz = new JukeboxViz(createContainer(), { initialIndex: 1 });
+      expect(viz.getMultiTrackCount()).toBe(8);
+      viz.setData({
+        beats: beats as any,
+        beatVisits: Array(12).fill(1),
+        beatColors: Array(12).fill("#4ac7ff"),
+        edges: edges as any,
+        lastBranchPoint: -1,
+        anchorEdgeId: 1,
+        userAnchorEdgeId: null,
+        putBackAnchorEdgeId: null,
+        tracks,
+      });
+      viz.setPredictedJumps([{ fromIndex: 2, toIndex: 8, edgeId: 1 }]);
+      viz.update(2, true, 1);
+
+      // Cycle cleanly through every multi-song mode (2D + 3D).
+      for (let mIdx = 0; mIdx < viz.getMultiTrackCount(); mIdx += 1) {
+        viz.setActiveMultiTrackIndex(mIdx);
+        expect((viz as any).activeViz).not.toBeNull();
+      }
+
+      // Multi-Highway renders Rock Band-style side-by-side angled decks, syncs standby
+      // decks toward predicted jump landings, and seeks across any deck on click.
+      const bandMultiIdx = MULTI_TRACK_VISUALIZATION_LABELS.indexOf("Multi-Highway");
+      const bandLayout = computeHighwayLayout(beats as any);
+      const bandDecks = computeMultiBandHighwayDecks(beats as any, tracks, 600, 320);
+      expect(bandDecks).toHaveLength(2);
+      expect(bandDecks[0].botCx).toBeLessThan(bandDecks[1].botCx);
+      expect(bandDecks[0].topCx).toBeGreaterThan(bandDecks[0].botCx);
+      expect(bandDecks[1].topCx).toBeLessThan(bandDecks[1].botCx);
+      const bandHit = projectBandHighwayNote(0, bandLayout.lanes[8], bandDecks[1]);
+      expect(bandHit.y).toBeCloseTo(bandDecks[1].hitY, 4);
+
+      const syncedFocus = resolveBandDeckFocusBeat(
+        bandDecks[1],
+        0,
+        2,
+        tracks[0],
+        beats as any,
+        [{ fromIndex: 2, toIndex: 8, edgeId: 1 }],
+      );
+      expect(syncedFocus).toBeCloseTo(8, 4);
+
+      const onSelectBand = vi.fn();
+      viz.setOnSelect(onSelectBand);
+      viz.setActiveMultiTrackIndex(bandMultiIdx);
+      const bandInner = (viz as any).activeViz;
+      const innerDecks = computeMultiBandHighwayDecks(beats as any, tracks, 300, 300);
+      const deck2Note = projectBandHighwayNote(1, bandLayout.lanes[9], innerDecks[1]);
+      bandInner.handleCanvasClick({
+        clientX: deck2Note.x,
+        clientY: deck2Note.y,
+        shiftKey: false,
+      } as MouseEvent);
+      expect(onSelectBand).toHaveBeenCalledWith(9);
+
+      // Multi-song Highway clamps the beat window to the active track's slice.
+      const highwayMultiIdx = MULTI_TRACK_VISUALIZATION_LABELS.indexOf("Highway");
+      viz.setActiveMultiTrackIndex(highwayMultiIdx);
+      const win = resolveTrackBeatWindow(beats as any, tracks, 2, 2.5);
+      expect(win?.trackIndex).toBe(0);
+      expect(win?.endBeat).toBe(5);
+
+      // Multi-song 3D Orrery and Acoustic Cloud compute valid geometry and Follow targets.
+      const orreryGeo = computeViz3DGeometry("multi-orrery", beats as any, tracks);
+      expect(orreryGeo.multiOrrery?.systems).toHaveLength(2);
+      expect(orreryGeo.multiOrrery?.systems[0].label).toBe(
+        "Mischievous Function Extended Mix",
+      );
+      expect(orreryGeo.multiOrrery?.planets.length).toBeGreaterThanOrEqual(2);
+      const cloudGeo = computeViz3DGeometry("multi-cloud", beats as any, tracks);
+      expect(cloudGeo.multiCloud?.clusters).toHaveLength(2);
+      expect(cloudGeo.multiCloud?.clusters[0].label).toBe(
+        "Mischievous Function Extended Mix",
+      );
+      expect(Number.isFinite(cloudGeo.points[0].x)).toBe(true);
+
+      const moFollow = computeFollowTarget3D(
+        "multi-orrery",
+        orreryGeo.points[8],
+        0,
+        orreryGeo,
+        8,
+      );
+      expect(moFollow.zoom).toBeGreaterThan(1.5);
+      const mcFollow = computeFollowTarget3D(
+        "multi-cloud",
+        cloudGeo.points[8],
+        0,
+        cloudGeo,
+        8,
+      );
+      expect(mcFollow.zoom).toBeGreaterThan(1.1);
+
+      // Exiting multi-track mode restores single-song activeIndex (`1`).
+      viz.setData({
+        beats: beats.slice(0, 6) as any,
+        beatVisits: Array(6).fill(0),
+        beatColors: Array(6).fill("#4ac7ff"),
+        edges: [edges[0] as any],
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+        putBackAnchorEdgeId: null,
+      });
+      expect((viz as any).multiTrackMode).toBe(false);
+      expect((viz as any).activeIndex).toBe(1);
+      viz.destroy();
     });
   });
 });

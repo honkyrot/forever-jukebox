@@ -3,10 +3,21 @@ import { useTranslation } from "react-i18next";
 import { SymbolIcon } from "@/ui/components/SymbolIcon";
 import {
   MULTI_TRACK_VISUALIZATION_DESCRIPTION,
+  MULTI_TRACK_VISUALIZATION_LABELS,
+  SONG_SYNC_VISUALIZATION_LABELS,
+  getMultiTrackVisualizationDescription,
+  getMultiTrackVisualizationDimension,
+  getMultiTrackVisualizationSelectEntries,
+  getSongSyncVisualizationDescription,
+  getSongSyncVisualizationSelectEntries,
   getVisualizationDescription,
+  getVisualizationDimension,
   getVisualizationSelectEntries,
+  isThreeDMultiTrackVisualization,
+  isThreeDVisualization,
 } from "./labels";
 import type { PlayMode } from "@forever-jukebox/shared/constants/playback";
+import type { ThreeDCameraMode } from "@forever-jukebox/shared/viz/JukeboxViz";
 import type {
   AutocanonizerMixAlignmentMode,
   AutocanonizerQuadBranchMode,
@@ -19,6 +30,12 @@ export function VizTop({
   activeVizIndex,
   vizCount,
   onActiveVizChange,
+  activeMultiTrackVizIndex = 0,
+  multiTrackVizCount = MULTI_TRACK_VISUALIZATION_LABELS.length,
+  onActiveMultiTrackVizChange,
+  activeSongSyncVizIndex = 0,
+  songSyncVizCount = SONG_SYNC_VISUALIZATION_LABELS.length,
+  onActiveSongSyncVizChange,
   finishOutSong,
   onFinishOutSongChange,
   loopTrack,
@@ -38,6 +55,10 @@ export function VizTop({
   onToggleAutocanonizerQuad,
   onAutocanonizerQuadBranchModeChange,
   onAutocanonizerMixAlignmentChange,
+  vizViewportDirty = false,
+  onResetViewport,
+  threeDCameraMode = "orbit",
+  onThreeDCameraModeChange,
   action,
   vizAction,
 }: {
@@ -46,6 +67,12 @@ export function VizTop({
   activeVizIndex: number;
   vizCount: number;
   onActiveVizChange: (index: number) => void;
+  activeMultiTrackVizIndex?: number;
+  multiTrackVizCount?: number;
+  onActiveMultiTrackVizChange?: (index: number) => void;
+  activeSongSyncVizIndex?: number;
+  songSyncVizCount?: number;
+  onActiveSongSyncVizChange?: (index: number) => void;
   finishOutSong: boolean;
   onFinishOutSongChange: (checked: boolean) => void;
   loopTrack: boolean;
@@ -71,6 +98,10 @@ export function VizTop({
   onAutocanonizerMixAlignmentChange?: (
     mode: AutocanonizerMixAlignmentMode,
   ) => void;
+  vizViewportDirty?: boolean;
+  onResetViewport?: () => void;
+  threeDCameraMode?: ThreeDCameraMode;
+  onThreeDCameraModeChange?: (mode: ThreeDCameraMode) => void;
   // Shown after the play-mode select, such as the custom anchor button.
   action?: ReactNode;
   // Shown after the visualization select, such as the spectrum toggle.
@@ -85,10 +116,42 @@ export function VizTop({
         ? 3
         : 2;
 
-  const vizDescription = activeMixEnabled
-    ? MULTI_TRACK_VISUALIZATION_DESCRIPTION
-    : getVisualizationDescription(activeVizIndex);
-  const vizKey = `${activeVizIndex}:${activeMixEnabled}`;
+  const isSongSync = playMode === "songsync";
+  const isMultiTrackJukebox =
+    playMode === "jukebox" && activeMixEnabled && !autocanonizerMixEnabled;
+
+  const entries = getVisualizationSelectEntries(vizCount, t);
+  const entries2D = entries.filter(
+    (entry) => getVisualizationDimension(entry.index) === "2D",
+  );
+  const entries3D = entries.filter(
+    (entry) => getVisualizationDimension(entry.index) === "3D",
+  );
+  const multiEntries = getMultiTrackVisualizationSelectEntries(multiTrackVizCount);
+  const multiEntries2D = multiEntries.filter(
+    (entry) => getMultiTrackVisualizationDimension(entry.index) === "2D",
+  );
+  const multiEntries3D = multiEntries.filter(
+    (entry) => getMultiTrackVisualizationDimension(entry.index) === "3D",
+  );
+  const songSyncEntries = getSongSyncVisualizationSelectEntries(songSyncVizCount);
+
+  const isActiveThreeD = isMultiTrackJukebox
+    ? isThreeDMultiTrackVisualization(activeMultiTrackVizIndex)
+    : !activeMixEnabled && isThreeDVisualization(activeVizIndex);
+  const vizDescription = isSongSync
+    ? getSongSyncVisualizationDescription(activeSongSyncVizIndex)
+    : isMultiTrackJukebox
+      ? (getMultiTrackVisualizationDescription(activeMultiTrackVizIndex) ??
+        MULTI_TRACK_VISUALIZATION_DESCRIPTION)
+      : activeMixEnabled
+        ? MULTI_TRACK_VISUALIZATION_DESCRIPTION
+        : getVisualizationDescription(activeVizIndex);
+  const vizKey = isSongSync
+    ? `songsync:${activeSongSyncVizIndex}`
+    : isMultiTrackJukebox
+      ? `multi:${activeMultiTrackVizIndex}`
+      : `${activeVizIndex}:${activeMixEnabled}`;
   const prevVizKeyRef = useRef(vizKey);
   const [descriptionVisible, setDescriptionVisible] = useState(false);
 
@@ -98,7 +161,7 @@ export function VizTop({
       return;
     }
     prevVizKeyRef.current = vizKey;
-    if (playMode !== "jukebox") {
+    if (playMode !== "jukebox" && playMode !== "songsync") {
       setDescriptionVisible(false);
       return;
     }
@@ -320,44 +383,199 @@ export function VizTop({
         ) : null}
       </div>
       <div className="viz-controls">
-        <label className="viz-select-group" htmlFor="viz-select">
+        {(playMode === "jukebox" || isSongSync) &&
+        vizViewportDirty &&
+        onResetViewport ? (
+          <button
+            type="button"
+            id="viz-reset-view"
+            className="custom-anchor-button viz-reset-view-button"
+            onClick={onResetViewport}
+          >
+            {t("listen.resetView")}
+          </button>
+        ) : null}
+        {playMode === "jukebox" &&
+        isActiveThreeD &&
+        onThreeDCameraModeChange ? (
           <span className="viz-select-wrap">
             <select
-              id="viz-select"
-              className="viz-select"
-              aria-label={t("listen.visualization")}
-              aria-describedby={vizDescription ? "viz-description" : undefined}
-              value={String(activeVizIndex)}
-              onChange={(event) => onActiveVizChange(Number(event.target.value))}
-              disabled={playMode !== "jukebox"}
+              id="viz-3d-camera-select"
+              className="viz-select viz-camera-select"
+              aria-label={t("listen.threeDCamera")}
+              title={t("listen.threeDCamera")}
+              value={threeDCameraMode}
+              onChange={(event) =>
+                onThreeDCameraModeChange(event.target.value as ThreeDCameraMode)
+              }
             >
-              {getVisualizationSelectEntries(vizCount, t).map((entry) => (
-                <option
-                  key={entry.index}
-                  value={String(entry.index)}
-                  title={getVisualizationDescription(entry.index) ?? undefined}
-                >
-                  {entry.label}
-                </option>
-              ))}
+              <option value="orbit">{t("tuning.threeDCameraOrbit")}</option>
+              <option value="follow">{t("tuning.threeDCameraFollow")}</option>
+              <option value="still">{t("tuning.threeDCameraStill")}</option>
             </select>
             <SymbolIcon className="viz-select-arrow" name="arrow_drop_down" />
           </span>
-          {playMode === "jukebox" && vizDescription ? (
-            <span
-              id="viz-description"
-              role="tooltip"
-              className={
-                descriptionVisible
-                  ? "viz-description is-visible"
-                  : "viz-description"
-              }
-              aria-live="polite"
-            >
-              {vizDescription}
+        ) : null}
+        {isSongSync ? (
+          <label className="viz-select-group" htmlFor="songsync-viz-select">
+            <span className="viz-select-wrap">
+              <select
+                id="songsync-viz-select"
+                className="viz-select"
+                aria-label="Song Sync visualization"
+                aria-describedby={vizDescription ? "viz-description" : undefined}
+                value={String(activeSongSyncVizIndex)}
+                onChange={(event) =>
+                  onActiveSongSyncVizChange?.(Number(event.target.value))
+                }
+              >
+                {songSyncEntries.map((entry) => (
+                  <option
+                    key={entry.index}
+                    value={String(entry.index)}
+                    title={
+                      getSongSyncVisualizationDescription(entry.index) ??
+                      undefined
+                    }
+                  >
+                    {entry.label}
+                  </option>
+                ))}
+              </select>
+              <SymbolIcon className="viz-select-arrow" name="arrow_drop_down" />
             </span>
-          ) : null}
-        </label>
+            {vizDescription ? (
+              <span
+                id="viz-description"
+                role="tooltip"
+                className={
+                  descriptionVisible
+                    ? "viz-description is-visible"
+                    : "viz-description"
+                }
+                aria-live="polite"
+              >
+                {vizDescription}
+              </span>
+            ) : null}
+          </label>
+        ) : isMultiTrackJukebox ? (
+          <label className="viz-select-group" htmlFor="multi-track-viz-select">
+            <span className="viz-select-wrap">
+              <select
+                id="multi-track-viz-select"
+                className="viz-select"
+                aria-label="Multi-song visualization"
+                aria-describedby={vizDescription ? "viz-description" : undefined}
+                value={String(activeMultiTrackVizIndex)}
+                onChange={(event) =>
+                  onActiveMultiTrackVizChange?.(Number(event.target.value))
+                }
+                disabled={playMode !== "jukebox"}
+              >
+                <optgroup label="2D">
+                  {multiEntries2D.map((entry) => (
+                    <option
+                      key={entry.index}
+                      value={String(entry.index)}
+                      title={
+                        getMultiTrackVisualizationDescription(entry.index) ??
+                        undefined
+                      }
+                    >
+                      {entry.label}
+                    </option>
+                  ))}
+                </optgroup>
+                {multiEntries3D.length > 0 ? (
+                  <optgroup label="3D">
+                    {multiEntries3D.map((entry) => (
+                      <option
+                        key={entry.index}
+                        value={String(entry.index)}
+                        title={
+                          getMultiTrackVisualizationDescription(entry.index) ??
+                          undefined
+                        }
+                      >
+                        {entry.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+              </select>
+              <SymbolIcon className="viz-select-arrow" name="arrow_drop_down" />
+            </span>
+            {playMode === "jukebox" && vizDescription ? (
+              <span
+                id="viz-description"
+                role="tooltip"
+                className={
+                  descriptionVisible
+                    ? "viz-description is-visible"
+                    : "viz-description"
+                }
+                aria-live="polite"
+              >
+                {vizDescription}
+              </span>
+            ) : null}
+          </label>
+        ) : (
+          <label className="viz-select-group" htmlFor="viz-select">
+            <span className="viz-select-wrap">
+              <select
+                id="viz-select"
+                className="viz-select"
+                aria-label={t("listen.visualization")}
+                aria-describedby={vizDescription ? "viz-description" : undefined}
+                value={String(activeVizIndex)}
+                onChange={(event) => onActiveVizChange(Number(event.target.value))}
+                disabled={playMode !== "jukebox"}
+              >
+                <optgroup label="2D">
+                  {entries2D.map((entry) => (
+                    <option
+                      key={entry.index}
+                      value={String(entry.index)}
+                      title={getVisualizationDescription(entry.index) ?? undefined}
+                    >
+                      {entry.label}
+                    </option>
+                  ))}
+                </optgroup>
+                {entries3D.length > 0 ? (
+                  <optgroup label="3D">
+                    {entries3D.map((entry) => (
+                      <option
+                        key={entry.index}
+                        value={String(entry.index)}
+                        title={getVisualizationDescription(entry.index) ?? undefined}
+                      >
+                        {entry.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+              </select>
+              <SymbolIcon className="viz-select-arrow" name="arrow_drop_down" />
+            </span>
+            {playMode === "jukebox" && vizDescription ? (
+              <span
+                id="viz-description"
+                role="tooltip"
+                className={
+                  descriptionVisible
+                    ? "viz-description is-visible"
+                    : "viz-description"
+                }
+                aria-live="polite"
+              >
+                {vizDescription}
+              </span>
+            ) : null}
+          </label>
+        )}
         {vizAction}
       </div>
       <label className="canonizer-finish">

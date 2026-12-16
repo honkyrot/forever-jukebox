@@ -2,28 +2,36 @@ import {
   ANCHOR_HIGHLIGHT_COLOR,
   MAX_EDGES_BASE,
 } from "../constants/visualization";
-import type { Edge, QuantumBase } from "../engine/types";
+import type { Edge, PredictedJump, QuantumBase, TrackSliceMeta } from "../engine/types";
 import {
+  HIGHWAY_AHEAD_BEATS,
+  HIGHWAY_BEHIND_BEATS,
+  HIGHWAY_LANE_COUNT,
+  HIGHWAY_LANE_HUES,
+  HIGHWAY_LANE_LABELS,
   PITCH_CLASS_LABELS,
   computeConstellationData,
   computeFingerprintLayout,
+  computeHighwayLayout,
   computeHorizonProfile,
   computeMetroLayout,
   computeSoundscapeProjection,
   computeTapestryLayout,
   getConstellationBounds,
+  getHighwayBounds,
   getHorizonBounds,
   getMetroBounds,
-  getSectionRuns,
+  getRiverBounds,
   getSoundscapeBounds,
   getTapestryBounds,
-  getTimeLagBounds,
-  getTimeLagCellPoint,
+  projectHighwayNote,
 } from "./dataDrivenLayouts";
 import type { MatrixSimilarityGrid } from "./extraLayouts";
 
 const BEAT_DOT_RADIUS_PX = 2;
 const EDGE_LAYERS = 4;
+const CUSTOM_JUMP_FADE_MS = 1000;
+const HIGHWAY_JUMP_RAINBOW_HUES = [4, 28, 50, 132, 188, 224, 272, 318] as const;
 
 export type VizPoint = { x: number; y: number };
 
@@ -49,6 +57,7 @@ export type VizRenderData = {
   lastBranchPoint: number;
   anchorEdgeId: number | null;
   userAnchorEdgeId: number | null;
+  tracks?: TrackSliceMeta[];
 };
 
 export interface CustomVizRenderHelpers {
@@ -62,6 +71,11 @@ export interface CustomVizRenderHelpers {
   visualPreferences: VizRenderPreferences;
   anchorHighlightEnabled: boolean;
   matrixGrid: MatrixSimilarityGrid | null;
+  traversedEdgeCounts?: ReadonlyMap<string, number>;
+  recentTrail?: readonly number[];
+  predictedJumps?: readonly PredictedJump[];
+  jumpLine?: { from: number; to: number; at: number } | null;
+  now?: number;
   resolveModeBeatColor: (
     beatIndex: number,
     alpha: number,
@@ -464,234 +478,6 @@ export function drawSoundscapeOverlay(
     ctx.stroke();
   }
   ctx.restore();
-}
-
-/**
- * Draws the sheared 45-degree Time-Lag recurrence matrix base layer:
- * similarity bands, rhombus bounds, centerline, lag gridlines, and branch dots.
- */
-export function drawTimeLagBase(helpers: CustomVizRenderHelpers): void {
-  const {
-    baseCtx: ctx,
-    size,
-    data,
-    positions,
-    theme,
-    visualPreferences,
-    matrixGrid,
-  } = helpers;
-  const bounds = getTimeLagBounds(size.width, size.height);
-  if (bounds.width <= 0 || bounds.height <= 0) {
-    return;
-  }
-  const count = positions.length;
-  const edges = data.edges;
-  const mode = visualPreferences.visualEffectMode;
-  const maxDistance = getMaxEdgeDistance(edges);
-
-  // 1. Similarity heatmap projected into (time, lag) rhombus coordinates.
-  if (matrixGrid && typeof ctx.fillRect === "function") {
-    const { size: gridSize, values, repBeats } = matrixGrid;
-    const cellW = Math.max(1.5, Math.ceil(bounds.width / gridSize));
-    const cellH = Math.max(1.5, Math.ceil(bounds.halfH / gridSize));
-
-    for (let r = 0; r < gridSize; r += 1) {
-      const repBeat = repBeats[r];
-      for (let c = 0; c < gridSize; c += 1) {
-        if (r === c) continue;
-        const intensity = values[r * gridSize + c];
-        if (intensity <= 0.1) continue;
-        const pt = getTimeLagCellPoint(r, c, gridSize, bounds);
-        const alpha = intensity * (mode === "2" ? 0.58 : 0.5);
-        const fallback = themeHighlightRgba(
-          theme,
-          alpha,
-          `rgba(74, 199, 255, ${alpha.toFixed(3)})`,
-        );
-        ctx.fillStyle =
-          mode === "0"
-            ? fallback
-            : helpers.resolveModeBeatColor(repBeat, alpha, fallback, intensity);
-        ctx.fillRect(pt.x - cellW * 0.5, pt.y - cellH * 0.5, cellW, cellH);
-      }
-    }
-  }
-
-  // 2. Valid rhombus boundary, centerline, lag lines, and section ticks.
-  const right = bounds.left + bounds.width;
-  const bottom = bounds.top + bounds.height;
-  ctx.strokeStyle = theme.edgeStroke;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  // Rhombus envelope enclosing achievable (src, dest - src) points.
-  ctx.moveTo(bounds.left, bounds.top);
-  ctx.lineTo(right, bounds.midY);
-  ctx.lineTo(right, bottom);
-  ctx.lineTo(bounds.left, bounds.midY);
-  if (typeof ctx.closePath === "function") {
-    ctx.closePath();
-  } else {
-    ctx.lineTo(bounds.left, bounds.top);
-  }
-  // Centerline (zero lag).
-  ctx.moveTo(bounds.left, bounds.midY);
-  ctx.lineTo(right, bounds.midY);
-
-  // Faint horizontal lag reference rules clipped to the rhombus envelope.
-  for (const frac of [0.25, 0.5, 0.75]) {
-    const yUp = bounds.midY - frac * bounds.halfH;
-    const xEndUp = bounds.left + (1 - frac) * bounds.width;
-    ctx.moveTo(bounds.left, yUp);
-    ctx.lineTo(xEndUp, yUp);
-
-    const yDown = bounds.midY + frac * bounds.halfH;
-    const xStartDown = bounds.left + frac * bounds.width;
-    ctx.moveTo(xStartDown, yDown);
-    ctx.lineTo(right, yDown);
-  }
-
-  // Vertical section boundary lines inside the rhombus at pos.x.
-  const runs = getSectionRuns(data.beats);
-  for (let s = 1; s < runs.length; s += 1) {
-    const beatIdx = runs[s].start;
-    const pos = positions[beatIdx];
-    if (!pos || count <= 1) continue;
-    const t = beatIdx / (count - 1);
-    const topY = bounds.top + t * bounds.halfH;
-    const botY = bounds.midY + t * bounds.halfH;
-    ctx.moveTo(pos.x, topY);
-    ctx.lineTo(pos.x, botY);
-  }
-  ctx.stroke();
-
-  // 3. Plot active branch edges as off-centerline lag dots.
-  const dotRadius = Math.max(
-    1.8,
-    Math.min(3.5, (bounds.width / Math.max(40, count)) * 1.35),
-  );
-  const step =
-    edges.length > MAX_EDGES_BASE
-      ? Math.ceil(edges.length / MAX_EDGES_BASE)
-      : 1;
-  for (let i = 0; i < edges.length; i += step) {
-    const edge = edges[i];
-    if (edge.deleted) continue;
-    const cell = getTimeLagCellPoint(
-      edge.src.which,
-      edge.dest.which,
-      count,
-      bounds,
-    );
-    const similarity = maxDistance > 0 ? 1 - edge.distance / maxDistance : 1;
-    const fallback = helpers.resolveBeatHighlightColor(0.8);
-    ctx.fillStyle =
-      mode === "0"
-        ? fallback
-        : helpers.resolveModeBeatColor(edge.src.which, 0.85, fallback, similarity);
-    ctx.beginPath();
-    ctx.arc(cell.x, cell.y, dotRadius, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // 4. Highlight pinned/default anchor edge cell.
-  const highlightedAnchorEdgeId =
-    data.userAnchorEdgeId ??
-    (helpers.anchorHighlightEnabled ? data.anchorEdgeId : null);
-  if (highlightedAnchorEdgeId !== null) {
-    for (const edge of edges) {
-      if (edge.deleted || edge.id !== highlightedAnchorEdgeId) continue;
-      const cell = getTimeLagCellPoint(
-        edge.src.which,
-        edge.dest.which,
-        count,
-        bounds,
-      );
-      ctx.fillStyle = ANCHOR_HIGHLIGHT_COLOR;
-      ctx.beginPath();
-      ctx.arc(cell.x, cell.y, dotRadius + 1.5, 0, Math.PI * 2);
-      ctx.fill();
-      break;
-    }
-  }
-
-  // 5. Centerline beat dots.
-  drawBeatMarkers(ctx, helpers, maxDistance);
-}
-
-/**
- * Draws the vertical Time-Lag scanline clipped to the rhombus at `beatIndex`,
- * plus highlighted outgoing branch lag dots for that beat.
- */
-export function drawTimeLagScanline(
-  helpers: CustomVizRenderHelpers,
-  beatIndex: number,
-  lineColor: string,
-  cellColor: string,
-): void {
-  const { overlayCtx: ctx, size, data, positions } = helpers;
-  const pos = positions[beatIndex];
-  const beat = data.beats[beatIndex];
-  const count = positions.length;
-  if (!pos || !beat || count === 0) {
-    return;
-  }
-  const bounds = getTimeLagBounds(size.width, size.height);
-  if (bounds.width <= 0 || bounds.height <= 0) {
-    return;
-  }
-
-  const t = count > 1 ? beatIndex / (count - 1) : 0.5;
-  const topY = bounds.top + t * bounds.halfH;
-  const botY = bounds.midY + t * bounds.halfH;
-
-  ctx.strokeStyle = lineColor;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(pos.x, topY);
-  ctx.lineTo(pos.x, botY);
-  ctx.stroke();
-
-  ctx.fillStyle = cellColor;
-  for (const edge of beat.neighbors) {
-    if (edge.deleted) continue;
-    const cell = getTimeLagCellPoint(beatIndex, edge.dest.which, count, bounds);
-    ctx.beginPath();
-    ctx.arc(cell.x, cell.y, 4, 0, Math.PI * 2);
-    ctx.fill();
-  }
-}
-
-/**
- * Draws the stepped Time-Lag jump flash from `fromIndex` up/down to its lag cell and across to `toIndex`.
- */
-export function drawTimeLagJump(
-  helpers: CustomVizRenderHelpers,
-  fromIndex: number,
-  toIndex: number,
-  color: string,
-): void {
-  const { overlayCtx: ctx, size, positions } = helpers;
-  const from = positions[fromIndex];
-  const to = positions[toIndex];
-  if (!from || !to) {
-    return;
-  }
-  const bounds = getTimeLagBounds(size.width, size.height);
-  const cell = getTimeLagCellPoint(fromIndex, toIndex, positions.length, bounds);
-
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(from.x, bounds.midY);
-  ctx.lineTo(from.x, cell.y);
-  ctx.lineTo(to.x, cell.y);
-  ctx.lineTo(to.x, bounds.midY);
-  ctx.stroke();
-
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.arc(from.x, cell.y, 4, 0, Math.PI * 2);
-  ctx.fill();
 }
 
 /**
@@ -1314,5 +1100,605 @@ export function drawMetroOverlay(
   ctx.beginPath();
   ctx.arc(pos.x, pos.y, 13.5, 0, Math.PI * 2);
   ctx.stroke();
+  ctx.restore();
+}
+
+// ============================================================================
+// Rhythm Highway Renderers
+// ============================================================================
+
+/**
+ * Draws the Rhythm Highway perspective deck, lane dividers, neon side rails,
+ * and bottom hit-bar receptor strip with pitch-pair lane labels.
+ */
+export function drawHighwayBase(helpers: CustomVizRenderHelpers): void {
+  const { baseCtx: ctx, size, theme } = helpers;
+  const bounds = getHighwayBounds(size.width, size.height);
+  if (bounds.bottomY <= bounds.topY) {
+    return;
+  }
+
+  const topLeft = bounds.cx - bounds.topHalfW;
+  const topRight = bounds.cx + bounds.topHalfW;
+  const botLeft = bounds.cx - bounds.bottomHalfW;
+  const botRight = bounds.cx + bounds.bottomHalfW;
+
+  ctx.save();
+  // Dark perspective deck trapezoid.
+  ctx.beginPath();
+  ctx.moveTo(topLeft, bounds.topY);
+  ctx.lineTo(topRight, bounds.topY);
+  ctx.lineTo(botRight, bounds.bottomY);
+  ctx.lineTo(botLeft, bounds.bottomY);
+  if (typeof ctx.closePath === "function") {
+    ctx.closePath();
+  }
+  if (typeof ctx.createLinearGradient === "function") {
+    const deckGrad = ctx.createLinearGradient(0, bounds.topY, 0, bounds.bottomY);
+    deckGrad.addColorStop(0, "rgba(8, 12, 24, 0.28)");
+    deckGrad.addColorStop(1, "rgba(10, 16, 32, 0.72)");
+    ctx.fillStyle = deckGrad;
+  } else {
+    ctx.fillStyle = "rgba(10, 16, 32, 0.6)";
+  }
+  ctx.fill();
+
+  // Horizon crest glow.
+  ctx.strokeStyle = themeHighlightRgba(theme, 0.35, "rgba(74, 199, 255, 0.35)");
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(topLeft - 12, bounds.topY);
+  ctx.lineTo(topRight + 12, bounds.topY);
+  ctx.stroke();
+
+  // Internal lane dividers.
+  ctx.strokeStyle = themeHighlightRgba(theme, 0.16, "rgba(255, 255, 255, 0.16)");
+  ctx.lineWidth = 1;
+  for (let l = 1; l < HIGHWAY_LANE_COUNT; l += 1) {
+    const frac = l / HIGHWAY_LANE_COUNT;
+    const tx = topLeft + frac * bounds.topHalfW * 2;
+    const bx = botLeft + frac * bounds.bottomHalfW * 2;
+    ctx.beginPath();
+    ctx.moveTo(tx, bounds.topY);
+    ctx.lineTo(bx, bounds.bottomY);
+    ctx.stroke();
+  }
+
+  // Glowing side rails.
+  ctx.strokeStyle = themeHighlightRgba(theme, 0.55, "rgba(74, 199, 255, 0.55)");
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(topLeft, bounds.topY);
+  ctx.lineTo(botLeft, bounds.bottomY);
+  ctx.moveTo(topRight, bounds.topY);
+  ctx.lineTo(botRight, bounds.bottomY);
+  ctx.stroke();
+
+  // Hit-bar line and 6 lane receptor pads.
+  const hitFrac = 0.84;
+  const hitHalfW =
+    bounds.topHalfW + hitFrac * (bounds.bottomHalfW - bounds.topHalfW);
+  const hitLeft = bounds.cx - hitHalfW;
+  const hitRight = bounds.cx + hitHalfW;
+  ctx.strokeStyle = themeHighlightRgba(theme, 0.48, "rgba(255, 255, 255, 0.48)");
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(hitLeft, bounds.hitY);
+  ctx.lineTo(hitRight, bounds.hitY);
+  ctx.stroke();
+
+  const laneW = (hitHalfW * 2) / HIGHWAY_LANE_COUNT;
+  for (let l = 0; l < HIGHWAY_LANE_COUNT; l += 1) {
+    const px = hitLeft + (l + 0.5) * laneW;
+    const hue = HIGHWAY_LANE_HUES[l];
+    const padRx = Math.max(7, laneW * 0.34);
+    const padRy = Math.max(4, padRx * 0.42);
+    ctx.strokeStyle = `hsla(${hue}, 88%, 64%, 0.55)`;
+    ctx.fillStyle = `hsla(${hue}, 82%, 44%, 0.16)`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    if (typeof ctx.ellipse === "function") {
+      ctx.ellipse(px, bounds.hitY, padRx, padRy, 0, 0, Math.PI * 2);
+    } else {
+      ctx.arc(px, bounds.hitY, padRx * 0.7, 0, Math.PI * 2);
+    }
+    ctx.fill();
+    ctx.stroke();
+
+    if (typeof ctx.fillText === "function") {
+      ctx.font = "600 9px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = `hsla(${hue}, 88%, 74%, 0.78)`;
+      ctx.fillText(HIGHWAY_LANE_LABELS[l], px, bounds.hitY + padRy + 4);
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Draws scrolling measure fret lines, upcoming branch fork paths, approaching beat gems,
+ * active hit-bar flare, and jump-warp streaks on the Rhythm Highway overlay.
+ */
+export function drawHighwayOverlay(
+  helpers: CustomVizRenderHelpers,
+  currentIndex: number,
+  cursorColor: string,
+  hoveredBeat: number | null,
+  focusBeatOverride?: number,
+): void {
+  const { overlayCtx: ctx, size, data, theme, visualPreferences } = helpers;
+  const count = data.beats.length;
+  if (count === 0) {
+    return;
+  }
+  const bounds = getHighwayBounds(size.width, size.height);
+  if (bounds.bottomY <= bounds.topY) {
+    return;
+  }
+
+  const layout = computeHighwayLayout(data.beats);
+  const focusBeat =
+    typeof focusBeatOverride === "number" && Number.isFinite(focusBeatOverride)
+      ? focusBeatOverride
+      : currentIndex >= 0
+        ? currentIndex
+        : 0;
+  const startBeat = Math.max(0, Math.floor(focusBeat) - HIGHWAY_BEHIND_BEATS);
+  const endBeat = Math.min(count - 1, Math.ceil(focusBeat) + HIGHWAY_AHEAD_BEATS);
+  const maxDistance = getMaxEdgeDistance(data.edges);
+  const effectMode = visualPreferences.visualEffectMode;
+  const now = helpers.now ?? Date.now();
+  const maxDepth =
+    1 + (bounds.bottomY - bounds.hitY) / Math.max(1, bounds.hitY - bounds.topY);
+  const edgeFade = (depth: number): number => {
+    if (depth < 0.08) {
+      return Math.max(0, depth / 0.08);
+    }
+    if (depth > 1) {
+      return Math.max(0, 1 - (depth - 1) / Math.max(0.05, maxDepth - 1));
+    }
+    return 1;
+  };
+
+  ctx.save();
+
+  // 1. Scrolling downbeat fret lines back-to-front.
+  for (let i = endBeat; i >= startBeat; i -= 1) {
+    if (layout.isDownbeat[i] !== 1) continue;
+    const delta = i - focusBeat;
+    const p = projectHighwayNote(delta, 0, bounds);
+    if (!p.visible) continue;
+    const fade = edgeFade(p.depth);
+    if (fade <= 0) continue;
+    const hitHalfW =
+      bounds.topHalfW + 0.84 * (bounds.bottomHalfW - bounds.topHalfW);
+    const halfW = bounds.topHalfW + p.depth * (hitHalfW - bounds.topHalfW);
+    const alpha = Math.max(0.08, Math.min(0.42, 0.12 + p.depth * 0.28)) * fade;
+    ctx.strokeStyle = themeHighlightRgba(
+      theme,
+      alpha,
+      `rgba(255, 255, 255, ${alpha.toFixed(3)})`,
+    );
+    ctx.lineWidth = Math.max(0.8, 1.4 * p.scale);
+    ctx.beginPath();
+    ctx.moveTo(bounds.cx - halfW, p.y);
+    ctx.lineTo(bounds.cx + halfW, p.y);
+    ctx.stroke();
+  }
+
+  // 2. Shoulder branch indicators for beats with active branch edges in the visible window.
+  for (let i = endBeat; i >= startBeat; i -= 1) {
+    const neighbors = data.beats[i]?.neighbors;
+    if (!neighbors || neighbors.length === 0) continue;
+    const delta = i - focusBeat;
+    const p = projectHighwayNote(delta, 0, bounds);
+    if (!p.visible) continue;
+    const fade = edgeFade(p.depth);
+    if (fade <= 0) continue;
+    const hitHalfW =
+      bounds.topHalfW + 0.84 * (bounds.bottomHalfW - bounds.topHalfW);
+    const halfW = bounds.topHalfW + p.depth * (hitHalfW - bounds.topHalfW);
+    for (const edge of neighbors) {
+      if (edge.deleted) continue;
+      const forward = edge.dest.which >= i;
+      const sideX = forward ? bounds.cx + halfW + 5 : bounds.cx - halfW - 5;
+      const dir = forward ? 1 : -1;
+      const sizePx = Math.max(3, 5 * p.scale);
+      const chevronAlpha = (0.45 * fade).toFixed(3);
+      ctx.strokeStyle = forward
+        ? `rgba(74, 222, 128, ${chevronAlpha})`
+        : `rgba(251, 146, 60, ${chevronAlpha})`;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(sideX, p.y - sizePx * 0.5);
+      ctx.lineTo(sideX + dir * sizePx, p.y);
+      ctx.lineTo(sideX, p.y + sizePx * 0.5);
+      ctx.stroke();
+      break;
+    }
+  }
+
+  // 3. Predicted upcoming branch forks peeling off the highway deck in ROYGBIV hues.
+  const predicted = helpers.predictedJumps ?? [];
+  for (let rank = predicted.length - 1; rank >= 0; rank -= 1) {
+    const jump = predicted[rank];
+    const delta = jump.fromIndex - focusBeat;
+    if (delta < -HIGHWAY_BEHIND_BEATS || delta > HIGHWAY_AHEAD_BEATS) {
+      continue;
+    }
+    const lane = layout.lanes[jump.fromIndex] ?? 0;
+    const p = projectHighwayNote(delta, lane, bounds);
+    if (!p.visible) continue;
+    const fade = edgeFade(p.depth);
+    if (fade <= 0) continue;
+
+    const colorIdx =
+      (((jump.sequenceIndex ?? rank) % HIGHWAY_JUMP_RAINBOW_HUES.length) +
+        HIGHWAY_JUMP_RAINBOW_HUES.length) %
+      HIGHWAY_JUMP_RAINBOW_HUES.length;
+    const hue = HIGHWAY_JUMP_RAINBOW_HUES[colorIdx];
+    const forward = jump.toIndex >= jump.fromIndex;
+    const dir = forward ? 1 : -1;
+    const hitHalfW =
+      bounds.topHalfW + 0.84 * (bounds.bottomHalfW - bounds.topHalfW);
+    const halfW = bounds.topHalfW + p.depth * (hitHalfW - bounds.topHalfW);
+    const edgeX = bounds.cx + dir * (halfW + 34 * p.scale + 18);
+    const endY = Math.max(bounds.topY, p.y - 26 * p.scale);
+
+    ctx.strokeStyle = `hsla(${hue}, 96%, 62%, ${(0.28 * fade).toFixed(3)})`;
+    ctx.lineWidth = Math.max(4, 7 * p.scale);
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y);
+    ctx.quadraticCurveTo(
+      bounds.cx + dir * (halfW + 10),
+      p.y,
+      edgeX,
+      endY,
+    );
+    ctx.stroke();
+
+    ctx.strokeStyle = `hsla(${hue}, 100%, 72%, ${(0.92 * fade).toFixed(3)})`;
+    ctx.lineWidth = Math.max(1.8, 2.8 * p.scale);
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y);
+    ctx.quadraticCurveTo(
+      bounds.cx + dir * (halfW + 10),
+      p.y,
+      edgeX,
+      endY,
+    );
+    ctx.stroke();
+
+    if (typeof ctx.fillText === "function") {
+      const label = `${forward ? "↷" : "↶"} #${jump.toIndex + 1}`;
+      ctx.font = "700 10px system-ui, sans-serif";
+      ctx.textAlign = forward ? "left" : "right";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = `hsla(${hue}, 100%, 78%, ${(0.95 * fade).toFixed(3)})`;
+      ctx.fillText(label, edgeX + dir * 4, endY);
+    }
+  }
+
+  // 4. Approaching note gems drawn back-to-front.
+  for (let i = endBeat; i >= startBeat; i -= 1) {
+    const delta = i - focusBeat;
+    const lane = layout.lanes[i] ?? 0;
+    const p = projectHighwayNote(delta, lane, bounds);
+    if (!p.visible) continue;
+    const fade = edgeFade(p.depth);
+    if (fade <= 0) continue;
+
+    const laneHue = HIGHWAY_LANE_HUES[lane];
+    const energy = layout.energy[i] ?? 0.5;
+    const baseGemAlpha = Math.max(0.35, Math.min(0.96, 0.35 + p.depth * 0.6)) * fade;
+    let fill = `hsla(${laneHue}, 90%, 62%, ${baseGemAlpha.toFixed(3)})`;
+    if (effectMode === "1") {
+      fill = `hsla(${(i / Math.max(1, count)) * 360}, 100%, 65%, ${(0.9 * fade).toFixed(3)})`;
+    } else if (effectMode === "2") {
+      let bestDist = maxDistance;
+      for (const e of data.beats[i]?.neighbors ?? []) {
+        if (!e.deleted && e.distance < bestDist) {
+          bestDist = e.distance;
+        }
+      }
+      const sim = maxDistance > 0 ? 1 - bestDist / maxDistance : 1;
+      fill = `hsla(${sim * 140}, 100%, 60%, ${(0.9 * fade).toFixed(3)})`;
+    } else if (effectMode === "3") {
+      fill = helpers.resolveEngineBeatColor(i, 0.92 * fade, fill);
+    } else if (effectMode === "4") {
+      fill = helpers.resolvePitchBeatColor(i, 0.92 * fade, fill);
+    }
+
+    const gemW = Math.max(5, Math.min(p.laneWidth * 0.66, (13 + energy * 6) * p.scale));
+    const gemH = Math.max(3, gemW * 0.46);
+    const isHit = currentIndex >= 0 && i === currentIndex && Math.abs(delta) < 0.35;
+    const isHovered = hoveredBeat !== null && i === hoveredBeat;
+
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    if (typeof ctx.ellipse === "function") {
+      ctx.ellipse(p.x, p.y, gemW * 0.5, gemH * 0.5, 0, 0, Math.PI * 2);
+    } else {
+      ctx.arc(p.x, p.y, gemW * 0.4, 0, Math.PI * 2);
+    }
+    ctx.fill();
+
+    if (layout.isDownbeat[i] === 1 || isHovered || isHit) {
+      ctx.strokeStyle = isHit
+        ? `rgba(255, 255, 255, ${fade.toFixed(3)})`
+        : isHovered
+          ? cursorColor
+          : `rgba(255, 255, 255, ${(0.7 * fade).toFixed(3)})`;
+      ctx.lineWidth = isHit ? 2 : 1.2;
+      if (isHovered) {
+        ctx.globalAlpha = fade;
+      }
+      ctx.stroke();
+      if (isHovered) {
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  // 5. Active hit-bar receptor flare when playing.
+  if (currentIndex >= 0 && currentIndex < count) {
+    const activeLane = layout.lanes[currentIndex] ?? 0;
+    const hitPt = projectHighwayNote(0, activeLane, bounds);
+    const padRx = Math.max(9, hitPt.laneWidth * 0.4);
+    const padRy = Math.max(5, padRx * 0.45);
+    const beatProgress = Math.max(0, Math.min(1, focusBeat - currentIndex));
+    const hitPulse = Math.pow(1 - beatProgress, 1.6);
+
+    ctx.globalAlpha = 0.45 + 0.55 * hitPulse;
+    ctx.strokeStyle = cursorColor;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    if (typeof ctx.ellipse === "function") {
+      ctx.ellipse(hitPt.x, bounds.hitY, padRx, padRy, 0, 0, Math.PI * 2);
+    } else {
+      ctx.arc(hitPt.x, bounds.hitY, padRx * 0.8, 0, Math.PI * 2);
+    }
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // Subtle vertical flare beam above the hit pad, decaying smoothly over the beat.
+    if (typeof ctx.createLinearGradient === "function") {
+      const beamH = 22 + 28 * hitPulse;
+      const beam = ctx.createLinearGradient(0, bounds.hitY - beamH, 0, bounds.hitY);
+      beam.addColorStop(0, "rgba(255, 255, 255, 0)");
+      beam.addColorStop(
+        1,
+        themeHighlightRgba(
+          theme,
+          0.16 + 0.34 * hitPulse,
+          `rgba(74, 199, 255, ${(0.16 + 0.34 * hitPulse).toFixed(3)})`,
+        ),
+      );
+      ctx.fillStyle = beam;
+      ctx.fillRect(hitPt.x - padRx * 0.5, bounds.hitY - beamH, padRx, beamH);
+    }
+  }
+
+  // 6. Jump-warp streak when a branch jump just fired.
+  const jump = helpers.jumpLine;
+  if (jump) {
+    const age = now - jump.at;
+    if (age >= 0 && age < CUSTOM_JUMP_FADE_MS) {
+      const alpha = 1 - age / CUSTOM_JUMP_FADE_MS;
+      const fromLane = layout.lanes[jump.from] ?? 0;
+      const toLane = layout.lanes[jump.to] ?? 0;
+      const fromPt = projectHighwayNote(0, fromLane, bounds);
+      const toPt = projectHighwayNote(0, toLane, bounds);
+      const midX = (fromPt.x + toPt.x) * 0.5;
+      const arcY = bounds.hitY - 38 * alpha;
+      ctx.strokeStyle = helpers.resolveBeatHighlightColor(alpha * 0.9);
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(fromPt.x, bounds.hitY);
+      ctx.quadraticCurveTo(midX, arcY, toPt.x, bounds.hitY);
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
+// ============================================================================
+// Live River Delta Renderers
+// ============================================================================
+
+/**
+ * Draws the dormant Live River Delta basin: topographic contour guides, faint
+ * potential channels, anchor highlight, and riverbed beat pebbles.
+ */
+export function drawRiverBase(helpers: CustomVizRenderHelpers): void {
+  const { baseCtx: ctx, size, data, positions, theme } = helpers;
+  const bounds = getRiverBounds(size.width, size.height);
+  if (bounds.width <= 0 || bounds.height <= 0 || positions.length === 0) {
+    return;
+  }
+
+  const maxDistance = getMaxEdgeDistance(data.edges);
+
+  // 1. Subtle bathymetric flow contour lines from headwaters to delta mouth.
+  ctx.save();
+  ctx.strokeStyle = themeHighlightRgba(theme, 0.08, "rgba(74, 199, 255, 0.08)");
+  ctx.lineWidth = 1;
+  for (const frac of [0.22, 0.5, 0.78]) {
+    const y = bounds.top + bounds.height * frac;
+    ctx.beginPath();
+    ctx.moveTo(bounds.left, bounds.top + bounds.height * 0.5);
+    ctx.quadraticCurveTo(
+      bounds.left + bounds.width * 0.45,
+      y,
+      bounds.left + bounds.width,
+      y,
+    );
+    ctx.stroke();
+  }
+
+  // 2. Dormant chronological riverbed stem.
+  if (positions.length > 1) {
+    ctx.strokeStyle = themeHighlightRgba(theme, 0.14, "rgba(120, 175, 220, 0.14)");
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(positions[0].x, positions[0].y);
+    for (let i = 1; i < positions.length; i += 1) {
+      ctx.lineTo(positions[i].x, positions[i].y);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 3. Faint dormant branch channels + anchor highlight.
+  ctx.save();
+  ctx.globalAlpha = 0.32;
+  drawBranchEdgesAndAnchor(ctx, helpers, maxDistance);
+  ctx.restore();
+
+  // 4. Small riverbed stones.
+  drawBeatMarkers(ctx, helpers, maxDistance, {
+    getRadius: () => 1.5,
+  });
+}
+
+/**
+ * Draws carved glowing currents whose width scales logarithmically with live
+ * edge/step traversals during the session, plus a luminous wake behind `beatIndex`.
+ */
+export function drawRiverOverlay(
+  helpers: CustomVizRenderHelpers,
+  beatIndex: number,
+  cursorColor: string,
+): void {
+  const { overlayCtx: ctx, data, positions, theme } = helpers;
+  if (positions.length === 0) {
+    return;
+  }
+
+  const visits = data.beatVisits;
+  const traversed = helpers.traversedEdgeCounts;
+
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  // 1. Carved sequential stem segments where both endpoints have been visited.
+  for (let i = 0; i < positions.length - 1; i += 1) {
+    const vA = visits[i] ?? 0;
+    const vB = visits[i + 1] ?? 0;
+    if (vA <= 0 || vB <= 0) {
+      continue;
+    }
+    const from = positions[i];
+    const to = positions[i + 1];
+    if (!from || !to) continue;
+    const flowCount = Math.min(vA, vB);
+    const width = 1.6 + Math.min(6.5, Math.log2(1 + flowCount) * 1.8);
+    ctx.strokeStyle = themeHighlightRgba(
+      theme,
+      Math.min(0.45, 0.16 + flowCount * 0.05),
+      "rgba(56, 189, 248, 0.28)",
+    );
+    ctx.lineWidth = width + 2.4;
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(165, 243, 252, 0.72)";
+    ctx.lineWidth = Math.max(1, width * 0.45);
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+  }
+
+  // 2. Carved jump channels weighted by live traversal frequency.
+  if (traversed && traversed.size > 0) {
+    const edgeLookup = new Map<string, Edge>();
+    for (const edge of data.edges) {
+      if (!edge.deleted) {
+        edgeLookup.set(`${edge.src.which}:${edge.dest.which}`, edge);
+      }
+    }
+    for (const [key, count] of traversed) {
+      if (count <= 0) continue;
+      const sep = key.indexOf(":");
+      if (sep < 0) continue;
+      const fromIdx = Number(key.slice(0, sep));
+      const toIdx = Number(key.slice(sep + 1));
+      if (toIdx === fromIdx + 1) continue;
+      const from = positions[fromIdx];
+      const to = positions[toIdx];
+      if (!from || !to) continue;
+
+      const matchedEdge = edgeLookup.get(key);
+      const geom = matchedEdge ? helpers.getEdgeGeometry(matchedEdge) : null;
+      const width = 1.6 + Math.min(7.5, Math.log2(1 + count) * 2.1);
+
+      const traceChannel = () => {
+        ctx.beginPath();
+        ctx.moveTo(from.x, from.y);
+        if (geom?.bend && geom.control) {
+          ctx.quadraticCurveTo(geom.control[0], geom.control[1], to.x, to.y);
+        } else {
+          ctx.lineTo(to.x, to.y);
+        }
+      };
+
+      // Outer river bank glow.
+      ctx.strokeStyle = helpers.resolveBeatHighlightColor(
+        Math.min(0.45, 0.18 + count * 0.06),
+      );
+      ctx.lineWidth = width + 3;
+      traceChannel();
+      ctx.stroke();
+
+      // Luminous inner current core.
+      ctx.strokeStyle = `rgba(186, 230, 253, ${Math.min(0.95, 0.48 + count * 0.08).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.2, width * 0.5);
+      traceChannel();
+      ctx.stroke();
+    }
+  }
+
+  // 3. Recent wake trail and active ripple rings.
+  const trail = helpers.recentTrail ?? [];
+  if (trail.length > 1) {
+    for (let k = 1; k < trail.length; k += 1) {
+      const prevPt = positions[trail[k - 1]];
+      const currPt = positions[trail[k]];
+      if (!prevPt || !currPt) continue;
+      if (Math.hypot(currPt.x - prevPt.x, currPt.y - prevPt.y) > 220) {
+        continue;
+      }
+      const alpha = (k / trail.length) * 0.8;
+      ctx.strokeStyle = cursorColor;
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(prevPt.x, prevPt.y);
+      ctx.lineTo(currPt.x, currPt.y);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  const activePos = beatIndex >= 0 ? positions[beatIndex] : null;
+  if (activePos) {
+    ctx.strokeStyle = cursorColor;
+    ctx.lineWidth = 1.5;
+    ctx.globalAlpha = 0.72;
+    ctx.beginPath();
+    ctx.arc(activePos.x, activePos.y, 13, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 0.35;
+    ctx.beginPath();
+    ctx.arc(activePos.x, activePos.y, 20, 0, Math.PI * 2);
+    ctx.stroke();
+  }
   ctx.restore();
 }

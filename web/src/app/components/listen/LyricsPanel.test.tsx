@@ -621,4 +621,106 @@ describe("LyricsPanel", () => {
     expect(lines[0]?.classList.contains("is-canon-all")).toBe(true);
     expect(lines[0]?.querySelectorAll(".lyrics-voice-dot")).toHaveLength(8);
   });
+
+  it("renders Spicy Lyrics source attribution dynamically per source in the panel footer", () => {
+    const communityLyrics = normalizeSpicyLyrics({
+      Body: {
+        Type: "Line",
+        source: "spicy_lyrics",
+        SongWriters: ["Writer One"],
+        UploadAttribution: {
+          Uploader: {
+            id: "1",
+            username: "spikerko",
+            url: "https://spicylyrics.org/uid/1",
+          },
+          Maker: {
+            id: "2",
+            username: "gc",
+            url: "https://spicylyrics.org/uid/2",
+          },
+        },
+        Content: [{ Type: "Vocal", Text: "Line", StartTime: 2.0, EndTime: 4.0 }],
+      },
+    });
+
+    act(() => {
+      useAppStore.setState({
+        activeTabId: "play",
+        appConfig: { allow_user_upload: false, allow_user_url: false, allow_lyrics: true },
+        playMode: "jukebox",
+        multiTrackEnabled: false,
+        audioLoaded: true,
+        analysisLoaded: true,
+        lyricsPanelOpen: true,
+        lyricsStatus: "loaded",
+        lyricsData: communityLyrics,
+      });
+    });
+
+    render(<LyricsPanel />);
+    const footer = document.querySelector(".lyrics-panel-footer");
+    expect(footer).not.toBeNull();
+    expect(footer?.textContent).toContain("Writer One");
+    expect(footer?.textContent).toContain("Spicy Lyrics");
+    expect(footer?.textContent).toContain("Uploaded by");
+    expect(footer?.textContent).toContain("Made by");
+
+    const links = Array.from(footer?.querySelectorAll("a") ?? []);
+    expect(links.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
+      ["Spicy Lyrics", "https://spicylyrics.org"],
+      ["spikerko", "https://spicylyrics.org/uid/1"],
+      ["gc", "https://spicylyrics.org/uid/2"],
+    ]);
+
+    // Community sync without separate Maker omits "Made by".
+    const uploaderOnly = normalizeSpicyLyrics({
+      Body: {
+        Type: "Line",
+        source: "spicy_lyrics",
+        UploadAttribution: {
+          Uploader: {
+            username: "spikerko",
+            url: "https://spicylyrics.org/uid/1",
+          },
+        },
+        Content: [{ Type: "Vocal", Text: "Line", StartTime: 2.0, EndTime: 4.0 }],
+      },
+    });
+    act(() => {
+      useAppStore.setState({ lyricsData: uploaderOnly });
+    });
+    expect(footer?.textContent).toContain("Uploaded by");
+    expect(footer?.textContent).not.toContain("Made by");
+
+    // Non-community source with no songwriters renders provider only and no uploader/maker fields.
+    const appleMusic = normalizeSpicyLyrics({
+      Body: {
+        Type: "Line",
+        source: "apple_music",
+        Content: [{ Type: "Vocal", Text: "Line", StartTime: 2.0, EndTime: 4.0 }],
+      },
+    });
+    act(() => {
+      useAppStore.setState({ lyricsData: appleMusic });
+    });
+    expect(footer?.textContent).toContain("Apple Music");
+    expect(footer?.textContent).not.toContain("Uploaded by");
+    expect(footer?.textContent).not.toContain("Made by");
+
+    // Unknown source explicitly states unknown rather than attributing a provider.
+    const unknownSource = normalizeSpicyLyrics({
+      Body: {
+        Type: "Line",
+        source: "unknown",
+        Content: [{ Type: "Vocal", Text: "Line", StartTime: 2.0, EndTime: 4.0 }],
+      },
+    });
+    act(() => {
+      useAppStore.setState({ lyricsData: unknownSource });
+    });
+    expect(footer?.textContent).toContain("Lyrics source: Unknown");
+    expect(footer?.textContent).not.toContain("Spicy Lyrics");
+    expect(footer?.textContent).not.toContain("Apple Music");
+  });
 });

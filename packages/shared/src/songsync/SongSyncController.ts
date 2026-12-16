@@ -13,6 +13,10 @@ import {
 import { clampTimeSignatureTrackOffset } from "../engine/timeSignatureBranching";
 import type { QuantumBase, TrackAnalysis } from "../engine/types";
 import {
+  DEFAULT_SONG_SYNC_VISUALIZATION_INDEX,
+  SONG_SYNC_VISUALIZATION_LABELS,
+} from "../constants/visualization";
+import {
   SONG_SYNC_TRACK_COLORS,
   SongSyncViz,
   type SongSyncVizTrack,
@@ -470,6 +474,50 @@ export class SongSyncController {
     this.viz.resizeNow();
   }
 
+  /**
+   * Returns the total number of available Song Sync visualizations.
+   */
+  getVizCount(): number {
+    return this.viz.getVizCount?.() ?? SONG_SYNC_VISUALIZATION_LABELS.length;
+  }
+
+  /**
+   * Returns the active Song Sync visualization index.
+   */
+  getActiveVizIndex(): number {
+    return (
+      this.viz.getActiveVizIndex?.() ?? DEFAULT_SONG_SYNC_VISUALIZATION_INDEX
+    );
+  }
+
+  /**
+   * Selects a Song Sync visualization mode by index.
+   */
+  setActiveVizIndex(index: number): void {
+    this.viz.setActiveVizIndex?.(index);
+  }
+
+  /**
+   * Resets 2D viewport zoom and pan on the Song Sync canvas.
+   */
+  resetViewport(): void {
+    this.viz.resetViewport?.();
+  }
+
+  /**
+   * Registers a callback notified when the Song Sync viewport zoom/pan changes.
+   */
+  setOnViewportChange(handler: ((dirty: boolean) => void) | null): void {
+    this.viz.setOnViewportChange?.(handler);
+  }
+
+  /**
+   * Locks or unlocks 2D zoom and pan interactions on the Song Sync canvas.
+   */
+  setLock2DViewport(locked: boolean): void {
+    this.viz.setLock2DViewport?.(locked);
+  }
+
   setOnBeat(handler: ((snapshot: SongSyncBeatSnapshot) => void) | null) {
     this.onBeat = handler;
   }
@@ -730,6 +778,7 @@ export class SongSyncController {
     }
     this.running = false;
     this.player?.stop();
+    this.viz.setPlaybackMotion?.(null);
   }
 
   reset() {
@@ -875,11 +924,13 @@ export class SongSyncController {
     const master = this.tracks[this.masterTrackIndex];
     if (!this.player || !master || !master.beats.length) {
       this.running = false;
+      this.viz.setPlaybackMotion?.(null);
       this.onEnded?.();
       return;
     }
     if (this.currentIndex >= master.beats.length) {
       this.running = false;
+      this.viz.setPlaybackMotion?.(null);
       this.onEnded?.();
       return;
     }
@@ -894,6 +945,14 @@ export class SongSyncController {
       beatIndicesByTrack,
     );
 
+    const nowMs =
+      typeof performance !== "undefined" ? performance.now() : Date.now();
+    this.viz.setPlaybackMotion?.({
+      playing: true,
+      masterBeatIndex: masterBeatIdx,
+      beatDurationSec: Math.max(0.05, delaySec),
+      anchoredAtMs: nowMs,
+    });
     this.viz.update({
       masterBeatIndex: masterBeatIdx,
       beatIndicesByTrack,

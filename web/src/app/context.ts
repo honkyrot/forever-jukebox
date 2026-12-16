@@ -40,6 +40,8 @@ export type SongSyncTrackUiState = {
 export type AppState = {
   activeTabId: TabId;
   activeVizIndex: number;
+  activeMultiTrackVizIndex: number;
+  activeSongSyncVizIndex: number;
   playMode: PlayMode;
   topSongsTab:
     | "top"

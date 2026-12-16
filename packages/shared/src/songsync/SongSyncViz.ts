@@ -1,4 +1,17 @@
+import {
+  DEFAULT_SONG_SYNC_VISUALIZATION_INDEX,
+  SONG_SYNC_VISUALIZATION_LABELS,
+} from "../constants/visualization";
 import type { QuantumBase } from "../engine/types";
+import type { HighwayLayout, HorizonProfile } from "../viz/dataDrivenLayouts";
+import { readStoredVisualPreferences } from "../viz/JukeboxViz";
+import {
+  type SongSyncRenderState,
+  buildSongSyncRenderCaches,
+  drawSongSyncCustomBase,
+  drawSongSyncCustomOverlay,
+  hitTestSongSyncCustomViz,
+} from "./songSyncRenderers";
 
 export const SONG_SYNC_TRACK_COLORS = [
   "#4F8FFF",
@@ -28,6 +41,13 @@ export interface SongSyncActiveCursors {
   beatIndicesByTrack: Array<number | null>;
 }
 
+export interface SongSyncPlaybackMotion {
+  playing: boolean;
+  masterBeatIndex: number;
+  beatDurationSec: number;
+  anchoredAtMs: number;
+}
+
 interface LaneLayout {
   y: number;
   startX: number;
@@ -39,6 +59,7 @@ const PADDING_X = 36;
 const MIN_LANE_TOP = 44;
 const MIN_LANE_BOTTOM = 36;
 const CURSOR_RADIUS = 7;
+const DRAG_PAN_THRESHOLD_PX = 5;
 
 function formatDurationLabel(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
@@ -47,10 +68,25 @@ function formatDurationLabel(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
+function prefersReducedMotion(): boolean {
+  if (
+    typeof window === "undefined" ||
+    typeof window.matchMedia !== "function"
+  ) {
+    return false;
+  }
+  try {
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Dual-canvas visualizer for Song Sync mode: renders proportional horizontal
- * timeline rails per track, subtle DTW alignment guides, active synced cursor
- * dots, and connecting sync lines across aligned beats.
+ * Dual-canvas visualizer for Song Sync mode: supports 5 synchronized views
+ * (`Lanes`, `Multi-Highway`, `Sync Rings`, `DTW Warp`, `Energy Horizons`),
+ * smooth 60fps highway scrolling, 2D wheel-zoom and drag-pan viewport controls,
+ * and world-space click-to-seek across tracks.
  */
 export class SongSyncViz {
   private readonly container: HTMLElement;
@@ -67,6 +103,26 @@ export class SongSyncViz {
   private height = 0;
   private maxDuration = 1;
   private laneLayouts: LaneLayout[] = [];
+  private highwayLayouts: HighwayLayout[] = [];
+  private horizonProfiles: HorizonProfile[] = [];
+  private activeVizIndex = DEFAULT_SONG_SYNC_VISUALIZATION_INDEX;
+  private viewZoom = 1;
+  private viewPanX = 0;
+  private viewPanY = 0;
+  private lock2DViewport = Boolean(readStoredVisualPreferences().lock2DViewport);
+  private viewportDirty = false;
+  private onViewportChange: ((dirty: boolean) => void) | null = null;
+  private panDrag: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    moved: boolean;
+  } | null = null;
+  private suppressNextClick = false;
+  private playbackMotion: SongSyncPlaybackMotion | null = null;
+  private highwayRafId: number | null = null;
   private onSelect: ((trackIndex: number, beatIndex: number) => void) | null =
     null;
 
@@ -85,10 +141,65 @@ export class SongSyncViz {
     this.container.append(this.baseCanvas, this.overlayCanvas);
     this.resizeNow();
     this.overlayCanvas.addEventListener("click", this.handleClick);
+    this.overlayCanvas.addEventListener("wheel", this.handleWheel, {
+      passive: false,
+    });
+    this.overlayCanvas.addEventListener("pointerdown", this.handlePointerDown);
+    this.overlayCanvas.addEventListener("pointermove", this.handlePointerMove);
+    this.overlayCanvas.addEventListener("pointerup", this.handlePointerUp);
+    this.overlayCanvas.addEventListener(
+      "pointercancel",
+      this.handlePointerCancel,
+    );
+    this.overlayCanvas.addEventListener(
+      "pointerleave",
+      this.handlePointerLeave,
+    );
   }
 
   /**
-   * Shows or hides the Song Sync canvas layers.
+   * Returns the total number of available Song Sync visualizations.
+   */
+  getVizCount(): number {
+    return SONG_SYNC_VISUALIZATION_LABELS.length;
+  }
+
+  /**
+   * Returns the currently selected Song Sync visualization index.
+   */
+  getActiveVizIndex(): number {
+    return this.activeVizIndex;
+  }
+
+  /**
+   * Switches the active Song Sync visualization mode, resets the 2D viewport,
+   * and redraws both canvas layers.
+   */
+  setActiveVizIndex(index: number): void {
+    if (
+      !Number.isFinite(index) ||
+      index < 0 ||
+      index >= SONG_SYNC_VISUALIZATION_LABELS.length
+    ) {
+      return;
+    }
+    if (index === this.activeVizIndex) {
+      return;
+    }
+    this.activeVizIndex = index;
+    this.viewZoom = 1;
+    this.viewPanX = 0;
+    this.viewPanY = 0;
+    this.panDrag = null;
+    this.overlayCanvas.style.cursor = "";
+    this.syncViewportDirty();
+    this.syncHighwayAnimation();
+    this.drawBase();
+    this.drawOverlay();
+  }
+
+  /**
+   * Shows or hides the Song Sync canvas layers and pauses any background scroll loop.
    */
   setVisible(visible: boolean) {
     this.visible = visible;
@@ -98,15 +209,19 @@ export class SongSyncViz {
     if (visible) {
       if (this.width === 0 || this.height === 0) {
         this.resizeNow();
+        this.syncHighwayAnimation();
         return;
       }
       this.drawBase();
       this.drawOverlay();
+      this.syncHighwayAnimation();
+    } else {
+      this.cancelHighwayAnimation();
     }
   }
 
   /**
-   * Loads track lanes and master-to-secondary alignment maps into the renderer.
+   * Loads track data and master-to-secondary DTW alignment maps into the renderer.
    */
   setData(
     tracks: SongSyncVizTrack[],
@@ -117,6 +232,9 @@ export class SongSyncViz {
     this.masterTrackIndex = masterTrackIndex;
     this.alignedMaps = alignedMaps;
     this.activeCursors = null;
+    const caches = buildSongSyncRenderCaches(tracks);
+    this.highwayLayouts = caches.highwayLayouts;
+    this.horizonProfiles = caches.horizonProfiles;
     if (this.visible && (this.width === 0 || this.height === 0)) {
       this.resizeNow();
       return;
@@ -124,6 +242,17 @@ export class SongSyncViz {
     this.computeLayout();
     this.drawBase();
     this.drawOverlay();
+  }
+
+  /**
+   * Updates live playback timing so `Multi-Highway` scrolls smoothly between beat ticks.
+   */
+  setPlaybackMotion(motion: SongSyncPlaybackMotion | null): void {
+    this.playbackMotion = motion;
+    this.syncHighwayAnimation();
+    if (this.visible && this.activeVizIndex === 1) {
+      this.drawOverlay();
+    }
   }
 
   /**
@@ -135,11 +264,45 @@ export class SongSyncViz {
   }
 
   /**
-   * Clears active cursors from the overlay canvas.
+   * Clears active cursors and stops smooth scrolling on the overlay canvas.
    */
   reset() {
     this.activeCursors = null;
+    this.playbackMotion = null;
+    this.cancelHighwayAnimation();
     this.overlayCtx.clearRect(0, 0, this.width, this.height);
+  }
+
+  /**
+   * Locks or unlocks 2D wheel zoom and drag panning.
+   */
+  setLock2DViewport(locked: boolean): void {
+    this.lock2DViewport = Boolean(locked);
+    if (this.lock2DViewport) {
+      this.panDrag = null;
+      this.overlayCanvas.style.cursor = "";
+    }
+  }
+
+  /**
+   * Resets 2D viewport zoom and pan back to the default framing.
+   */
+  resetViewport(): void {
+    this.viewZoom = 1;
+    this.viewPanX = 0;
+    this.viewPanY = 0;
+    this.panDrag = null;
+    this.overlayCanvas.style.cursor = "";
+    this.drawBase();
+    this.drawOverlay();
+    this.syncViewportDirty();
+  }
+
+  /**
+   * Registers a listener notified when the 2D viewport moves away from or returns to default.
+   */
+  setOnViewportChange(handler: ((dirty: boolean) => void) | null): void {
+    this.onViewportChange = handler;
   }
 
   /**
@@ -178,16 +341,47 @@ export class SongSyncViz {
   }
 
   /**
-   * Detaches event listeners and removes canvas elements.
+   * Detaches event listeners, cancels any running animation loop, and removes canvas elements.
    */
   destroy() {
+    this.cancelHighwayAnimation();
     this.overlayCanvas.removeEventListener("click", this.handleClick);
+    this.overlayCanvas.removeEventListener("wheel", this.handleWheel);
+    this.overlayCanvas.removeEventListener(
+      "pointerdown",
+      this.handlePointerDown,
+    );
+    this.overlayCanvas.removeEventListener(
+      "pointermove",
+      this.handlePointerMove,
+    );
+    this.overlayCanvas.removeEventListener("pointerup", this.handlePointerUp);
+    this.overlayCanvas.removeEventListener(
+      "pointercancel",
+      this.handlePointerCancel,
+    );
+    this.overlayCanvas.removeEventListener(
+      "pointerleave",
+      this.handlePointerLeave,
+    );
     this.baseCanvas.remove();
     this.overlayCanvas.remove();
     this.tracks = [];
     this.alignedMaps = [];
     this.laneLayouts = [];
+    this.highwayLayouts = [];
+    this.horizonProfiles = [];
     this.activeCursors = null;
+    this.playbackMotion = null;
+    this.panDrag = null;
+  }
+
+  private get hasViewportTransform(): boolean {
+    return (
+      Math.abs(this.viewZoom - 1) > 1e-3 ||
+      Math.abs(this.viewPanX) > 0.5 ||
+      Math.abs(this.viewPanY) > 0.5
+    );
   }
 
   private applyCanvasStyles() {
@@ -195,6 +389,125 @@ export class SongSyncViz {
     this.baseCanvas.style.inset = "0";
     this.overlayCanvas.style.position = "absolute";
     this.overlayCanvas.style.inset = "0";
+  }
+
+  private applyViewportTransform(ctx: CanvasRenderingContext2D): void {
+    if (
+      this.hasViewportTransform &&
+      typeof ctx.translate === "function" &&
+      typeof ctx.scale === "function"
+    ) {
+      ctx.translate(this.viewPanX, this.viewPanY);
+      ctx.scale(this.viewZoom, this.viewZoom);
+    }
+  }
+
+  private screenToWorld(sx: number, sy: number): { x: number; y: number } {
+    if (!this.hasViewportTransform) {
+      return { x: sx, y: sy };
+    }
+    return {
+      x: (sx - this.viewPanX) / this.viewZoom,
+      y: (sy - this.viewPanY) / this.viewZoom,
+    };
+  }
+
+  private screenPointerPosition(event: {
+    clientX: number;
+    clientY: number;
+  }): { x: number; y: number } {
+    const rect = this.overlayCanvas.getBoundingClientRect();
+    return {
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+    };
+  }
+
+  private syncViewportDirty(): void {
+    const next = this.hasViewportTransform;
+    if (next !== this.viewportDirty) {
+      this.viewportDirty = next;
+      this.onViewportChange?.(next);
+    }
+  }
+
+  private resolveFocusMasterBeat(): number {
+    if (
+      this.playbackMotion &&
+      this.playbackMotion.playing &&
+      this.playbackMotion.beatDurationSec > 0
+    ) {
+      const nowMs =
+        typeof performance !== "undefined" ? performance.now() : Date.now();
+      const elapsedSec = Math.max(
+        0,
+        (nowMs - this.playbackMotion.anchoredAtMs) / 1000,
+      );
+      const frac = Math.min(
+        0.999,
+        elapsedSec / Math.max(0.05, this.playbackMotion.beatDurationSec),
+      );
+      return this.playbackMotion.masterBeatIndex + frac;
+    }
+    return this.activeCursors?.masterBeatIndex ?? 0;
+  }
+
+  private buildRenderState(): SongSyncRenderState {
+    return {
+      tracks: this.tracks,
+      masterTrackIndex: this.masterTrackIndex,
+      alignedMaps: this.alignedMaps,
+      activeCursors: this.activeCursors,
+      width: this.width,
+      height: this.height,
+      maxDuration: this.maxDuration,
+      focusMasterBeat: this.resolveFocusMasterBeat(),
+      highwayLayouts: this.highwayLayouts,
+      horizonProfiles: this.horizonProfiles,
+    };
+  }
+
+  private syncHighwayAnimation(): void {
+    const shouldAnimate =
+      this.visible &&
+      this.activeVizIndex === 1 &&
+      Boolean(this.playbackMotion?.playing) &&
+      !prefersReducedMotion() &&
+      typeof window !== "undefined" &&
+      typeof window.requestAnimationFrame === "function";
+    if (!shouldAnimate) {
+      this.cancelHighwayAnimation();
+      return;
+    }
+    if (this.highwayRafId !== null) {
+      return;
+    }
+    const tick = () => {
+      this.highwayRafId = null;
+      if (
+        !this.visible ||
+        this.activeVizIndex !== 1 ||
+        !this.playbackMotion?.playing
+      ) {
+        return;
+      }
+      this.drawOverlay();
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        this.highwayRafId = window.requestAnimationFrame(tick);
+      }
+    };
+    this.highwayRafId = window.requestAnimationFrame(tick);
+  }
+
+  private cancelHighwayAnimation(): void {
+    if (
+      this.highwayRafId !== null &&
+      typeof window !== "undefined" &&
+      typeof window.cancelAnimationFrame === "function"
+    ) {
+      window.cancelAnimationFrame(this.highwayRafId);
+    }
+    this.highwayRafId = null;
   }
 
   private computeLayout() {
@@ -212,7 +525,10 @@ export class SongSyncViz {
     );
 
     const topY = Math.max(MIN_LANE_TOP, this.height * 0.2);
-    const bottomY = Math.max(topY, this.height - Math.max(MIN_LANE_BOTTOM, this.height * 0.16));
+    const bottomY = Math.max(
+      topY,
+      this.height - Math.max(MIN_LANE_BOTTOM, this.height * 0.16),
+    );
     const spanY = Math.max(0, bottomY - topY);
     const trackCount = this.tracks.length;
 
@@ -245,8 +561,15 @@ export class SongSyncViz {
 
     const ctx = this.baseCtx;
     ctx.save();
+    this.applyViewportTransform(ctx);
 
-    // Draw subtle structural sync guides every 8 beats between the master track
+    if (this.activeVizIndex !== 0) {
+      drawSongSyncCustomBase(this.activeVizIndex, ctx, this.buildRenderState());
+      ctx.restore();
+      return;
+    }
+
+    // Draw subtle structural sync guides every 8+ beats between the master track
     // and each secondary track so aligned vs solo sections are readable at a glance.
     const masterTrack = this.tracks[this.masterTrackIndex];
     const masterLayout = this.laneLayouts[this.masterTrackIndex];
@@ -320,7 +643,7 @@ export class SongSyncViz {
         ctx.stroke();
       }
 
-      // Draw track label above the rail.
+      // Draw full-title track label above the rail.
       if (typeof ctx.fillText === "function") {
         const parts: string[] = [track.title || `Track ${t + 1}`];
         if (typeof track.tempo === "number" && Number.isFinite(track.tempo)) {
@@ -349,7 +672,26 @@ export class SongSyncViz {
       return;
     }
     this.overlayCtx.clearRect(0, 0, this.width, this.height);
-    if (!this.activeCursors || this.laneLayouts.length === 0) {
+    if (this.tracks.length === 0 || this.laneLayouts.length === 0) {
+      return;
+    }
+    // Custom Multi-Highway still draws the scrolling approach deck even before cursor start.
+    if (!this.activeCursors && this.activeVizIndex !== 1) {
+      return;
+    }
+
+    const ctx = this.overlayCtx;
+    ctx.save();
+    this.applyViewportTransform(ctx);
+
+    if (this.activeVizIndex !== 0) {
+      drawSongSyncCustomOverlay(this.activeVizIndex, ctx, this.buildRenderState());
+      ctx.restore();
+      return;
+    }
+
+    if (!this.activeCursors) {
+      ctx.restore();
       return;
     }
 
@@ -358,14 +700,17 @@ export class SongSyncViz {
     const masterBeatIdx = this.activeCursors.masterBeatIndex;
     const masterX = masterLayout?.beatX[masterBeatIdx];
     if (!masterTrack || !masterLayout || masterX === undefined) {
+      ctx.restore();
       return;
     }
 
-    const ctx = this.overlayCtx;
-    ctx.save();
-
     const anySolo = this.tracks.some((t) => t.solo);
-    const activePoints: Array<{ x: number; y: number; color: string; muted: boolean }> = [];
+    const activePoints: Array<{
+      x: number;
+      y: number;
+      color: string;
+      muted: boolean;
+    }> = [];
 
     for (let t = 0; t < this.tracks.length; t += 1) {
       if (t === this.masterTrackIndex) {
@@ -414,8 +759,7 @@ export class SongSyncViz {
     }
 
     // Draw master cursor dot on top.
-    const masterMuted =
-      masterTrack.muted || (anySolo && !masterTrack.solo);
+    const masterMuted = masterTrack.muted || (anySolo && !masterTrack.solo);
     ctx.fillStyle = masterMuted
       ? "rgba(200, 200, 200, 0.6)"
       : masterTrack.color;
@@ -426,7 +770,130 @@ export class SongSyncViz {
     ctx.restore();
   }
 
+  private readonly handleWheel = (event: WheelEvent) => {
+    if (!this.visible || this.tracks.length === 0 || this.lock2DViewport) {
+      return;
+    }
+    event.preventDefault();
+    const clampedDelta = Math.max(-120, Math.min(120, event.deltaY));
+    const factor = Math.exp(-clampedDelta * 0.0018);
+    const screen = this.screenPointerPosition(event);
+    const nextZoom = Math.max(0.5, Math.min(4.5, this.viewZoom * factor));
+    const scaleRatio = nextZoom / this.viewZoom;
+    this.viewPanX = screen.x - (screen.x - this.viewPanX) * scaleRatio;
+    this.viewPanY = screen.y - (screen.y - this.viewPanY) * scaleRatio;
+    this.viewZoom = nextZoom;
+    if (
+      Math.abs(this.viewZoom - 1) < 1e-3 &&
+      Math.abs(this.viewPanX) < 0.5 &&
+      Math.abs(this.viewPanY) < 0.5
+    ) {
+      this.viewZoom = 1;
+      this.viewPanX = 0;
+      this.viewPanY = 0;
+    }
+    this.drawBase();
+    this.drawOverlay();
+    this.syncViewportDirty();
+  };
+
+  private readonly handlePointerDown = (event: PointerEvent) => {
+    if (
+      !this.visible ||
+      this.tracks.length === 0 ||
+      this.lock2DViewport ||
+      this.panDrag
+    ) {
+      return;
+    }
+    if (event.button !== undefined && event.button !== 0) {
+      return;
+    }
+    const pos = this.screenPointerPosition(event);
+    this.panDrag = {
+      pointerId: event.pointerId,
+      startX: pos.x,
+      startY: pos.y,
+      lastX: pos.x,
+      lastY: pos.y,
+      moved: false,
+    };
+  };
+
+  private readonly handlePointerMove = (event: PointerEvent) => {
+    if (
+      !this.visible ||
+      this.lock2DViewport ||
+      !this.panDrag ||
+      event.pointerId !== this.panDrag.pointerId
+    ) {
+      return;
+    }
+    const pos = this.screenPointerPosition(event);
+    const dx = pos.x - this.panDrag.lastX;
+    const dy = pos.y - this.panDrag.lastY;
+    this.panDrag.lastX = pos.x;
+    this.panDrag.lastY = pos.y;
+    if (
+      !this.panDrag.moved &&
+      Math.hypot(pos.x - this.panDrag.startX, pos.y - this.panDrag.startY) >=
+        DRAG_PAN_THRESHOLD_PX
+    ) {
+      this.panDrag.moved = true;
+      this.overlayCanvas.style.cursor = "grabbing";
+      if (typeof this.overlayCanvas.setPointerCapture === "function") {
+        try {
+          this.overlayCanvas.setPointerCapture(event.pointerId);
+        } catch {
+          // Pointer capture is best effort.
+        }
+      }
+    }
+    if (this.panDrag.moved) {
+      this.viewPanX += dx;
+      this.viewPanY += dy;
+      this.drawBase();
+      this.drawOverlay();
+      this.syncViewportDirty();
+    }
+  };
+
+  private readonly handlePointerUp = (event: PointerEvent) => {
+    if (!this.panDrag || event.pointerId !== this.panDrag.pointerId) {
+      return;
+    }
+    if (this.panDrag.moved) {
+      this.suppressNextClick = true;
+      this.overlayCanvas.style.cursor = "";
+      if (typeof this.overlayCanvas.releasePointerCapture === "function") {
+        try {
+          this.overlayCanvas.releasePointerCapture(event.pointerId);
+        } catch {
+          // Ignore release failures when capture was not held.
+        }
+      }
+    }
+    this.panDrag = null;
+  };
+
+  private readonly handlePointerCancel = (event: PointerEvent) => {
+    if (this.panDrag && event.pointerId === this.panDrag.pointerId) {
+      this.panDrag = null;
+      this.overlayCanvas.style.cursor = "";
+    }
+  };
+
+  private readonly handlePointerLeave = () => {
+    if (!this.panDrag?.moved) {
+      this.overlayCanvas.style.cursor = "";
+    }
+  };
+
   private readonly handleClick = (event: MouseEvent) => {
+    if (this.suppressNextClick) {
+      this.suppressNextClick = false;
+      return;
+    }
     if (
       !this.visible ||
       !this.onSelect ||
@@ -435,9 +902,21 @@ export class SongSyncViz {
     ) {
       return;
     }
-    const rect = this.overlayCanvas.getBoundingClientRect();
-    const x = event.clientX - rect.left;
-    const y = event.clientY - rect.top;
+    const screen = this.screenPointerPosition(event);
+    const { x, y } = this.screenToWorld(screen.x, screen.y);
+
+    if (this.activeVizIndex !== 0) {
+      const hit = hitTestSongSyncCustomViz(
+        this.activeVizIndex,
+        x,
+        y,
+        this.buildRenderState(),
+      );
+      if (hit) {
+        this.onSelect(hit.trackIndex, hit.beatIndex);
+      }
+      return;
+    }
 
     // Pick the lane closest vertically to the click.
     let bestTrackIdx = 0;

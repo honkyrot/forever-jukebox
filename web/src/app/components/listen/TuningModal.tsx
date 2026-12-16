@@ -13,9 +13,11 @@ import {
 } from "@forever-jukebox/shared";
 import type { JukeboxAudioMode } from "@forever-jukebox/shared/audio/BufferedAudioPlayer";
 import type {
+  ThreeDCameraMode,
   VisualEffectMode,
   VisualPreferences,
 } from "@forever-jukebox/shared/viz/JukeboxViz";
+import { updateVisualPreferences as applyVisualPreferencesPatch } from "../../playback-ui";
 import {
   DEFAULT_AUDIO_MODE_INTENSITY,
   MAX_AUDIO_MODE_INTENSITY,
@@ -472,21 +474,7 @@ export function TuningModal() {
   };
 
   const updateVisualPreferences = (patch: Partial<VisualPreferences>) => {
-    const next: VisualPreferences = {
-      ...visualPreferences,
-      ...patch,
-    };
-    if (patch.visualEffectMode !== undefined) {
-      localStorage.setItem("visualEffectMode", patch.visualEffectMode);
-    }
-    if (patch.useSquareBeats !== undefined) {
-      localStorage.setItem("useSquareBeats", String(patch.useSquareBeats));
-    }
-    if (patch.useAltSeekShape !== undefined) {
-      localStorage.setItem("useAltSeekShape", String(patch.useAltSeekShape));
-    }
-    useAppStore.setState({ visualPreferences: next });
-    getAppContext().jukebox?.setVisualPreferences(next);
+    applyVisualPreferencesPatch(patch);
   };
 
   const toggleBpmBar = (enabled: boolean) => {
@@ -1693,9 +1681,40 @@ export function TuningModal() {
                   />{" "}
                   Show upcoming branches
                 </label>
+                <label>
+                  <input
+                    id="lock-2d-viewport"
+                    type="checkbox"
+                    checked={Boolean(visualPreferences.lock2DViewport)}
+                    onChange={(event) =>
+                      updateVisualPreferences({
+                        lock2DViewport: event.target.checked,
+                      })
+                    }
+                  />{" "}
+                  Lock 2D pan &amp; zoom
+                </label>
               </>
             ) : null}
           </div>
+          {isJukeboxMode ? (
+            <div className="multi-time-sig-mode">
+              <label htmlFor="three-d-camera-mode">3D camera</label>
+              <select
+                id="three-d-camera-mode"
+                value={visualPreferences.threeDCameraMode ?? "orbit"}
+                onChange={(event) =>
+                  updateVisualPreferences({
+                    threeDCameraMode: event.target.value as ThreeDCameraMode,
+                  })
+                }
+              >
+                <option value="orbit">Orbit</option>
+                <option value="follow">Focus on playhead</option>
+                <option value="still">Still</option>
+              </select>
+            </div>
+          ) : null}
           {audioVisualizerEnabled ? <AudioVisualizerPanel /> : null}
           {showBpmBarPanel ? (
             <div

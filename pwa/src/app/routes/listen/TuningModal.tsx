@@ -14,6 +14,7 @@ import {
   type TimeSignatureBranchMode,
 } from "@forever-jukebox/shared";
 import type {
+  ThreeDCameraMode,
   VisualEffectMode,
   VisualPreferences,
 } from "@forever-jukebox/shared/viz/JukeboxViz";
@@ -1150,9 +1151,42 @@ export function TuningModal({
                     />
                     <span>{t("tuning.showUpcomingBranches")}</span>
                   </label>
+                  <label>
+                    <input
+                      id="lock-2d-viewport"
+                      type="checkbox"
+                      checked={Boolean(visuals.visualPreferences.lock2DViewport)}
+                      onChange={(event) =>
+                        visuals.onVisualPreferencesChange({
+                          lock2DViewport: event.target.checked,
+                        })
+                      }
+                    />
+                    <span>{t("tuning.lock2DViewport")}</span>
+                  </label>
                 </>
               ) : null}
             </div>
+            {isJukeboxMode ? (
+              <div className="multi-time-sig-mode">
+                <label htmlFor="three-d-camera-mode">
+                  {t("tuning.threeDCameraMode")}
+                </label>
+                <select
+                  id="three-d-camera-mode"
+                  value={visuals.visualPreferences.threeDCameraMode ?? "orbit"}
+                  onChange={(event) =>
+                    visuals.onVisualPreferencesChange({
+                      threeDCameraMode: event.target.value as ThreeDCameraMode,
+                    })
+                  }
+                >
+                  <option value="orbit">{t("tuning.threeDCameraOrbit")}</option>
+                  <option value="follow">{t("tuning.threeDCameraFollow")}</option>
+                  <option value="still">{t("tuning.threeDCameraStill")}</option>
+                </select>
+              </div>
+            ) : null}
             {showBpmBarPanel ? (
               <div
                 id="bpm-bar-time-sig-controls"

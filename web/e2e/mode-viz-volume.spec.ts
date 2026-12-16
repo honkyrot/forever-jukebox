@@ -75,9 +75,16 @@ test.describe("visualization selector", () => {
     const trackId = await loadFirstTopTrack(page);
     const select = page.locator("#viz-select");
     await expect(select).toBeEnabled();
-    const labels = await select.locator("option").allTextContents();
-    expect(labels).toEqual([...labels].sort());
-    expect(labels).toContain("Classic");
+    const labels2D = await select
+      .locator('optgroup[label="2D"] option')
+      .allTextContents();
+    const labels3D = await select
+      .locator('optgroup[label="3D"] option')
+      .allTextContents();
+    expect(labels2D).toEqual([...labels2D].sort());
+    expect(labels3D).toEqual([...labels3D].sort());
+    expect(labels2D).toContain("Classic");
+    expect(labels3D).toContain("Helix");
 
     await select.selectOption({ label: "Galaxy" });
     expect(await page.evaluate(() => localStorage.getItem("fj-viz"))).toBe(

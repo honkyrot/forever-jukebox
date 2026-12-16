@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { VISUALIZATION_LABELS } from "../constants/visualization";
 import { JukeboxViz } from "./JukeboxViz";
 
 function createMockCtx() {
@@ -74,7 +75,7 @@ describe("JukeboxViz lifecycle", () => {
 
   it("mounts only one active visualization at a time", () => {
     const viz = new JukeboxViz(createContainer());
-    expect(viz.getCount()).toBe(18);
+    expect(viz.getCount()).toBe(VISUALIZATION_LABELS.length);
     expect(canvases.length).toBe(2);
   });
 

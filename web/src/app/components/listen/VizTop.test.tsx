@@ -5,12 +5,19 @@ import { useAppStore } from "../../store";
 import { VizTop } from "./VizTop";
 import {
   MULTI_TRACK_VISUALIZATION_DESCRIPTION,
+  MULTI_TRACK_VISUALIZATION_LABELS,
+  SONG_SYNC_VISUALIZATION_LABELS,
   VISUALIZATION_LABELS,
+  getSongSyncVisualizationDescription,
   getVisualizationDescription,
 } from "../../constants";
 
 const h = vi.hoisted(() => ({
   setActiveVisualization: vi.fn(),
+  setActiveMultiTrackVisualization: vi.fn(),
+  setActiveSongSyncVisualization: vi.fn(),
+  resetVisualizationViewport: vi.fn(),
+  updateVisualPreferences: vi.fn(),
   setCanonizerFinish: vi.fn(),
   setPlayMode: vi.fn(),
   loadAutocanonizerMix: vi.fn(),
@@ -23,11 +30,17 @@ const h = vi.hoisted(() => ({
   swapAutocanonizerMixSongs: vi.fn(),
   trackEvent: vi.fn(),
   getCount: vi.fn(() => 6),
+  getMultiTrackCount: vi.fn(() => 8),
+  getSongSyncVizCount: vi.fn(() => 5),
 }));
 
 vi.mock("../../playback-ui", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../playback-ui")>()),
   setActiveVisualization: h.setActiveVisualization,
+  setActiveMultiTrackVisualization: h.setActiveMultiTrackVisualization,
+  setActiveSongSyncVisualization: h.setActiveSongSyncVisualization,
+  resetVisualizationViewport: h.resetVisualizationViewport,
+  updateVisualPreferences: h.updateVisualPreferences,
   setCanonizerFinish: h.setCanonizerFinish,
   setPlayMode: h.setPlayMode,
 }));
@@ -46,18 +59,30 @@ vi.mock("../../analytics", () => ({
   trackEvent: h.trackEvent,
 }));
 vi.mock("../../runtime", () => ({
-  getAppContext: vi.fn(() => ({ jukebox: { getCount: h.getCount } })),
+  getAppContext: vi.fn(() => ({
+    jukebox: {
+      getCount: h.getCount,
+      getMultiTrackCount: h.getMultiTrackCount,
+    },
+    songsync: {
+      getVizCount: h.getSongSyncVizCount,
+    },
+  })),
 }));
 
 describe("VizTop", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     h.getCount.mockReturnValue(6);
+    h.getMultiTrackCount.mockReturnValue(8);
+    h.getSongSyncVizCount.mockReturnValue(5);
     act(() => {
       useAppStore.setState({
         activeTabId: "play",
         playMode: "jukebox",
         activeVizIndex: 1,
+        activeMultiTrackVizIndex: 0,
+        activeSongSyncVizIndex: 0,
         audioLoaded: true,
         analysisLoaded: true,
         audioModePreparing: false,
@@ -452,5 +477,172 @@ describe("VizTop", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("groups #viz-select options into sorted 2D and 3D sections", async () => {
+    h.getCount.mockReturnValue(VISUALIZATION_LABELS.length);
+    render(<VizTop />);
+    const select = document.getElementById("viz-select") as HTMLSelectElement;
+    const groups = Array.from(select.querySelectorAll("optgroup"));
+    expect(groups.map((g) => g.label)).toEqual(["2D", "3D"]);
+
+    const labels2D = Array.from(groups[0].querySelectorAll("option")).map(
+      (opt) => opt.textContent,
+    );
+    const labels3D = Array.from(groups[1].querySelectorAll("option")).map(
+      (opt) => opt.textContent,
+    );
+    expect(labels2D).toEqual([...labels2D].sort());
+    expect(labels3D).toEqual(["Globe", "Helix", "Orrery", "Ridge", "Torus"]);
+
+    const helixIdx = VISUALIZATION_LABELS.indexOf("Helix");
+    await userEvent.selectOptions(select, String(helixIdx));
+    expect(h.trackEvent).toHaveBeenCalledWith("select_viz", { viz: "Helix" });
+    expect(h.setActiveVisualization).toHaveBeenCalledWith(helixIdx);
+  });
+
+  it("renders Reset View when dirty and 3D camera selector when a 3D layout is active", async () => {
+    h.getCount.mockReturnValue(VISUALIZATION_LABELS.length);
+    const helixIdx = VISUALIZATION_LABELS.indexOf("Helix");
+    act(() => {
+      useAppStore.setState({
+        playMode: "jukebox",
+        activeVizIndex: 1,
+        vizViewportDirty: false,
+        audioLoaded: true,
+        analysisLoaded: true,
+        multiTrackEnabled: false,
+      });
+    });
+
+    render(<VizTop />);
+    expect(document.getElementById("viz-reset-view")).toBeNull();
+    expect(document.getElementById("viz-3d-camera-select")).toBeNull();
+
+    act(() => {
+      useAppStore.setState({
+        activeVizIndex: helixIdx,
+        vizViewportDirty: true,
+      });
+    });
+
+    const resetBtn = document.getElementById("viz-reset-view")!;
+    const camSelect = document.getElementById(
+      "viz-3d-camera-select",
+    ) as HTMLSelectElement;
+    expect(resetBtn).not.toBeNull();
+    expect(camSelect).not.toBeNull();
+
+    await userEvent.click(resetBtn);
+    expect(h.resetVisualizationViewport).toHaveBeenCalledTimes(1);
+
+    await userEvent.selectOptions(camSelect, "follow");
+    expect(h.updateVisualPreferences).toHaveBeenCalledWith({
+      threeDCameraMode: "follow",
+    });
+  });
+
+  it("renders a separate #multi-track-viz-select dropdown when mixing songs and enables 3D camera controls for 3D mix views", async () => {
+    h.getCount.mockReturnValue(VISUALIZATION_LABELS.length);
+    h.getMultiTrackCount.mockReturnValue(MULTI_TRACK_VISUALIZATION_LABELS.length);
+
+    act(() => {
+      useAppStore.setState({
+        playMode: "jukebox",
+        activeVizIndex: 1,
+        activeMultiTrackVizIndex: 0,
+        audioLoaded: true,
+        analysisLoaded: true,
+        multiTrackEnabled: true,
+      });
+    });
+
+    render(<VizTop />);
+    expect(document.getElementById("viz-select")).toBeNull();
+    const multiSelect = document.getElementById(
+      "multi-track-viz-select",
+    ) as HTMLSelectElement;
+    expect(multiSelect).not.toBeNull();
+    const groups = Array.from(multiSelect.querySelectorAll("optgroup"));
+    expect(groups.map((g) => g.label)).toEqual(["2D", "3D"]);
+    expect(
+      Array.from(groups[0].querySelectorAll("option")).map((o) => o.textContent),
+    ).toEqual([
+      "Chord Wheel",
+      "Highway",
+      "Lanes",
+      "Matrix",
+      "Multi-Highway",
+      "Turntables",
+    ]);
+    expect(
+      Array.from(groups[1].querySelectorAll("option")).map((o) => o.textContent),
+    ).toEqual(["Acoustic Cloud", "Orrery"]);
+    expect(document.getElementById("viz-3d-camera-select")).toBeNull();
+
+    const orreryIdx = MULTI_TRACK_VISUALIZATION_LABELS.indexOf("Orrery");
+    await userEvent.selectOptions(multiSelect, String(orreryIdx));
+    expect(h.trackEvent).toHaveBeenCalledWith("select_multi_viz", {
+      viz: "Orrery",
+    });
+    expect(h.setActiveMultiTrackVisualization).toHaveBeenCalledWith(orreryIdx);
+
+    act(() => {
+      useAppStore.setState({ activeMultiTrackVizIndex: orreryIdx });
+    });
+    expect(document.getElementById("viz-3d-camera-select")).not.toBeNull();
+
+    act(() => {
+      useAppStore.setState({ multiTrackEnabled: false });
+    });
+    expect(document.getElementById("multi-track-viz-select")).toBeNull();
+    expect(document.getElementById("viz-select")).not.toBeNull();
+  });
+
+  it("renders a separate #songsync-viz-select dropdown and #viz-reset-view button in songsync mode", async () => {
+    h.getSongSyncVizCount.mockReturnValue(SONG_SYNC_VISUALIZATION_LABELS.length);
+
+    act(() => {
+      useAppStore.setState({
+        playMode: "songsync",
+        activeSongSyncVizIndex: 0,
+        vizViewportDirty: true,
+      });
+    });
+
+    render(<VizTop />);
+    expect(document.getElementById("viz-select")).toBeNull();
+    expect(document.getElementById("multi-track-viz-select")).toBeNull();
+
+    const syncSelect = document.getElementById(
+      "songsync-viz-select",
+    ) as HTMLSelectElement;
+    expect(syncSelect).not.toBeNull();
+    expect(Array.from(syncSelect.options).map((o) => o.textContent)).toEqual([
+      "DTW Warp",
+      "Energy Horizons",
+      "Lanes",
+      "Multi-Highway",
+      "Sync Rings",
+    ]);
+
+    const resetBtn = document.getElementById("viz-reset-view");
+    expect(resetBtn).not.toBeNull();
+    await userEvent.click(resetBtn!);
+    expect(h.resetVisualizationViewport).toHaveBeenCalledTimes(1);
+
+    const highwayIdx = SONG_SYNC_VISUALIZATION_LABELS.indexOf("Multi-Highway");
+    await userEvent.selectOptions(syncSelect, String(highwayIdx));
+    expect(h.trackEvent).toHaveBeenCalledWith("select_songsync_viz", {
+      viz: "Multi-Highway",
+    });
+    expect(h.setActiveSongSyncVisualization).toHaveBeenCalledWith(highwayIdx);
+
+    act(() => {
+      useAppStore.setState({ activeSongSyncVizIndex: highwayIdx });
+    });
+    expect(document.getElementById("viz-description")?.textContent).toBe(
+      getSongSyncVisualizationDescription(highwayIdx),
+    );
   });
 });

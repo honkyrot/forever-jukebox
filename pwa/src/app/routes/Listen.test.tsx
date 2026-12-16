@@ -108,6 +108,8 @@ type MockJukeboxControllerInstance = {
   refresh: ReturnType<typeof vi.fn>;
   setAnchorEdit: ReturnType<typeof vi.fn>;
   setOnAnchorEditCommit: ReturnType<typeof vi.fn>;
+  setOnViewportChange: ReturnType<typeof vi.fn>;
+  resetViewport: ReturnType<typeof vi.fn>;
 };
 const jukeboxControllerInstances: MockJukeboxControllerInstance[] = [];
 type MockEngineInstance = {
@@ -116,6 +118,7 @@ type MockEngineInstance = {
   stopJukebox: ReturnType<typeof vi.fn>;
   startJukebox: ReturnType<typeof vi.fn>;
   play: ReturnType<typeof vi.fn>;
+  seekToBeat: ReturnType<typeof vi.fn>;
   clearDeletedEdges: ReturnType<typeof vi.fn>;
   setUserAnchorEdge: ReturnType<typeof vi.fn>;
   getUserAnchorEdgeId: ReturnType<typeof vi.fn>;
@@ -535,12 +538,14 @@ vi.mock("@forever-jukebox/shared/viz/JukeboxController", () => ({
     setAnchorEdit = vi.fn((_state: unknown) => undefined);
     setOnAnchorEditChange = vi.fn((_handler: unknown) => undefined);
     setOnAnchorEditCommit = vi.fn((_handler: unknown) => undefined);
+    setOnViewportChange = vi.fn((_handler: unknown) => undefined);
+    resetViewport = vi.fn();
     update = vi.fn(
       (_index: number, _animate: boolean, _jumpFrom: number | null) => undefined,
     );
     destroy = vi.fn();
     getCount() {
-      return 2;
+      return VISUALIZATION_LABELS.length;
     }
     emitEdgeSelect(edge: unknown) {
       this.onEdgeSelect?.(edge);
@@ -3149,6 +3154,8 @@ describe("Listen route behavior", () => {
       visualEffectMode: "0",
       useSquareBeats: true,
       useAltSeekShape: true,
+      lock2DViewport: false,
+      threeDCameraMode: "orbit",
     });
 
     await changeSelect(
@@ -3632,5 +3639,66 @@ describe("Listen route behavior", () => {
     } finally {
       rendered.unmount();
     }
+  });
+
+  it("renders the non-linear seek bar for non-linear visualizers and seeks on click", async () => {
+    mockVizBeats = Array.from({ length: 16 }, (_, which) => ({
+      which,
+      start: which * 0.5,
+      duration: 0.5,
+      confidence: 1,
+      neighbors: [],
+      overlappingSegments: [],
+    }));
+    const rendered = renderListen();
+    await settleEffects();
+
+    const engine = engineInstances[0];
+    if (!engine) {
+      throw new Error("Expected jukebox engine instance");
+    }
+
+    const vizSelect = getRequired<HTMLSelectElement>(
+      rendered.container,
+      "#viz-select",
+    );
+    await changeSelect(vizSelect, String(ARC_VIZ_INDEX));
+    expect(rendered.container.querySelector("#viz-seek-bar")).toBeNull();
+
+    const orreryIdx = VISUALIZATION_LABELS.indexOf("Orrery");
+    await changeSelect(vizSelect, String(orreryIdx));
+    const vizInfo = rendered.container.querySelector("#viz-stats .viz-info");
+    const seekBar = rendered.container.querySelector("#viz-seek-bar");
+    expect(seekBar).not.toBeNull();
+    expect(vizInfo?.contains(seekBar)).toBe(true);
+    expect(
+      rendered.container
+        .querySelector("#jukebox-times")
+        ?.classList.contains("is-hidden"),
+    ).toBe(true);
+
+    const slider = getRequired<HTMLElement>(
+      rendered.container,
+      "#viz-seek-slider",
+    );
+    vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 150,
+      height: 20,
+      right: 150,
+      bottom: 20,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    await act(async () => {
+      slider.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, clientX: 75 }),
+      );
+    });
+    expect(engine.seekToBeat).toHaveBeenCalledWith(8);
+    rendered.unmount();
   });
 });

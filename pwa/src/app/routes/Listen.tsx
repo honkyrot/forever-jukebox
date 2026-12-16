@@ -63,6 +63,9 @@ import {
   type TrackAnalysis,
 } from "@forever-jukebox/shared";
 import {
+  MULTI_TRACK_VISUALIZATION_LABELS,
+  SONG_SYNC_VISUALIZATION_LABELS,
+  multiTrackVisualizationSeparatesPairedEdges,
   visualizationSeparatesPairedEdges,
 } from "@forever-jukebox/shared/constants/visualization";
 import {
@@ -99,6 +102,8 @@ import {
   resolveStoredBranchStatsEnabled,
   resolveStoredCustomAnchorEnabled,
   resolveStoredFinishOutSong,
+  resolveStoredMultiTrackVisualizationIndex,
+  resolveStoredSongSyncVisualizationIndex,
   resolveStoredSpectrumEnabled,
   resolveStoredVisualizationIndex,
   resolveStoredVolume,
@@ -107,6 +112,8 @@ import {
   storeBranchStatsEnabled,
   storeCustomAnchorEnabled,
   storeFinishOutSong,
+  storeMultiTrackVisualizationIndex,
+  storeSongSyncVisualizationIndex,
   storeSpectrumEnabled,
   storeVisualizationIndex,
   storeVolume,
@@ -114,6 +121,7 @@ import {
 } from "./listen/preferences";
 import {
   formatTrackTitle,
+  isNonLinearVisualization,
   playControlIcon,
   playControlText,
   type PreparingAudioMode,
@@ -147,6 +155,7 @@ import { StatusPanel, liveLoading, type PreparingPhase } from "./listen/StatusPa
 import { usePresentedLoading } from "@forever-jukebox/shared/ui/LoadingProgress";
 import { TuningModal, type SongSyncTrackUiState } from "./listen/TuningModal";
 import { VizInfo } from "./listen/VizInfo";
+import { VizSeekBar } from "./listen/VizSeekBar";
 import { createPlaybackCounters } from "./listen/playbackCounters";
 import { VizTop } from "./listen/VizTop";
 import { VolumePopover } from "./listen/VolumePopover";
@@ -371,6 +380,10 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
   const [activeVizIndex, setActiveVizIndex] = React.useState(() =>
     resolveStoredVisualizationIndex(),
   );
+  const [activeMultiTrackVizIndex, setActiveMultiTrackVizIndex] =
+    React.useState(() => resolveStoredMultiTrackVisualizationIndex());
+  const [activeSongSyncVizIndex, setActiveSongSyncVizIndex] =
+    React.useState(() => resolveStoredSongSyncVisualizationIndex());
   const [playMode, setPlayMode] = React.useState<PlayMode>("jukebox");
   const [spectrumEnabled, setSpectrumEnabled] = React.useState<boolean>(() =>
     resolveStoredSpectrumEnabled(),
@@ -386,6 +399,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
   // Visual preferences, BPM bar & lookahead state.
   const [visualPreferences, setVisualPreferences] =
     React.useState<VisualPreferences>(() => resolveStoredVisualPreferences());
+  const [vizViewportDirty, setVizViewportDirty] = React.useState(false);
   const [bpmBarEnabled, setBpmBarEnabled] = React.useState<boolean>(() =>
     resolveStoredBpmBarEnabled(),
   );
@@ -713,11 +727,14 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
   // Read by the hotkey handlers, which are registered by an effect that does
   // not re-run when the visualization changes.
   const activeVizIndexRef = React.useRef(activeVizIndex);
+  const activeMultiTrackVizIndexRef = React.useRef(activeMultiTrackVizIndex);
   // Last data pushed to the viz controller; every edge mutation funnels
   // through syncVizDataFromEngine, so this is as fresh as the viz itself.
   const vizDataRef = React.useRef<ReturnType<
     JukeboxEngine["getVisualizationData"]
   > | null>(null);
+  const [vizBeats, setVizBeats] = React.useState<readonly QuantumBase[]>([]);
+  const [vizLastBranchPoint, setVizLastBranchPoint] = React.useState(-1);
   const lastBeatRef = React.useRef<number | null>(null);
   const lastCowbellBeatsPlayedRef = React.useRef<number | null>(null);
   const autocanonizerMainPanRef = React.useRef(initialAudioBalance.mainPan);
@@ -907,6 +924,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       listenSeconds: 0,
       beatsPlayed: 0,
       jukeboxCurrentSeconds: 0,
+      jukeboxBeatIndex: -1,
       branchChanceText: `${minProbPct}%`,
       autocanonizerMainSeconds: 0,
       autocanonizerOtherSeconds: 0,
@@ -928,6 +946,8 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       vizControllerRef.current?.setData(data);
     }
     vizDataRef.current = data ?? null;
+    setVizBeats(data?.beats ?? []);
+    setVizLastBranchPoint(data?.lastBranchPoint ?? -1);
     return data ?? null;
   }
 
@@ -1007,6 +1027,23 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
   }, [activeVizIndex]);
 
   React.useEffect(() => {
+    vizControllerRef.current?.setActiveMultiTrackIndex?.(activeMultiTrackVizIndex);
+  }, [activeMultiTrackVizIndex]);
+
+  React.useEffect(() => {
+    storeMultiTrackVisualizationIndex(activeMultiTrackVizIndex);
+  }, [activeMultiTrackVizIndex]);
+
+  React.useEffect(() => {
+    songsyncRef.current?.setActiveVizIndex?.(activeSongSyncVizIndex);
+    setVizViewportDirty(false);
+  }, [activeSongSyncVizIndex]);
+
+  React.useEffect(() => {
+    storeSongSyncVisualizationIndex(activeSongSyncVizIndex);
+  }, [activeSongSyncVizIndex]);
+
+  React.useEffect(() => {
     bpmBarEnabledRef.current = bpmBarEnabled;
   }, [bpmBarEnabled]);
 
@@ -1043,9 +1080,15 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     wubmachineRef.current = wubmachine;
 
     controller.setActiveIndex(activeVizIndex);
+    controller.setActiveMultiTrackIndex?.(activeMultiTrackVizIndex);
     controller.setVisible(playModeRef.current === "jukebox");
     controller.setAnchorHighlightEnabled(highlightAnchorBranch);
     controller.setVisualPreferences?.(visualPreferences);
+    controller.setOnViewportChange?.((dirty) => {
+      if (playModeRef.current === "jukebox") {
+        setVizViewportDirty(dirty);
+      }
+    });
     autocanonizer.setVisible(playModeRef.current === "autocanonizer");
     autocanonizer.setFinishOutSong(finishOutSong);
     autocanonizer.setStreamPans(
@@ -1113,6 +1156,13 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     });
 
     songsync.setVisible(playModeRef.current === "songsync");
+    songsync.setActiveVizIndex?.(activeSongSyncVizIndex);
+    songsync.setLock2DViewport?.(Boolean(visualPreferences.lock2DViewport));
+    songsync.setOnViewportChange?.((dirty) => {
+      if (playModeRef.current === "songsync") {
+        setVizViewportDirty(dirty);
+      }
+    });
     songsync.setLoop(loopTrack);
     songsync.setVolume(playerRef.current?.getVolume() ?? 1);
     songsync.setOnBeat((snapshot) => {
@@ -1205,7 +1255,24 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
   }, [activeVizIndex]);
 
   React.useEffect(() => {
+    activeMultiTrackVizIndexRef.current = activeMultiTrackVizIndex;
+  }, [activeMultiTrackVizIndex]);
+
+  const showNonLinearSeekBar =
+    playMode === "jukebox" &&
+    !multiTrackEnabled &&
+    isNonLinearVisualization(activeVizIndex) &&
+    vizBeats.length > 0;
+
+  React.useEffect(() => {
+    if (playMode === "jukebox") {
+      vizControllerRef.current?.resizeActive();
+    }
+  }, [playMode, showNonLinearSeekBar]);
+
+  React.useEffect(() => {
     playModeRef.current = playMode;
+    setVizViewportDirty(false);
     vizControllerRef.current?.setVisible(playMode === "jukebox");
     autocanonizerRef.current?.setVisible(playMode === "autocanonizer");
     songsyncRef.current?.setVisible(playMode === "songsync");
@@ -1305,6 +1372,8 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     setError(null);
     setStageProgress(null);
     setAnalysis(null);
+    setVizBeats([]);
+    setVizLastBranchPoint(-1);
     setReadyFileKey(null);
     analysisRef.current = null;
     fingerprintRef.current = null;
@@ -1514,6 +1583,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       counters.set({
         beatsPlayed: state.beatsPlayed,
         jukeboxCurrentSeconds: state.currentTime ?? 0,
+        jukeboxBeatIndex: state.currentBeatIndex,
         branchChanceText: `${chancePct}%`,
       });
       if (state.currentBeatIndex >= 0) {
@@ -1557,6 +1627,12 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
           highlightJump && typeof state.lastJumpToIndex === "number"
             ? state.lastJumpToIndex
             : state.currentBeatIndex;
+        vizControllerRef.current?.setPlaybackMotion?.({
+          playing: Boolean(playerRef.current?.isPlaying?.()),
+          currentTime:
+            state.currentTime ?? playerRef.current?.getCurrentTime?.() ?? 0,
+          playbackRate: playerRef.current?.getPlaybackRate?.() ?? 1,
+        });
         vizControllerRef.current?.update(jumpTo, highlightJump, jumpFrom);
         if (jumpTo !== state.currentBeatIndex) {
           vizControllerRef.current?.update(state.currentBeatIndex, false, jumpTo);
@@ -1610,6 +1686,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     const minProbPct = Math.round(engine.getConfig().minRandomBranchChance * 100);
     counters.set({
       jukeboxCurrentSeconds: 0,
+      jukeboxBeatIndex: -1,
       branchChanceText: `${minProbPct}%`,
     });
 
@@ -2137,6 +2214,11 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     } else {
       engine.pauseJukebox();
       engine.syncToPlaybackPosition();
+      vizControllerRef.current?.setPlaybackMotion?.({
+        playing: false,
+        currentTime: player.getCurrentTime?.() ?? undefined,
+        playbackRate: player.getPlaybackRate?.() ?? 1,
+      });
     }
     if (lastPlayStampRef.current !== null) {
       playTimerMsRef.current += performance.now() - lastPlayStampRef.current;
@@ -2276,7 +2358,16 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     player.seek(beat.start);
     engine.seekToBeat(index);
     lastBeatRef.current = index;
+    counters.set({
+      jukeboxBeatIndex: index,
+      jukeboxCurrentSeconds: beat.start,
+    });
     vizControllerRef.current?.update(index, true, null);
+    vizControllerRef.current?.setPlaybackMotion?.({
+      playing: true,
+      currentTime: beat.start,
+      playbackRate: player.getPlaybackRate?.() ?? 1,
+    });
     syncPredictedJumps();
 
     if (!isRunningRef.current) {
@@ -2406,7 +2497,12 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       // In layouts that draw a twin pair as one arc, a click may have
       // grabbed the forward one; in layouts that draw the two directions
       // apart, a forward selection is deliberate and gets no redirect.
-      const twin = visualizationSeparatesPairedEdges(activeVizIndexRef.current)
+      const separatesPaired = multiTrackEnabledRef.current
+        ? multiTrackVisualizationSeparatesPairedEdges(
+            activeMultiTrackVizIndexRef.current,
+          )
+        : visualizationSeparatesPairedEdges(activeVizIndexRef.current);
+      const twin = separatesPaired
         ? null
         : findBackwardTwin(vizDataRef.current?.edges ?? [], edge);
       if (!twin) {
@@ -3480,6 +3576,34 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     setActiveVizIndex(index);
   };
 
+  const onSetActiveMultiTrackViz = (index: number) => {
+    if (playMode !== "jukebox") {
+      return;
+    }
+    const count =
+      vizControllerRef.current?.getMultiTrackCount?.() ??
+      MULTI_TRACK_VISUALIZATION_LABELS.length;
+    if (!Number.isFinite(index) || index < 0 || index >= count) {
+      return;
+    }
+    vizControllerRef.current?.setActiveMultiTrackIndex?.(index);
+    setActiveMultiTrackVizIndex(index);
+  };
+
+  const onSetActiveSongSyncViz = (index: number) => {
+    if (playMode !== "songsync") {
+      return;
+    }
+    const count =
+      songsyncRef.current?.getVizCount?.() ??
+      SONG_SYNC_VISUALIZATION_LABELS.length;
+    if (!Number.isFinite(index) || index < 0 || index >= count) {
+      return;
+    }
+    songsyncRef.current?.setActiveVizIndex?.(index);
+    setActiveSongSyncVizIndex(index);
+  };
+
   const { forceBranchActive, freezeBeatActive } = useListenHotkeys({
     isActive,
     playMode,
@@ -3654,6 +3778,9 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
   const totalBranches = vizDataForCount ? countTuningBranches(vizDataForCount) : 0;
   const deletedBranches = graph?.allEdges.filter((edge) => edge.deleted).length ?? 0;
   const vizCount = vizControllerRef.current?.getCount() ?? 1;
+  const multiTrackVizCount =
+    vizControllerRef.current?.getMultiTrackCount?.() ??
+    MULTI_TRACK_VISUALIZATION_LABELS.length;
   const currentFileKey = file ? `${file.name}:${file.size}:${file.lastModified}` : null;
   const loading = usePresentedLoading(
     liveLoading({
@@ -4017,6 +4144,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       storeVisualPreferences(patch);
       setVisualPreferences(next);
       vizControllerRef.current?.setVisualPreferences?.(next);
+      songsyncRef.current?.setLock2DViewport?.(Boolean(next.lock2DViewport));
     },
     bpmBarEnabled,
     onBpmBarEnabledChange: (enabled: boolean) => {
@@ -4200,6 +4328,15 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
               activeVizIndex={activeVizIndex}
               vizCount={vizCount}
               onActiveVizChange={onSetActiveViz}
+              activeMultiTrackVizIndex={activeMultiTrackVizIndex}
+              multiTrackVizCount={multiTrackVizCount}
+              onActiveMultiTrackVizChange={onSetActiveMultiTrackViz}
+              activeSongSyncVizIndex={activeSongSyncVizIndex}
+              songSyncVizCount={
+                songsyncRef.current?.getVizCount?.() ??
+                SONG_SYNC_VISUALIZATION_LABELS.length
+              }
+              onActiveSongSyncVizChange={onSetActiveSongSyncViz}
               finishOutSong={finishOutSong}
               onFinishOutSongChange={setFinishOutSong}
               loopTrack={loopTrack}
@@ -4245,6 +4382,20 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
                 if (autocanonizerMixEnabledRef.current) {
                   autocanonizerRef.current?.setDualAlignmentMode?.(mode);
                 }
+              }}
+              vizViewportDirty={vizViewportDirty}
+              onResetViewport={() => {
+                if (playMode === "songsync") {
+                  songsyncRef.current?.resetViewport?.();
+                  return;
+                }
+                vizControllerRef.current?.resetViewport?.();
+              }}
+              threeDCameraMode={visualPreferences.threeDCameraMode ?? "orbit"}
+              onThreeDCameraModeChange={(mode) => {
+                visualsTuningProps.onVisualPreferencesChange({
+                  threeDCameraMode: mode,
+                });
               }}
               action={
                 customAnchorEnabled && playMode === "jukebox" ? (
@@ -4365,6 +4516,19 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
                   autocanonizerOtherDurationSec
                 }
                 songSyncTrackTimes={songSyncTrackTimes}
+                showSeekBar={showNonLinearSeekBar}
+                seekBar={
+                  <VizSeekBar
+                    playMode={playMode}
+                    activeVizIndex={activeVizIndex}
+                    activeMixEnabled={activeMixEnabled}
+                    beats={vizBeats}
+                    lastBranchPoint={vizLastBranchPoint}
+                    trackDurationSec={trackDurationSeconds}
+                    counters={counters}
+                    onSeekBeat={(index) => startFromBeat(index)}
+                  />
+                }
               />
             </div>
             <div className="viz-bottom-right">

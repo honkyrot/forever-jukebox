@@ -52,6 +52,8 @@ export function VizInfo({
   singleVoiceCount,
   autocanonizerOtherDurationSeconds = null,
   songSyncTrackTimes = [],
+  showSeekBar = false,
+  seekBar = null,
 }: {
   vizTitleRef: React.RefCallback<HTMLDivElement>;
   playMode: PlayMode;
@@ -66,6 +68,8 @@ export function VizInfo({
   singleVoiceCount?: AutocanonizerSingleVoiceCount;
   autocanonizerOtherDurationSeconds?: number | null;
   songSyncTrackTimes?: readonly { title: string; color: string; durationSec: number }[];
+  showSeekBar?: boolean;
+  seekBar?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const resolvedSingleVoiceCount: AutocanonizerSingleVoiceCount =
@@ -148,10 +152,11 @@ export function VizInfo({
   return (
     <div className="viz-info">
       <div className="viz-title" id="viz-now-playing" ref={vizTitleRef}></div>
+      {seekBar}
       <div className="viz-meta">
         <span
           id="jukebox-times"
-          className={`autocanonizer-times ${isJukebox ? "" : "is-hidden"}`}
+          className={`autocanonizer-times ${isJukebox && !showSeekBar ? "" : "is-hidden"}`}
         >
           <span id="jukebox-current-time" ref={jukeboxTimeRef}></span>
           <span aria-hidden="true">/</span>

@@ -265,6 +265,79 @@ describe("normalizeSpicyLyrics", () => {
     expect(englishNorm?.hasTransliterations).toBe(false);
   });
 
+  it("parses UploadAttribution for spicy_lyrics, omits missing Maker, ignores non-community sources, and strips unsafe URLs", () => {
+    const community = normalizeSpicyLyrics({
+      Body: {
+        Type: "Line",
+        source: "spicy_lyrics",
+        UploadAttribution: {
+          Uploader: {
+            id: "790942393255329803",
+            username: "spikerko",
+            avatar: "https://cdn.discordapp.com/avatars/790942393255329803/a.webp",
+            url: "https://spicylyrics.org/uid/790942393255329803",
+          },
+          Maker: {
+            id: "816650334255579137",
+            username: "gc",
+            url: "https://spicylyrics.org/uid/816650334255579137",
+          },
+        },
+        Content: [{ Type: "Vocal", Text: "Line", StartTime: 1.0, EndTime: 2.0 }],
+      },
+    });
+    expect(community?.source).toBe("spicy_lyrics");
+    expect(community?.uploadAttribution).toEqual({
+      uploader: {
+        id: "790942393255329803",
+        username: "spikerko",
+        avatar: "https://cdn.discordapp.com/avatars/790942393255329803/a.webp",
+        url: "https://spicylyrics.org/uid/790942393255329803",
+      },
+      maker: {
+        id: "816650334255579137",
+        username: "gc",
+        url: "https://spicylyrics.org/uid/816650334255579137",
+      },
+    });
+
+    const uploaderOnlyUnsafe = normalizeSpicyLyrics({
+      Body: {
+        Type: "Line",
+        source: "spicy_lyrics",
+        UploadAttribution: {
+          Uploader: {
+            username: "creator",
+            url: "javascript:alert(1)",
+            avatar: "data:text/plain,bad",
+          },
+        },
+        Content: [{ Type: "Vocal", Text: "Line", StartTime: 1.0, EndTime: 2.0 }],
+      },
+    });
+    expect(uploaderOnlyUnsafe?.uploadAttribution).toEqual({
+      uploader: {
+        username: "creator",
+      },
+    });
+
+    const appleMusic = normalizeSpicyLyrics({
+      Body: {
+        Type: "Line",
+        source: "apple_music",
+        UploadAttribution: {
+          Uploader: {
+            username: "ignored",
+            url: "https://spicylyrics.org/uid/1",
+          },
+        },
+        Content: [{ Type: "Vocal", Text: "Line", StartTime: 1.0, EndTime: 2.0 }],
+      },
+    });
+    expect(appleMusic?.source).toBe("apple_music");
+    expect(appleMusic?.uploadAttribution).toBeUndefined();
+  });
+
   it("returns null for unknown payloads", () => {
     expect(normalizeSpicyLyrics(null)).toBeNull();
     expect(normalizeSpicyLyrics({ Body: { Type: "Unknown" } })).toBeNull();

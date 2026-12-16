@@ -34,7 +34,11 @@ import type { ThemeName } from "./themeConfig";
 import type { NormalizedLyrics } from "@forever-jukebox/shared/lyrics";
 import type { MaterialSymbolIconName } from "./material-icons";
 import type { LyricsStatus } from "./lyrics";
-import { DEFAULT_VISUALIZATION_INDEX } from "./constants";
+import {
+  DEFAULT_MULTI_TRACK_VISUALIZATION_INDEX,
+  DEFAULT_SONG_SYNC_VISUALIZATION_INDEX,
+  DEFAULT_VISUALIZATION_INDEX,
+} from "./constants";
 import { emptyPlaylist } from "./playlist";
 import { buildSearchParams, pathForTab, pathForTrack } from "./tabs";
 import {
@@ -197,6 +201,7 @@ type ShellSlice = {
   bpmBarDenominator: number;
   bpmBarBeatOffset: number;
   visualPreferences: VisualPreferences;
+  vizViewportDirty: boolean;
   branchLookaheadEnabled: boolean;
   branchLookaheadCount: number;
   playlistLoadBusy: boolean;
@@ -273,6 +278,8 @@ const createUiSlice: Slice<
     | "topSongsTab"
     | "searchTab"
     | "activeVizIndex"
+    | "activeMultiTrackVizIndex"
+    | "activeSongSyncVizIndex"
     | "selectedEdge"
     | "theme"
     | "navigationRequest"
@@ -322,6 +329,7 @@ const createUiSlice: Slice<
     | "bpmBarDenominator"
     | "bpmBarBeatOffset"
     | "visualPreferences"
+    | "vizViewportDirty"
     | "branchLookaheadEnabled"
     | "branchLookaheadCount"
     | "playlistLoadBusy"
@@ -360,6 +368,8 @@ const createUiSlice: Slice<
     topSongsTab: "top",
     searchTab: "search",
     activeVizIndex: DEFAULT_VISUALIZATION_INDEX,
+    activeMultiTrackVizIndex: DEFAULT_MULTI_TRACK_VISUALIZATION_INDEX,
+    activeSongSyncVizIndex: DEFAULT_SONG_SYNC_VISUALIZATION_INDEX,
     selectedEdge: null,
     theme: "dark",
     navigationRequest: null,
@@ -418,6 +428,7 @@ const createUiSlice: Slice<
     bpmBarDenominator: resolveStoredBpmBarDenominator(),
     bpmBarBeatOffset: 0,
     visualPreferences: readStoredVisualPreferences(),
+    vizViewportDirty: false,
     branchLookaheadEnabled: resolveStoredBranchLookaheadEnabled(),
     branchLookaheadCount: resolveStoredBranchLookaheadCount(),
     playlistLoadBusy: false,

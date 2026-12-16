@@ -4,6 +4,7 @@ export type PlaybackCounterValues = {
   beatsPlayed: number;
   listenSeconds: number;
   jukeboxCurrentSeconds: number;
+  jukeboxBeatIndex: number;
   branchChanceText: string;
   bpmText: string;
   bpmTrend: BpmTrend;
@@ -27,6 +28,7 @@ export function createPlaybackCounters(): PlaybackCounters {
     beatsPlayed: 0,
     listenSeconds: 0,
     jukeboxCurrentSeconds: 0,
+    jukeboxBeatIndex: -1,
     branchChanceText: "0%",
     bpmText: "--",
     bpmTrend: null,

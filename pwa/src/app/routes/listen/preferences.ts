@@ -7,13 +7,19 @@ import {
   parseStoredVolumePct,
 } from "@forever-jukebox/shared/audio/volume";
 import {
+  DEFAULT_MULTI_TRACK_VISUALIZATION_INDEX,
+  DEFAULT_SONG_SYNC_VISUALIZATION_INDEX,
   DEFAULT_VISUALIZATION_INDEX,
+  MULTI_TRACK_VISUALIZATION_LABELS,
+  SONG_SYNC_VISUALIZATION_LABELS,
   VISUALIZATION_LABELS,
 } from "@forever-jukebox/shared/constants/visualization";
 
 const CANONIZER_FINISH_STORAGE_KEY = "fj-canonizer-finish";
 const WUB_MACHINE_LOOP_STORAGE_KEY = "fj-wub-machine-loop";
 const VISUALIZATION_STORAGE_KEY = "fj-viz";
+const MULTI_VISUALIZATION_STORAGE_KEY = "fj-multi-viz";
+const SONG_SYNC_VISUALIZATION_STORAGE_KEY = "fj-songsync-viz";
 const ANCHOR_HIGHLIGHT_STORAGE_KEY = "fj-highlight-anchor-branch";
 const BRANCH_STATS_STORAGE_KEY = "fj-branch-stats-enabled";
 const CUSTOM_ANCHOR_STORAGE_KEY = "fj-custom-anchor-enabled";
@@ -41,6 +47,44 @@ export function resolveStoredVisualizationIndex() {
 
 export function storeVisualizationIndex(index: number) {
   safeLocalStorageSet(VISUALIZATION_STORAGE_KEY, String(index));
+}
+
+export function resolveStoredMultiTrackVisualizationIndex() {
+  const raw = safeLocalStorageGet(MULTI_VISUALIZATION_STORAGE_KEY);
+  if (raw !== null) {
+    const parsed = Number.parseInt(raw, 10);
+    if (
+      Number.isFinite(parsed) &&
+      parsed >= 0 &&
+      parsed < MULTI_TRACK_VISUALIZATION_LABELS.length
+    ) {
+      return parsed;
+    }
+  }
+  return DEFAULT_MULTI_TRACK_VISUALIZATION_INDEX;
+}
+
+export function storeMultiTrackVisualizationIndex(index: number) {
+  safeLocalStorageSet(MULTI_VISUALIZATION_STORAGE_KEY, String(index));
+}
+
+export function resolveStoredSongSyncVisualizationIndex() {
+  const raw = safeLocalStorageGet(SONG_SYNC_VISUALIZATION_STORAGE_KEY);
+  if (raw !== null) {
+    const parsed = Number.parseInt(raw, 10);
+    if (
+      Number.isFinite(parsed) &&
+      parsed >= 0 &&
+      parsed < SONG_SYNC_VISUALIZATION_LABELS.length
+    ) {
+      return parsed;
+    }
+  }
+  return DEFAULT_SONG_SYNC_VISUALIZATION_INDEX;
+}
+
+export function storeSongSyncVisualizationIndex(index: number) {
+  safeLocalStorageSet(SONG_SYNC_VISUALIZATION_STORAGE_KEY, String(index));
 }
 
 export function resolveStoredFinishOutSong(): boolean {

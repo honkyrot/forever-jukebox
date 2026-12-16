@@ -11,6 +11,8 @@ const BPM_BAR_ENABLED_KEY = "bpmBarEnabled";
 const VISUAL_EFFECT_MODE_KEY = "visualEffectMode";
 const USE_SQUARE_BEATS_KEY = "useSquareBeats";
 const USE_ALT_SEEK_SHAPE_KEY = "useAltSeekShape";
+const LOCK_2D_VIEWPORT_KEY = "lock2DViewport";
+const THREE_D_CAMERA_MODE_KEY = "threeDCameraMode";
 
 /**
  * Reads persisted Jukebox visualization preferences from localStorage.
@@ -31,6 +33,12 @@ export function storeVisualPreferences(patch: Partial<VisualPreferences>): void 
   }
   if (patch.useAltSeekShape !== undefined) {
     safeLocalStorageSet(USE_ALT_SEEK_SHAPE_KEY, String(patch.useAltSeekShape));
+  }
+  if (patch.lock2DViewport !== undefined) {
+    safeLocalStorageSet(LOCK_2D_VIEWPORT_KEY, String(patch.lock2DViewport));
+  }
+  if (patch.threeDCameraMode !== undefined) {
+    safeLocalStorageSet(THREE_D_CAMERA_MODE_KEY, patch.threeDCameraMode);
   }
 }
 

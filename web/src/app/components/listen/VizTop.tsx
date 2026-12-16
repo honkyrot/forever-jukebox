@@ -2,9 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import {
 	CANONIZER_FINISH_KEY,
 	MULTI_TRACK_VISUALIZATION_DESCRIPTION,
+	MULTI_TRACK_VISUALIZATION_LABELS,
+	SONG_SYNC_VISUALIZATION_LABELS,
 	VISUALIZATION_LABELS,
 	WUB_MACHINE_LOOP_KEY,
+	getMultiTrackVisualizationDescription,
+	getMultiTrackVisualizationDimension,
+	getSongSyncVisualizationDescription,
 	getVisualizationDescription,
+	getVisualizationDimension,
+	isThreeDMultiTrackVisualization,
+	isThreeDVisualization,
 } from "../../constants";
 import { trackEvent } from "../../analytics";
 import { getAppContext } from "../../runtime";
@@ -35,12 +43,17 @@ import {
 	AUTOCANONIZER_RED_COLOR,
 	AUTOCANONIZER_VIOLET_COLOR,
 } from "@forever-jukebox/shared/autocanonizer/AutocanonizerViz";
+import type { ThreeDCameraMode } from "@forever-jukebox/shared/viz/JukeboxViz";
 import { useAppStore } from "../../store";
 import {
+	resetVisualizationViewport,
+	setActiveMultiTrackVisualization,
+	setActiveSongSyncVisualization,
 	setActiveVisualization,
 	setCanonizerFinish,
 	setPlayMode,
 	setWubMachineLoop,
+	updateVisualPreferences,
 } from "../../playback-ui";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -111,6 +124,28 @@ function getVisualizationSelectEntries(count: number, t: TFunction) {
 	);
 }
 
+function getMultiTrackVisualizationSelectEntries(count: number) {
+	return Array.from({ length: count }, (_, index) => ({
+		index,
+		label:
+			MULTI_TRACK_VISUALIZATION_LABELS[index] ??
+			`Multi-Song ${index + 1}`,
+	})).sort((a, b) =>
+		a.label.localeCompare(b.label, undefined, { sensitivity: "base" }),
+	);
+}
+
+function getSongSyncVisualizationSelectEntries(count: number) {
+	return Array.from({ length: count }, (_, index) => ({
+		index,
+		label:
+			SONG_SYNC_VISUALIZATION_LABELS[index] ??
+			`Song Sync ${index + 1}`,
+	})).sort((a, b) =>
+		a.label.localeCompare(b.label, undefined, { sensitivity: "base" }),
+	);
+}
+
 // The viz-top controls: play-mode select, visualization select, the
 // autocanonizer finish-out checkbox and the Wub Machine loop checkbox. Rendered into the .viz-top container.
 // The custom anchor toolbar replaces them while it is open.
@@ -118,6 +153,12 @@ export function VizTop() {
 	const { t } = useTranslation();
 	const playMode = useAppStore((s) => s.playMode);
 	const activeVizIndex = useAppStore((s) => s.activeVizIndex);
+	const activeMultiTrackVizIndex = useAppStore(
+		(s) => s.activeMultiTrackVizIndex,
+	);
+	const activeSongSyncVizIndex = useAppStore(
+		(s) => s.activeSongSyncVizIndex,
+	);
 	const audioLoaded = useAppStore((s) => s.audioLoaded);
 	const analysisLoaded = useAppStore((s) => s.analysisLoaded);
 	const audioModePreparing = useAppStore((s) => s.audioModePreparing);
@@ -158,6 +199,10 @@ export function VizTop() {
   const appConfig = useAppStore((s) => s.appConfig);
   const lyricsKaraokeEnabled = useAppStore((s) => s.lyricsKaraokeEnabled);
   const lyricsPanelOpen = useAppStore((s) => s.lyricsPanelOpen);
+  const vizViewportDirty = useAppStore((s) => s.vizViewportDirty);
+  const threeDCameraMode = useAppStore(
+    (s) => s.visualPreferences.threeDCameraMode ?? "orbit",
+  );
   const activeMixEnabled = isCanonizer
     ? autocanonizerMixEnabled
     : multiTrackEnabled;
@@ -174,14 +219,47 @@ export function VizTop() {
 		playMode !== "jukebox";
 	// On the very first render the controllers are not constructed yet (the
 	// ref handoff happens at commit); fall back to the static label count.
+	const isMultiTrackJukebox = playMode === "jukebox" && multiTrackEnabled;
 	const entries = getVisualizationSelectEntries(
 		getAppContext().jukebox?.getCount() ?? VISUALIZATION_LABELS.length,
 		t,
 	);
-	const vizDescription = multiTrackEnabled
-		? MULTI_TRACK_VISUALIZATION_DESCRIPTION
-		: getVisualizationDescription(activeVizIndex);
-	const vizKey = `${activeVizIndex}:${multiTrackEnabled}`;
+	const entries2D = entries.filter(
+		(entry) => getVisualizationDimension(entry.index) === "2D",
+	);
+	const entries3D = entries.filter(
+		(entry) => getVisualizationDimension(entry.index) === "3D",
+	);
+	const multiEntries = getMultiTrackVisualizationSelectEntries(
+		getAppContext().jukebox?.getMultiTrackCount?.() ??
+			MULTI_TRACK_VISUALIZATION_LABELS.length,
+	);
+	const multiEntries2D = multiEntries.filter(
+		(entry) => getMultiTrackVisualizationDimension(entry.index) === "2D",
+	);
+	const multiEntries3D = multiEntries.filter(
+		(entry) => getMultiTrackVisualizationDimension(entry.index) === "3D",
+	);
+	const songSyncEntries = getSongSyncVisualizationSelectEntries(
+		getAppContext().songsync?.getVizCount?.() ??
+			SONG_SYNC_VISUALIZATION_LABELS.length,
+	);
+	const isActiveThreeD = isMultiTrackJukebox
+		? isThreeDMultiTrackVisualization(activeMultiTrackVizIndex)
+		: !multiTrackEnabled && isThreeDVisualization(activeVizIndex);
+	const vizDescription = isSongSync
+		? getSongSyncVisualizationDescription(activeSongSyncVizIndex)
+		: isMultiTrackJukebox
+			? (getMultiTrackVisualizationDescription(activeMultiTrackVizIndex) ??
+				MULTI_TRACK_VISUALIZATION_DESCRIPTION)
+			: multiTrackEnabled
+				? MULTI_TRACK_VISUALIZATION_DESCRIPTION
+				: getVisualizationDescription(activeVizIndex);
+	const vizKey = isSongSync
+		? `songsync:${activeSongSyncVizIndex}`
+		: isMultiTrackJukebox
+			? `multi:${activeMultiTrackVizIndex}`
+			: `${activeVizIndex}:${multiTrackEnabled}`;
 	const prevVizKeyRef = useRef(vizKey);
 	const [descriptionVisible, setDescriptionVisible] = useState(false);
 
@@ -191,7 +269,10 @@ export function VizTop() {
 			return;
 		}
 		prevVizKeyRef.current = vizKey;
-		if (playMode !== "jukebox" || !(audioLoaded && analysisLoaded)) {
+		if (
+			(playMode !== "jukebox" && playMode !== "songsync") ||
+			(playMode === "jukebox" && !(audioLoaded && analysisLoaded))
+		) {
 			setDescriptionVisible(false);
 			return;
 		}
@@ -539,36 +620,39 @@ export function VizTop() {
 				) : null}
 			</div>
 			<div className="viz-controls">
-				<label className="viz-select-group" htmlFor="viz-select">
+				{((playMode === "jukebox" && audioLoaded && analysisLoaded) ||
+					isSongSync) &&
+				vizViewportDirty ? (
+					<button
+						type="button"
+						id="viz-reset-view"
+						className="custom-anchor-button viz-reset-view-button"
+						title="Reset zoom, pan, and camera"
+						onClick={resetVisualizationViewport}
+					>
+						Reset View
+					</button>
+				) : null}
+				{playMode === "jukebox" &&
+				audioLoaded &&
+				analysisLoaded &&
+				isActiveThreeD ? (
 					<span className="viz-select-wrap">
 						<select
-							id="viz-select"
-							className="viz-select"
-							aria-label={t("playback.visualization")}
-							aria-describedby={vizDescription ? "viz-description" : undefined}
-							disabled={vizSelectDisabled}
-							value={String(activeVizIndex)}
-							onChange={(event) => {
-								const idx = Number(event.target.value);
-								if (Number.isFinite(idx)) {
-									// Report the label, not the index: reordering the label list
-									// would otherwise silently remap historical data.
-									trackEvent("select_viz", {
-										viz: VISUALIZATION_LABELS[idx] ?? String(idx),
-									});
-									setActiveVisualization(idx);
-								}
-							}}
+							id="viz-3d-camera-select"
+							className="viz-select viz-camera-select"
+							aria-label="3D camera mode"
+							title="3D camera mode"
+							value={threeDCameraMode}
+							onChange={(event) =>
+								updateVisualPreferences({
+									threeDCameraMode: event.target.value as ThreeDCameraMode,
+								})
+							}
 						>
-							{entries.map((entry) => (
-								<option
-									key={entry.index}
-									value={String(entry.index)}
-									title={getVisualizationDescription(entry.index) ?? undefined}
-								>
-									{entry.label}
-								</option>
-							))}
+							<option value="orbit">Orbit</option>
+							<option value="follow">Focus</option>
+							<option value="still">Still</option>
 						</select>
 						<span
 							className="material-symbols-outlined viz-select-arrow"
@@ -577,24 +661,218 @@ export function VizTop() {
 							arrow_drop_down
 						</span>
 					</span>
-					{playMode === "jukebox" &&
-					audioLoaded &&
-					analysisLoaded &&
-					vizDescription ? (
-						<span
-							id="viz-description"
-							role="tooltip"
-							className={
-								descriptionVisible
-									? "viz-description is-visible"
-									: "viz-description"
-							}
-							aria-live="polite"
-						>
-							{vizDescription}
+				) : null}
+				{isSongSync ? (
+					<label
+						className="viz-select-group"
+						htmlFor="songsync-viz-select"
+					>
+						<span className="viz-select-wrap">
+							<select
+								id="songsync-viz-select"
+								className="viz-select"
+								aria-label="Song Sync visualization"
+								aria-describedby={vizDescription ? "viz-description" : undefined}
+								value={String(activeSongSyncVizIndex)}
+								onChange={(event) => {
+									const idx = Number(event.target.value);
+									if (Number.isFinite(idx)) {
+										trackEvent("select_songsync_viz", {
+											viz:
+												SONG_SYNC_VISUALIZATION_LABELS[idx] ?? String(idx),
+										});
+										setActiveSongSyncVisualization(idx);
+									}
+								}}
+							>
+								{songSyncEntries.map((entry) => (
+									<option
+										key={entry.index}
+										value={String(entry.index)}
+										title={
+											getSongSyncVisualizationDescription(entry.index) ??
+											undefined
+										}
+									>
+										{entry.label}
+									</option>
+								))}
+							</select>
+							<span
+								className="material-symbols-outlined viz-select-arrow"
+								aria-hidden="true"
+							>
+								arrow_drop_down
+							</span>
 						</span>
-					) : null}
-				</label>
+						{vizDescription ? (
+							<span
+								id="viz-description"
+								role="tooltip"
+								className={
+									descriptionVisible
+										? "viz-description is-visible"
+										: "viz-description"
+								}
+								aria-live="polite"
+							>
+								{vizDescription}
+							</span>
+						) : null}
+					</label>
+				) : isMultiTrackJukebox ? (
+					<label
+						className="viz-select-group"
+						htmlFor="multi-track-viz-select"
+					>
+						<span className="viz-select-wrap">
+							<select
+								id="multi-track-viz-select"
+								className="viz-select"
+								aria-label="Multi-song visualization"
+								aria-describedby={vizDescription ? "viz-description" : undefined}
+								disabled={vizSelectDisabled}
+								value={String(activeMultiTrackVizIndex)}
+								onChange={(event) => {
+									const idx = Number(event.target.value);
+									if (Number.isFinite(idx)) {
+										trackEvent("select_multi_viz", {
+											viz:
+												MULTI_TRACK_VISUALIZATION_LABELS[idx] ?? String(idx),
+										});
+										setActiveMultiTrackVisualization(idx);
+									}
+								}}
+							>
+								<optgroup label="2D">
+									{multiEntries2D.map((entry) => (
+										<option
+											key={entry.index}
+											value={String(entry.index)}
+											title={
+												getMultiTrackVisualizationDescription(entry.index) ??
+												undefined
+											}
+										>
+											{entry.label}
+										</option>
+									))}
+								</optgroup>
+								{multiEntries3D.length > 0 ? (
+									<optgroup label="3D">
+										{multiEntries3D.map((entry) => (
+											<option
+												key={entry.index}
+												value={String(entry.index)}
+												title={
+													getMultiTrackVisualizationDescription(entry.index) ??
+													undefined
+												}
+											>
+												{entry.label}
+											</option>
+										))}
+									</optgroup>
+								) : null}
+							</select>
+							<span
+								className="material-symbols-outlined viz-select-arrow"
+								aria-hidden="true"
+							>
+								arrow_drop_down
+							</span>
+						</span>
+						{playMode === "jukebox" &&
+						audioLoaded &&
+						analysisLoaded &&
+						vizDescription ? (
+							<span
+								id="viz-description"
+								role="tooltip"
+								className={
+									descriptionVisible
+										? "viz-description is-visible"
+										: "viz-description"
+								}
+								aria-live="polite"
+							>
+								{vizDescription}
+							</span>
+						) : null}
+					</label>
+				) : (
+					<label className="viz-select-group" htmlFor="viz-select">
+						<span className="viz-select-wrap">
+							<select
+								id="viz-select"
+								className="viz-select"
+								aria-label={t("playback.visualization")}
+								aria-describedby={vizDescription ? "viz-description" : undefined}
+								disabled={vizSelectDisabled}
+								value={String(activeVizIndex)}
+								onChange={(event) => {
+									const idx = Number(event.target.value);
+									if (Number.isFinite(idx)) {
+										// Report the label, not the index: reordering the label list
+										// would otherwise silently remap historical data.
+										trackEvent("select_viz", {
+											viz: VISUALIZATION_LABELS[idx] ?? String(idx),
+										});
+										setActiveVisualization(idx);
+									}
+								}}
+							>
+								<optgroup label="2D">
+									{entries2D.map((entry) => (
+										<option
+											key={entry.index}
+											value={String(entry.index)}
+											title={getVisualizationDescription(entry.index) ?? undefined}
+										>
+											{entry.label}
+										</option>
+									))}
+								</optgroup>
+								{entries3D.length > 0 ? (
+									<optgroup label="3D">
+										{entries3D.map((entry) => (
+											<option
+												key={entry.index}
+												value={String(entry.index)}
+												title={getVisualizationDescription(entry.index) ?? undefined}
+											>
+												{entry.label}
+											</option>
+										))}
+									</optgroup>
+								) : null}
+							</select>
+							<span
+								className="material-symbols-outlined viz-select-arrow"
+								aria-hidden="true"
+							>
+								arrow_drop_down
+							</span>
+						</span>
+						{playMode === "jukebox" &&
+						audioLoaded &&
+						analysisLoaded &&
+						vizDescription ? (
+							<span
+								id="viz-description"
+								role="tooltip"
+								className={
+									descriptionVisible
+										? "viz-description is-visible"
+										: "viz-description"
+								}
+								aria-live="polite"
+							>
+								{vizDescription}
+							</span>
+						) : null}
+					</label>
+				)}
 			</div>
 			<label className="canonizer-finish">
 				<input

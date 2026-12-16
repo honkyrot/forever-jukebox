@@ -5,9 +5,17 @@ import {
 } from "./playback/custom-anchor";
 import type { Edge } from "@forever-jukebox/shared/types";
 import {
+  persistVisualPreferences,
+  type VisualPreferences,
+} from "@forever-jukebox/shared/viz/JukeboxViz";
+import {
   CANONIZER_FINISH_KEY,
+  MULTI_VIZ_STORAGE_KEY,
+  SONG_SYNC_VIZ_STORAGE_KEY,
+  SONG_SYNC_VISUALIZATION_LABELS,
   VIZ_STORAGE_KEY,
   WUB_MACHINE_LOOP_KEY,
+  multiTrackVisualizationSeparatesPairedEdges,
   visualizationSeparatesPairedEdges,
 } from "./constants";
 import { trackEvent, trackModeEnabled } from "./analytics";
@@ -46,6 +54,7 @@ import {
 } from "./playback/status-ui";
 import {
   advancePlaylistOnAutocanonizerEnded,
+  getAppContext,
   getAttachedAppContext,
 } from "./runtime";
 import { getCurrentTrackId, useAppStore } from "./store";
@@ -252,6 +261,20 @@ export function initializePlayback(): void {
         setActiveVisualization(parsed);
       }
     }
+    const storedMultiViz = localStorage.getItem(MULTI_VIZ_STORAGE_KEY);
+    if (storedMultiViz) {
+      const parsedMulti = Number.parseInt(storedMultiViz, 10);
+      if (Number.isFinite(parsedMulti)) {
+        setActiveMultiTrackVisualization(parsedMulti);
+      }
+    }
+    const storedSongSyncViz = localStorage.getItem(SONG_SYNC_VIZ_STORAGE_KEY);
+    if (storedSongSyncViz) {
+      const parsedSongSync = Number.parseInt(storedSongSyncViz, 10);
+      if (Number.isFinite(parsedSongSync)) {
+        setActiveSongSyncVisualization(parsedSongSync);
+      }
+    }
     const storedCanonizerFinish = localStorage.getItem(CANONIZER_FINISH_KEY);
     const finishOutSong = storedCanonizerFinish === "true";
     autocanonizer.setFinishOutSong(finishOutSong);
@@ -450,6 +473,15 @@ export function initializePlayback(): void {
           highlightJump && typeof engineState.lastJumpToIndex === "number"
             ? engineState.lastJumpToIndex
             : engineState.currentBeatIndex;
+        const isPlaying =
+          typeof context.player.isPlaying === "function"
+            ? context.player.isPlaying()
+            : useAppStore.getState().isRunning;
+        jukebox.setPlaybackMotion?.({
+          playing: isPlaying,
+          currentTime: context.player.getCurrentTime() || 0,
+          playbackRate: context.player.getPlaybackRate?.() ?? 1,
+        });
         jukebox.update(jumpTo, highlightJump, jumpFrom);
         if (jumpTo !== engineState.currentBeatIndex) {
           jukebox.update(engineState.currentBeatIndex, false, jumpTo);
@@ -538,8 +570,12 @@ export function setWubMachineLoop(checked: boolean): void {
       // In layouts that draw a twin pair as one arc, a click may have
       // grabbed the forward one; in layouts that draw the two directions
       // apart, a forward selection is deliberate and gets no redirect.
-      const { activeVizIndex, vizData } = useAppStore.getState();
-      const twin = visualizationSeparatesPairedEdges(activeVizIndex)
+      const { activeVizIndex, activeMultiTrackVizIndex, multiTrackEnabled, vizData } =
+        useAppStore.getState();
+      const separatesPaired = multiTrackEnabled
+        ? multiTrackVisualizationSeparatesPairedEdges(activeMultiTrackVizIndex)
+        : visualizationSeparatesPairedEdges(activeVizIndex);
+      const twin = separatesPaired
         ? null
         : findBackwardTwin(vizData?.edges ?? [], edge);
       if (!twin) {
@@ -790,6 +826,14 @@ export function handleBeatSelect(index: number): void {
       trackDurationSec: durationSec,
     });
     jukebox.update(index, true, null);
+    jukebox.setPlaybackMotion?.({
+      playing:
+        typeof context.player.isPlaying === "function"
+          ? context.player.isPlaying()
+          : useAppStore.getState().isRunning,
+      currentTime: beat.start,
+      playbackRate: context.player.getPlaybackRate?.() ?? 1,
+    });
   }
 
 export function handleEdgeSelect(edge: Edge | null): void {
@@ -862,10 +906,90 @@ export function setActiveVisualization(index: number): void {
     if (index === useAppStore.getState().activeVizIndex) {
       return;
     }
-    useAppStore.setState({ activeVizIndex: index });
+    useAppStore.setState({ activeVizIndex: index, vizViewportDirty: false });
     jukebox.setActiveIndex(index);
     localStorage.setItem(VIZ_STORAGE_KEY, String(useAppStore.getState().activeVizIndex));
   }
+
+/**
+ * Updates and persists the selected multi-song visualization index without modifying
+ * the single-song `activeVizIndex` preference.
+ */
+export function setActiveMultiTrackVisualization(index: number): void {
+    const context = getAttachedAppContext();
+    if (!context) {
+      return;
+    }
+    const { jukebox } = context;
+    const count = jukebox.getMultiTrackCount?.() ?? 0;
+    if (index < 0 || index >= count) {
+      return;
+    }
+    if (index === useAppStore.getState().activeMultiTrackVizIndex) {
+      return;
+    }
+    useAppStore.setState({ activeMultiTrackVizIndex: index, vizViewportDirty: false });
+    jukebox.setActiveMultiTrackIndex?.(index);
+    localStorage.setItem(
+      MULTI_VIZ_STORAGE_KEY,
+      String(useAppStore.getState().activeMultiTrackVizIndex),
+    );
+  }
+
+/**
+ * Updates and persists the selected Song Sync visualization index independently
+ * from the Jukebox single-song and multi-song dropdowns.
+ */
+export function setActiveSongSyncVisualization(index: number): void {
+    const context = getAttachedAppContext();
+    if (!context) {
+      return;
+    }
+    const { songsync } = context;
+    const count =
+      songsync?.getVizCount?.() ?? SONG_SYNC_VISUALIZATION_LABELS.length;
+    if (index < 0 || index >= count) {
+      return;
+    }
+    if (index === useAppStore.getState().activeSongSyncVizIndex) {
+      return;
+    }
+    useAppStore.setState({ activeSongSyncVizIndex: index, vizViewportDirty: false });
+    songsync?.setActiveVizIndex?.(index);
+    localStorage.setItem(
+      SONG_SYNC_VIZ_STORAGE_KEY,
+      String(useAppStore.getState().activeSongSyncVizIndex),
+    );
+  }
+
+/**
+ * Updates and persists visual preferences (including 2D lock and 3D camera mode)
+ * and syncs them with the active Jukebox and Song Sync visualizers.
+ */
+export function updateVisualPreferences(
+  patch: Partial<VisualPreferences>,
+): void {
+  const current = useAppStore.getState().visualPreferences;
+  const next: VisualPreferences = {
+    ...current,
+    ...patch,
+  };
+  persistVisualPreferences(patch);
+  useAppStore.setState({ visualPreferences: next });
+  getAppContext().jukebox?.setVisualPreferences(next);
+  getAppContext().songsync?.setLock2DViewport?.(Boolean(next.lock2DViewport));
+}
+
+/**
+ * Resets zoom, pan, and 3D camera orientation on the active visualizer.
+ */
+export function resetVisualizationViewport(): void {
+  if (useAppStore.getState().playMode === "songsync") {
+    getAppContext().songsync?.resetViewport?.();
+    return;
+  }
+  getAppContext().jukebox?.resetViewport();
+}
 
   function getPlayModeFromUrl(): PlayMode {
     const mode = new URLSearchParams(window.location.search).get("mode");
@@ -896,6 +1020,7 @@ export function setPlayMode(mode: PlayMode): void {
     cancelWubMachineRender();
     useAppStore.setState({
       playMode: mode,
+      vizViewportDirty: false,
       autocanonizerMainSeconds: 0,
       autocanonizerOtherSeconds: 0,
       autocanonizerPinkSeconds: 0,

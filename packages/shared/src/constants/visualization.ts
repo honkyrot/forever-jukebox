@@ -23,12 +23,18 @@ export const VISUALIZATION_LABELS = [
   "Rose",
   "Matrix",
   "Soundscape",
-  "Time-Lag",
   "Horizon",
   "Fingerprint",
   "Constellation",
   "Tapestry",
   "Metro",
+  "Helix",
+  "Globe",
+  "Torus",
+  "Ridge",
+  "Orrery",
+  "Highway",
+  "River",
 ] as const;
 
 export const DEFAULT_VISUALIZATION_INDEX = Math.max(
@@ -37,6 +43,30 @@ export const DEFAULT_VISUALIZATION_INDEX = Math.max(
 );
 
 type VisualizationLabel = (typeof VISUALIZATION_LABELS)[number];
+export type VisualizationDimension = "2D" | "3D";
+
+export const THREE_D_VISUALIZATIONS: ReadonlySet<VisualizationLabel> = new Set([
+  "Helix",
+  "Globe",
+  "Torus",
+  "Ridge",
+  "Orrery",
+]);
+
+export const NON_LINEAR_VISUALIZATIONS: ReadonlySet<VisualizationLabel> = new Set([
+  "Galaxy",
+  "Random",
+  "Rose",
+  "Soundscape",
+  "Fingerprint",
+  "Constellation",
+  "Helix",
+  "Globe",
+  "Torus",
+  "Orrery",
+  "Highway",
+  "River",
+]);
 
 export const VISUALIZATION_DESCRIPTIONS: Record<VisualizationLabel, string> = {
   Arc: "Timeline with forward jumps arcing above and backward loops below.",
@@ -51,16 +81,184 @@ export const VISUALIZATION_DESCRIPTIONS: Record<VisualizationLabel, string> = {
   Rose: "Beats traced along a five-petal polar rose curve.",
   Matrix: "Self-similarity heatmap with diagonal timeline and off-diagonal jump cells.",
   Soundscape: "2D acoustic map clustering beats by chroma and timbre similarity.",
-  "Time-Lag": "Recurrence ribbon plotting song time against signed jump lag.",
   Horizon: "Loudness and brightness elevation terrain with sky and reflection arcs.",
   Fingerprint: "Spring-folded timeline pulled together at matching jump points—green starts, red ends.",
   Constellation: "Circle-of-Fifths harmonic wheel placing beats by pitch centroid.",
   Tapestry: "Measure-aligned phrase grid stacking downbeats and repeated bars vertically.",
   Metro: "Section transit map with colored lines, ringed interchange stops, and transfer arcs.",
+  Helix: "3D loudness-modulated corkscrew tunnel—drag to orbit the camera.",
+  Globe: "3D harmonic sphere mapping pitch and energy with orbital jump arcs—drag to orbit.",
+  Torus: "3D torus winding bars around the tube and song progress around the ring—drag to orbit.",
+  Ridge: "3D isometric energy waterfall with wireframe ridges and elevated jump bridges—drag to orbit.",
+  Orrery: "3D harmonic solar system with section planets and moon-ring beats—drag to orbit.",
+  Highway: "Perspective rhythm highway scrolling approaching beats and splitting branch forks.",
+  River: "Live river delta whose braided channels glow and widen along replayed paths.",
 };
 
 export const MULTI_TRACK_VISUALIZATION_DESCRIPTION =
   "Stacked song lanes showing cross-track jump bridges.";
+
+export const SONG_SYNC_VISUALIZATION_LABELS = [
+  "Lanes",
+  "Multi-Highway",
+  "Sync Rings",
+  "DTW Warp",
+  "Energy Horizons",
+] as const;
+
+export const DEFAULT_SONG_SYNC_VISUALIZATION_INDEX = 0;
+
+type SongSyncVisualizationLabel =
+  (typeof SONG_SYNC_VISUALIZATION_LABELS)[number];
+
+export const SONG_SYNC_VISUALIZATION_DESCRIPTIONS: Record<
+  SongSyncVisualizationLabel,
+  string
+> = {
+  Lanes:
+    "Proportional horizontal timelines with DTW alignment guides and live sync connectors.",
+  "Multi-Highway":
+    "Rock Band-style side-by-side highways scrolling smoothly so every active song hits in sync.",
+  "Sync Rings":
+    "Concentric circular track rings with sweeping cursors and glowing radial sync tethers.",
+  "DTW Warp":
+    "Dynamic Time Warping alignment map showing tempo drift, skipped sections, and live warp progress.",
+  "Energy Horizons":
+    "Layered loudness and brightness terrain silhouettes pulsing live across synced tracks.",
+};
+
+/**
+ * Returns the concise UI description for the Song Sync visualization at `index`,
+ * or `null` when out of range.
+ */
+export function getSongSyncVisualizationDescription(
+  index: number,
+): string | null {
+  const label = SONG_SYNC_VISUALIZATION_LABELS[index];
+  return label !== undefined ? SONG_SYNC_VISUALIZATION_DESCRIPTIONS[label] : null;
+}
+
+export const MULTI_TRACK_VISUALIZATION_LABELS = [
+  "Lanes",
+  "Turntables",
+  "Chord Wheel",
+  "Matrix",
+  "Highway",
+  "Orrery",
+  "Acoustic Cloud",
+  "Multi-Highway",
+] as const;
+
+export const DEFAULT_MULTI_TRACK_VISUALIZATION_INDEX = 0;
+
+type MultiTrackVisualizationLabel =
+  (typeof MULTI_TRACK_VISUALIZATION_LABELS)[number];
+
+export const MULTI_TRACK_THREE_D_VISUALIZATIONS: ReadonlySet<MultiTrackVisualizationLabel> =
+  new Set(["Orrery", "Acoustic Cloud"]);
+
+export const MULTI_TRACK_NON_LINEAR_VISUALIZATIONS: ReadonlySet<MultiTrackVisualizationLabel> =
+  new Set([
+    "Turntables",
+    "Chord Wheel",
+    "Highway",
+    "Orrery",
+    "Acoustic Cloud",
+    "Multi-Highway",
+  ]);
+
+export const MULTI_TRACK_VISUALIZATION_DESCRIPTIONS: Record<
+  MultiTrackVisualizationLabel,
+  string
+> = {
+  Lanes: MULTI_TRACK_VISUALIZATION_DESCRIPTION,
+  Turntables:
+    "Clean concentric-ring vinyl platters per song with internal loops and cross-deck jump bridges.",
+  "Chord Wheel":
+    "Circos ring partitioning each song into an arc slice with cross-track interior chords.",
+  Matrix:
+    "Cross-song self-similarity heatmap highlighting matching off-diagonal quadrants.",
+  Highway:
+    "Smooth scrolling rhythm highway shifting colors per song with tagged cross-song forks.",
+  Orrery:
+    "3D multi-star galaxy where each song is its own solar system linked by hyperspace jumps—drag to orbit.",
+  "Acoustic Cloud":
+    "3D shared chroma and timbre space showing where mixed songs acoustically overlap—drag to orbit.",
+  "Multi-Highway":
+    "Rock Band-style side-by-side song highways scrolling in parallel with cross-deck jump bridges.",
+};
+
+/**
+ * Returns `true` when the multi-song visualization at `index` is a 3D perspective layout.
+ */
+export function isThreeDMultiTrackVisualization(index: number): boolean {
+  const label = MULTI_TRACK_VISUALIZATION_LABELS[index];
+  return label !== undefined && MULTI_TRACK_THREE_D_VISUALIZATIONS.has(label);
+}
+
+/**
+ * Returns `"3D"` for 3D multi-song visualizations or `"2D"` otherwise.
+ */
+export function getMultiTrackVisualizationDimension(
+  index: number,
+): VisualizationDimension {
+  return isThreeDMultiTrackVisualization(index) ? "3D" : "2D";
+}
+
+/**
+ * Returns the concise UI description for the multi-song visualization at `index`,
+ * or `null` when out of range.
+ */
+export function getMultiTrackVisualizationDescription(
+  index: number,
+): string | null {
+  const label = MULTI_TRACK_VISUALIZATION_LABELS[index];
+  return label !== undefined
+    ? MULTI_TRACK_VISUALIZATION_DESCRIPTIONS[label]
+    : null;
+}
+
+const MULTI_TRACK_SEPARATES_PAIRED_EDGES: ReadonlySet<MultiTrackVisualizationLabel> =
+  new Set(["Matrix", "Lanes"]);
+
+/**
+ * Returns `true` when the multi-song visualization draws forward and backward
+ * branches between the same beats apart.
+ */
+export function multiTrackVisualizationSeparatesPairedEdges(
+  index: number,
+): boolean {
+  const label = MULTI_TRACK_VISUALIZATION_LABELS[index];
+  return (
+    label !== undefined && MULTI_TRACK_SEPARATES_PAIRED_EDGES.has(label)
+  );
+}
+
+/**
+ * Returns `true` when the visualization at `index` is a 3D perspective layout.
+ */
+export function isThreeDVisualization(index: number): boolean {
+  const label = VISUALIZATION_LABELS[index];
+  return label !== undefined && THREE_D_VISUALIZATIONS.has(label);
+}
+
+/**
+ * Returns `true` when the visualization at `index` has a non-linear beat layout
+ * that benefits from a linear timeline seek bar.
+ */
+export function isNonLinearVisualization(index: number): boolean {
+  const label = VISUALIZATION_LABELS[index];
+  return label !== undefined && NON_LINEAR_VISUALIZATIONS.has(label);
+}
+
+/**
+ * Returns `"3D"` for 3D visualizations or `"2D"` for all 2D/fallback layouts.
+ */
+export function getVisualizationDimension(
+  index: number,
+): VisualizationDimension {
+  return isThreeDVisualization(index) ? "3D" : "2D";
+}
 
 /**
  * Returns the concise UI description for the visualization at `index`, or `null` when out of range.
@@ -77,10 +275,10 @@ export function getVisualizationDescription(index: number): string | null {
 const SEPARATES_PAIRED_EDGES: ReadonlySet<VisualizationLabel> = new Set([
   "Arc",
   "Matrix",
-  "Time-Lag",
   "Horizon",
   "Tapestry",
   "Metro",
+  "Ridge",
 ]);
 
 export function visualizationSeparatesPairedEdges(index: number): boolean {

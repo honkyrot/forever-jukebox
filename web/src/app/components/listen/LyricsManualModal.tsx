@@ -468,6 +468,10 @@ export function LyricsManualModal() {
           </div>
         ) : null}
       </div>
+      <div>
+        <p> Disclaimer: The lyrics provided through this are pulled from Spicy Lyrics and are not guaranteed to be accurate or complete. Please verify the lyrics before using them. </p>
+        <p> Furthermore, the API key provided by me may not work in the near future unless an API key is provided. See Spicy Lyrics community news.</p>
+      </div>
     </Modal>
   );
 }

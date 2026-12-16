@@ -2,6 +2,7 @@ import type { Edge, PredictedJump } from "../engine/types";
 import {
   JukeboxViz,
   type AnchorEditState,
+  type PlaybackMotionState,
   type VisualPreferences,
 } from "./JukeboxViz";
 
@@ -16,8 +17,22 @@ export class JukeboxController {
     return this.viz.getCount();
   }
 
+  /**
+   * Returns the total number of dedicated multi-song visualization layouts.
+   */
+  getMultiTrackCount() {
+    return this.viz.getMultiTrackCount();
+  }
+
   setActiveIndex(index: number) {
     this.viz.setActiveIndex(index);
+  }
+
+  /**
+   * Selects the active multi-song visualization layout index.
+   */
+  setActiveMultiTrackIndex(index: number) {
+    this.viz.setActiveMultiTrackIndex(index);
   }
 
   setVisible(visible: boolean) {
@@ -50,6 +65,13 @@ export class JukeboxController {
 
   update(index: number, animate: boolean, previousIndex: number | null) {
     this.viz.update(index, animate, previousIndex);
+  }
+
+  /**
+   * Forwards continuous audio playback time and rate for smooth overlay scrolling.
+   */
+  setPlaybackMotion(state: PlaybackMotionState) {
+    this.viz.setPlaybackMotion(state);
   }
 
   reset() {
@@ -93,5 +115,19 @@ export class JukeboxController {
 
   setOnAnchorEditCommit(handler: (state: AnchorEditState) => void) {
     this.viz.setOnAnchorEditCommit(handler);
+  }
+
+  /**
+   * Registers a callback notified when the active visualization's viewport is modified or reset.
+   */
+  setOnViewportChange(handler: ((dirty: boolean) => void) | null) {
+    this.viz.setOnViewportChange(handler);
+  }
+
+  /**
+   * Resets zoom, pan, and 3D camera orientation back to defaults.
+   */
+  resetViewport() {
+    this.viz.resetViewport();
   }
 }

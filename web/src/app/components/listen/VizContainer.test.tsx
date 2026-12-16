@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
 import { act, cleanup, render } from "@testing-library/react";
+import { VISUALIZATION_LABELS } from "../../constants";
 import { useAppStore } from "../../store";
 import { VizContainer } from "./VizContainer";
 
@@ -464,5 +465,53 @@ describe("VizContainer", () => {
       useAppStore.setState({ autocanonizerSingleVoiceCount: 4 });
     });
     expect(h.autocanonizer.resizeNow).toHaveBeenCalledTimes(4);
+  });
+
+  it("mounts VizSeekBar inside .viz-info and hides #jukebox-times for non-linear visualizations", () => {
+    act(() => {
+      useAppStore.setState({
+        audioLoaded: true,
+        analysisLoaded: true,
+        playMode: "jukebox",
+        multiTrackEnabled: false,
+        activeVizIndex: VISUALIZATION_LABELS.indexOf("Classic"),
+        vizData: {
+          beats: [
+            { which: 0, start: 0, duration: 0.5 },
+            { which: 1, start: 0.5, duration: 0.5 },
+          ],
+          beatVisits: [0, 0],
+          beatColors: ["#4ac7ff", "#4ac7ff"],
+          edges: [],
+          lastBranchPoint: -1,
+          anchorEdgeId: null,
+          userAnchorEdgeId: null,
+        } as any,
+      });
+    });
+
+    render(<VizContainer />);
+    expect(document.getElementById("viz-seek-bar")).toBeNull();
+    expect(
+      document.getElementById("jukebox-times")?.classList.contains("is-hidden"),
+    ).toBe(false);
+    h.jukebox.resizeActive.mockClear();
+
+    act(() => {
+      useAppStore.setState({
+        activeVizIndex: VISUALIZATION_LABELS.indexOf("Orrery"),
+      });
+    });
+
+    const vizInfo = document.querySelector("#viz-stats .viz-info");
+    const seekBar = document.getElementById("viz-seek-bar");
+    const vizMeta = vizInfo?.querySelector(".viz-meta");
+    expect(seekBar).not.toBeNull();
+    expect(vizInfo?.contains(seekBar)).toBe(true);
+    expect(seekBar?.nextElementSibling).toBe(vizMeta);
+    expect(
+      document.getElementById("jukebox-times")?.classList.contains("is-hidden"),
+    ).toBe(true);
+    expect(h.jukebox.resizeActive).toHaveBeenCalled();
   });
 });
