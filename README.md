@@ -15,6 +15,10 @@ This fork adds and changes some features in this project.
 - moved the tuning modal around.
 - extra features for the tuning modal.
 - adds a mix songs feature to connect multiple songs together.
+- lyric features using Spicy Lyrics API.
+- more visualizations and visualizer improvements.
+- song sync and multi song playback features.
+- autocanonizer multi song and voice features.
 
 - Gemini was used to assist in the development of this fork.
 

@@ -19,6 +19,7 @@ from ..lyrics import (
     verify_cached_lyrics_match,
 )
 from ..lyrics_import import MAX_MANUAL_LYRICS_BYTES, parse_manual_lyrics
+from ..lyrics_romanize import ensure_lyrics_transliterations
 from ..models import LyricsManualRequest, LyricsResponse, LyricsSearchResponse
 from ..paths import DB_PATH, STORAGE_ROOT
 from ..route_responses import error_responses
@@ -48,6 +49,8 @@ def _is_fresh_not_found(cached: dict[str, Any]) -> bool:
 
 def _response_from_payload(payload: dict[str, Any]) -> LyricsResponse:
     status = "found" if payload.get("status") == "found" and payload.get("lyrics") else "not_found"
+    raw_lyrics = payload.get("lyrics")
+    lyrics = ensure_lyrics_transliterations(raw_lyrics) if isinstance(raw_lyrics, dict) else None
     return LyricsResponse(
         status=status,
         track_id=payload.get("track_id") if isinstance(payload.get("track_id"), str) else None,
@@ -56,7 +59,7 @@ def _response_from_payload(payload: dict[str, Any]) -> LyricsResponse:
         matched_duration=float(payload["matched_duration"])
         if isinstance(payload.get("matched_duration"), (int, float))
         else None,
-        lyrics=payload.get("lyrics") if isinstance(payload.get("lyrics"), dict) else None,
+        lyrics=lyrics,
     )
 
 
@@ -154,6 +157,7 @@ def resolve_manual_lyrics(payload: LyricsManualRequest) -> JSONResponse:
                 status_code=404,
                 detail="No lyrics found on Spicy Lyrics for that track ID",
             )
+        body = ensure_lyrics_transliterations(body)
         resolved_id = (
             body.get("id").strip()
             if isinstance(body.get("id"), str) and body.get("id").strip()
@@ -173,7 +177,9 @@ def resolve_manual_lyrics(payload: LyricsManualRequest) -> JSONResponse:
         raise HTTPException(status_code=413, detail="Lyrics payload exceeds 2 MB limit")
 
     try:
-        parsed_body = parse_manual_lyrics(raw_content, fmt=payload.format)
+        parsed_body = ensure_lyrics_transliterations(
+            parse_manual_lyrics(raw_content, fmt=payload.format)
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -238,6 +244,12 @@ def get_job_lyrics(
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    if isinstance(resolved.get("lyrics"), dict):
+        resolved = {
+            **resolved,
+            "lyrics": ensure_lyrics_transliterations(resolved["lyrics"]),
+        }
 
     cache_entry = {
         **resolved,

@@ -7,3 +7,6 @@ bgutil-ytdlp-pot-provider==2.0.0  # keep in sync with BGUTIL_POT_VERSION in Dock
 httpx
 python-dotenv
 boto3
+pykakasi
+pypinyin
+anyascii

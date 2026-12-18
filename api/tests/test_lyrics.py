@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from api import lyrics as lyrics_service
 from api import lyrics_import
+from api import lyrics_romanize
 from api.models import LyricsManualRequest
 from api.routes import config as config_route
 from api.routes import lyrics as lyrics_route
@@ -1078,6 +1079,353 @@ class ManualLyricsParserTests(unittest.TestCase):
         spicy_json = lyrics_import.parse_manual_lyrics('{"Body":{"Type":"Line","Content":[{"Type":"Vocal","Text":"Yo","StartTime":1,"EndTime":2}]}}')
         self.assertEqual(spicy_json["Type"], "Line")
         self.assertEqual(spicy_json["source"], "manual")
+
+
+class LyricsRomanizationTests(unittest.TestCase):
+    def test_pure_latin_and_accented_western_scripts_stay_untouched(self) -> None:
+        payload = {
+            "Type": "Line",
+            "Content": [
+                {"Type": "Vocal", "Text": "Hello world! 123 ♪", "StartTime": 1.0, "EndTime": 2.0},
+                {"Type": "Vocal", "Text": "¿Dónde estás, niño? Corazón", "StartTime": 2.0, "EndTime": 3.0},
+                {"Type": "Vocal", "Text": "Übermäßige Größe — Cœur d'été", "StartTime": 3.0, "EndTime": 4.0},
+                {"Type": "Vocal", "Text": "Tiếng Việt nº 1ª", "StartTime": 4.0, "EndTime": 5.0},
+            ],
+        }
+        result = lyrics_romanize.ensure_lyrics_transliterations(payload)
+        self.assertIs(result, payload)
+        self.assertNotIn("HasTransliterations", result)
+        for item in result["Content"]:
+            self.assertNotIn("TransliteratedText", item)
+
+    def test_japanese_line_static_and_syllable_modes(self) -> None:
+        line_payload = {
+            "Type": "Line",
+            "Content": [
+                {"Type": "Vocal", "Text": "夜に駆ける", "StartTime": 1.0, "EndTime": 2.0},
+                # Pure-Kanji line in a song containing kana elsewhere should still use Japanese reading.
+                {"Type": "Vocal", "Text": "夜空", "StartTime": 2.0, "EndTime": 3.0},
+            ],
+        }
+        line_res = lyrics_romanize.ensure_lyrics_transliterations(line_payload)
+        self.assertTrue(line_res["HasTransliterations"])
+        self.assertEqual(line_res["Content"][0]["TransliteratedText"], "yoru ni kake ru")
+        self.assertEqual(line_res["Content"][1]["TransliteratedText"], "yozora")
+
+        static_payload = {
+            "Type": "Static",
+            "Lines": [{"Text": "星を見る"}],
+        }
+        static_res = lyrics_romanize.ensure_lyrics_transliterations(static_payload)
+        self.assertTrue(static_res["HasTransliterations"])
+        self.assertEqual(static_res["Lines"][0]["TransliteratedText"], "hoshi wo miru")
+
+        syllable_payload = {
+            "Type": "Syllable",
+            "Content": [
+                {
+                    "Type": "Vocal",
+                    "Lead": {
+                        "StartTime": 1.0,
+                        "EndTime": 4.0,
+                        "Syllables": [
+                            {"Text": "夜", "StartTime": 1.0, "EndTime": 1.5, "IsPartOfWord": True},
+                            {"Text": "空", "StartTime": 1.5, "EndTime": 2.0, "IsPartOfWord": False},
+                            {"Text": "を", "StartTime": 2.0, "EndTime": 2.5, "IsPartOfWord": False},
+                            {"Text": "見", "StartTime": 2.5, "EndTime": 3.0, "IsPartOfWord": True},
+                            {"Text": "る", "StartTime": 3.0, "EndTime": 4.0, "IsPartOfWord": False},
+                        ],
+                    },
+                },
+                {
+                    "Type": "Vocal",
+                    "Lead": {
+                        "StartTime": 5.0,
+                        "EndTime": 7.0,
+                        "Syllables": [
+                            {"Text": "AI", "StartTime": 5.0, "EndTime": 5.5, "IsPartOfWord": True},
+                            {"Text": "時", "StartTime": 5.5, "EndTime": 6.2, "IsPartOfWord": True},
+                            {"Text": "代", "StartTime": 6.2, "EndTime": 7.0, "IsPartOfWord": False},
+                        ],
+                    },
+                },
+            ],
+        }
+        syl_res = lyrics_romanize.ensure_lyrics_transliterations(syllable_payload)
+        self.assertTrue(syl_res["HasTransliterations"])
+        first_syls = syl_res["Content"][0]["Lead"]["Syllables"]
+        self.assertEqual(first_syls[0]["TransliteratedText"] + first_syls[1]["TransliteratedText"], "yozora")
+        self.assertTrue(first_syls[0]["TransliteratedIsPartOfWord"])
+        self.assertFalse(first_syls[1]["TransliteratedIsPartOfWord"])
+        self.assertEqual(first_syls[2]["TransliteratedText"], "wo")
+        self.assertEqual(first_syls[3]["TransliteratedText"] + first_syls[4]["TransliteratedText"], "miru")
+
+        mixed_syls = syl_res["Content"][1]["Lead"]["Syllables"]
+        self.assertEqual(mixed_syls[0]["TransliteratedText"], "AI")
+        self.assertFalse(mixed_syls[0]["TransliteratedIsPartOfWord"])
+        self.assertEqual(mixed_syls[1]["TransliteratedText"] + mixed_syls[2]["TransliteratedText"], "jidai")
+
+    def test_chinese_hanzi_and_background_vocals(self) -> None:
+        payload = {
+            "Type": "Syllable",
+            "Content": [
+                {
+                    "Type": "Vocal",
+                    "Lead": {
+                        "StartTime": 1.0,
+                        "EndTime": 3.0,
+                        "Syllables": [
+                            {"Text": "Demanding", "StartTime": 1.0, "EndTime": 3.0, "IsPartOfWord": False},
+                        ],
+                    },
+                    "Background": [
+                        {
+                            "StartTime": 1.5,
+                            "EndTime": 3.0,
+                            "Syllables": [
+                                {"Text": "威", "StartTime": 1.5, "EndTime": 2.2, "IsPartOfWord": True},
+                                {"Text": "武", "StartTime": 2.2, "EndTime": 3.0, "IsPartOfWord": False},
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "Type": "Vocal",
+                    "Lead": {
+                        "StartTime": 4.0,
+                        "EndTime": 6.0,
+                        "Syllables": [
+                            {"Text": "你好世界", "StartTime": 4.0, "EndTime": 6.0, "IsPartOfWord": False},
+                        ],
+                    },
+                },
+            ],
+        }
+        res = lyrics_romanize.ensure_lyrics_transliterations(payload)
+        self.assertTrue(res["HasTransliterations"])
+        bg_syls = res["Content"][0]["Background"][0]["Syllables"]
+        self.assertEqual([s["TransliteratedText"] for s in bg_syls], ["wei", "wu"])
+        self.assertFalse(bg_syls[0]["TransliteratedIsPartOfWord"])
+        self.assertEqual(res["Content"][1]["Lead"]["Syllables"][0]["TransliteratedText"], "ni hao shi jie")
+
+    def test_korean_revised_romanization_line_and_syllable(self) -> None:
+        line_res = lyrics_romanize.ensure_lyrics_transliterations(
+            {
+                "Type": "Line",
+                "Content": [
+                    {"Type": "Vocal", "Text": "사랑해", "StartTime": 1.0, "EndTime": 2.0},
+                    {"Type": "Vocal", "Text": "안녕하세요", "StartTime": 2.0, "EndTime": 3.0},
+                    {"Type": "Vocal", "Text": "감사합니다", "StartTime": 3.0, "EndTime": 4.0},
+                    {"Type": "Vocal", "Text": "신라", "StartTime": 4.0, "EndTime": 5.0},
+                ],
+            }
+        )
+        self.assertTrue(line_res["HasTransliterations"])
+        self.assertEqual(
+            [item["TransliteratedText"] for item in line_res["Content"]],
+            ["saranghae", "annyeonghaseyo", "gamsahamnida", "silla"],
+        )
+
+        syl_res = lyrics_romanize.ensure_lyrics_transliterations(
+            {
+                "Type": "Syllable",
+                "Content": [
+                    {
+                        "Type": "Vocal",
+                        "Lead": {
+                            "StartTime": 1.0,
+                            "EndTime": 3.0,
+                            "Syllables": [
+                                {"Text": "한", "StartTime": 1.0, "EndTime": 1.6, "IsPartOfWord": True},
+                                {"Text": "국", "StartTime": 1.6, "EndTime": 2.3, "IsPartOfWord": True},
+                                {"Text": "어", "StartTime": 2.3, "EndTime": 3.0, "IsPartOfWord": False},
+                            ],
+                        },
+                    }
+                ],
+            }
+        )
+        ko_syls = syl_res["Content"][0]["Lead"]["Syllables"]
+        self.assertEqual([s["TransliteratedText"] for s in ko_syls], ["han", "gu", "geo"])
+
+    def test_other_non_latin_scripts_romanize_with_combining_marks(self) -> None:
+        samples = [
+            "Привет мир",
+            "Καλημέρα",
+            "مرحبا",
+            "שלום",
+            "नमस्ते",
+            "สวัสดี",
+            "გამარჯობა",
+            "Բարև",
+        ]
+        res = lyrics_romanize.ensure_lyrics_transliterations(
+            {
+                "Type": "Static",
+                "Lines": [{"Text": s} for s in samples],
+            }
+        )
+        self.assertTrue(res["HasTransliterations"])
+        for original, item in zip(samples, res["Lines"], strict=True):
+            trans = item["TransliteratedText"]
+            self.assertTrue(trans.strip())
+            self.assertFalse(lyrics_romanize.contains_non_latin_script(trans), f"Leftover non-Latin in {original} -> {trans}")
+        self.assertEqual(res["Lines"][0]["TransliteratedText"], "Privet mir")
+        self.assertEqual(res["Lines"][1]["TransliteratedText"], "Kalimera")
+        self.assertEqual(res["Lines"][4]["TransliteratedText"], "nmste")
+        self.assertEqual(res["Lines"][5]["TransliteratedText"], "swasdi")
+
+    def test_preserves_existing_api_transliterations_and_metadata(self) -> None:
+        mixed_line = {
+            "Type": "Line",
+            "source": "spicy_lyrics",
+            "SongWriters": ["Writer A"],
+            "UploadAttribution": {"Uploader": {"username": "spikerko"}},
+            "Content": [
+                {
+                    "Type": "Vocal",
+                    "OppositeAligned": True,
+                    "Text": "夜に駆ける",
+                    "TransliteratedText": "API Yoru ni Kakeru",
+                    "StartTime": 1.0,
+                    "EndTime": 2.0,
+                },
+                {
+                    "Type": "Vocal",
+                    "Text": "星を見る",
+                    "StartTime": 2.0,
+                    "EndTime": 3.0,
+                },
+            ],
+        }
+        res = lyrics_romanize.ensure_lyrics_transliterations(mixed_line)
+        self.assertTrue(res["HasTransliterations"])
+        self.assertEqual(res["source"], "spicy_lyrics")
+        self.assertEqual(res["SongWriters"], ["Writer A"])
+        self.assertEqual(res["UploadAttribution"]["Uploader"]["username"], "spikerko")
+        self.assertTrue(res["Content"][0]["OppositeAligned"])
+        self.assertEqual(res["Content"][0]["TransliteratedText"], "API Yoru ni Kakeru")
+        self.assertEqual(res["Content"][1]["TransliteratedText"], "hoshi wo miru")
+
+        already_trans_syl = {
+            "Type": "Syllable",
+            "Content": [
+                {
+                    "Type": "Vocal",
+                    "Lead": {
+                        "StartTime": 1.0,
+                        "EndTime": 2.0,
+                        "TransliteratedText": "Custom Group Reading",
+                        "Syllables": [
+                            {"Text": "夜", "StartTime": 1.0, "EndTime": 2.0, "IsPartOfWord": False}
+                        ],
+                    },
+                }
+            ],
+        }
+        untouched = lyrics_romanize.ensure_lyrics_transliterations(already_trans_syl)
+        self.assertIs(untouched, already_trans_syl)
+        self.assertNotIn("TransliteratedText", untouched["Content"][0]["Lead"]["Syllables"][0])
+
+    def test_routes_enrich_fetched_legacy_cached_and_manual_non_latin_lyrics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = LocalStore(Path(tmpdir))
+            job_cached = SimpleNamespace(id="job-cached", track_title="Yoru", track_artist="YOASOBI")
+            job_fresh = SimpleNamespace(id="job-fresh", track_title="Idol", track_artist="YOASOBI")
+
+            # Legacy cached entry with no HasTransliterations should still return romanized on read.
+            store.save_lyrics(
+                "job-cached",
+                {
+                    "status": "found",
+                    "track_id": "t-cached",
+                    "matched_title": "Yoru",
+                    "matched_artist": "YOASOBI",
+                    "matched_duration": 200.0,
+                    "match_version": lyrics_route.LYRICS_MATCH_VERSION,
+                    "query_title": "Yoru",
+                    "query_artist": "YOASOBI",
+                    "lyrics": {
+                        "Type": "Line",
+                        "Content": [{"Type": "Vocal", "Text": "夜に駆ける", "StartTime": 1.0, "EndTime": 2.0}],
+                    },
+                    "cached_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+
+            def fake_resolve(*args, **kwargs):
+                return {
+                    "status": "found",
+                    "track_id": "t-fresh",
+                    "matched_title": "Idol",
+                    "matched_artist": "YOASOBI",
+                    "matched_duration": 210.0,
+                    "lyrics": {
+                        "Type": "Line",
+                        "Content": [{"Type": "Vocal", "Text": "完璧で究極の", "StartTime": 1.0, "EndTime": 2.0}],
+                    },
+                }
+
+            def fake_get_job(_db, jid):
+                return job_cached if jid == "job-cached" else job_fresh
+
+            with (
+                patch.dict(os.environ, {"SPICY_LYRICS_CLIENT_KEY": "sl_pk_secret"}, clear=True),
+                patch.object(lyrics_route, "get_job", side_effect=fake_get_job),
+                patch.object(lyrics_route, "get_store", return_value=store),
+                patch.object(lyrics_route, "resolve_track_lyrics", side_effect=fake_resolve),
+            ):
+                cached_res = json.loads(lyrics_route.get_job_lyrics("job-cached", refresh=False, duration=200.0).body)
+                self.assertTrue(cached_res["lyrics"]["HasTransliterations"])
+                self.assertEqual(cached_res["lyrics"]["Content"][0]["TransliteratedText"], "yoru ni kake ru")
+
+                fresh_res = json.loads(lyrics_route.get_job_lyrics("job-fresh", refresh=False, duration=210.0).body)
+                self.assertTrue(fresh_res["lyrics"]["HasTransliterations"])
+                self.assertTrue(fresh_res["lyrics"]["Content"][0]["TransliteratedText"])
+                persisted = store.read_lyrics("job-fresh")
+                assert persisted is not None
+                self.assertTrue(persisted["lyrics"]["HasTransliterations"])
+
+        # Manual import (LRC + TTML with partial x-roman) and pinned track_id routes.
+        with (
+            patch.dict(os.environ, {"SPICY_LYRICS_CLIENT_KEY": "sl_pk_secret"}, clear=True),
+            patch.object(
+                lyrics_route,
+                "fetch_spicy_lyrics",
+                return_value={
+                    "Type": "Line",
+                    "Content": [{"Type": "Vocal", "Text": "사랑해", "StartTime": 1.0, "EndTime": 2.0}],
+                },
+            ),
+        ):
+            manual_id_res = json.loads(
+                lyrics_route.resolve_manual_lyrics(LyricsManualRequest(track_id="0QB80KYr6gfXcWg5keXib7")).body
+            )
+            self.assertTrue(manual_id_res["lyrics"]["HasTransliterations"])
+            self.assertEqual(manual_id_res["lyrics"]["Content"][0]["TransliteratedText"], "saranghae")
+
+            manual_lrc_res = json.loads(
+                lyrics_route.resolve_manual_lyrics(
+                    LyricsManualRequest(content="[00:01.00]Привет мир\n", format="lrc")
+                ).body
+            )
+            self.assertTrue(manual_lrc_res["lyrics"]["HasTransliterations"])
+            self.assertEqual(manual_lrc_res["lyrics"]["Content"][0]["TransliteratedText"], "Privet mir")
+
+            ttml = """<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+  <body>
+    <div>
+      <p begin="1.0" end="2.0">星を見る<span ttm:role="x-roman">Custom Hoshi</span></p>
+      <p begin="3.0" end="4.0">夜空</p>
+    </div>
+  </body>
+</tt>"""
+            manual_ttml_res = json.loads(
+                lyrics_route.resolve_manual_lyrics(LyricsManualRequest(content=ttml, format="ttml")).body
+            )
+            self.assertEqual(manual_ttml_res["lyrics"]["Content"][0]["TransliteratedText"], "Custom Hoshi")
+            self.assertEqual(manual_ttml_res["lyrics"]["Content"][1]["TransliteratedText"], "yozora")
 
 
 if __name__ == "__main__":
