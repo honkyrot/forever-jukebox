@@ -71,6 +71,7 @@ import {
 import {
   createToastQueue,
 } from "@forever-jukebox/shared/ui/toastQueue";
+import { barProgressAt, markCanonBeat } from "@forever-jukebox/shared/ui/barProgress";
 import {
   AutocanonizerController,
   type AutocanonizerMixAlignmentMode,
@@ -271,6 +272,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     file,
     fileHandle,
     setIsListenLoading,
+    setGetBarProgress,
     isSettingsOpen,
     setIsSettingsOpen,
   } = appState;
@@ -1101,6 +1103,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     );
     autocanonizer.setVolume(playerRef.current?.getVolume() ?? 1);
     autocanonizer.setOnBeat((index, beat, cursorTimes) => {
+      markCanonBeat();
       lastBeatRef.current = index;
       counters.set({
         beatsPlayed: index + 1,
@@ -3803,6 +3806,26 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       setIsListenLoading(false);
     };
   }, [isAnalyzing, analysisShown, isMixing, setIsListenLoading]);
+  React.useEffect(() => {
+    if (!isRunning) {
+      return;
+    }
+    setGetBarProgress(() => {
+      const mode = playModeRef.current;
+      let position: number | null;
+      if (mode === "wubmachine") {
+        position = wubmachineRef.current?.getPosition() ?? 0;
+      } else if (mode === "autocanonizer") {
+        position = lastBeatRef.current;
+      } else {
+        position = playerRef.current?.getCurrentTime() ?? null;
+      }
+      return barProgressAt(mode, position, vizDataRef.current?.beats ?? []);
+    });
+    return () => {
+      setGetBarProgress(null);
+    };
+  }, [isRunning, setGetBarProgress]);
   const getSpectrumAudioContext = React.useCallback(
     () => playerRef.current?.getContext() ?? null,
     [],

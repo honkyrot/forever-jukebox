@@ -1,10 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { loadUrl } from "../__tests__/test-utils";
+import { useBarPulse } from "@forever-jukebox/shared/ui/useBarPulse";
+import { getBarProgress } from "../playback/bar-progress";
 import { useAppStore } from "../store";
 import { NavigationDriver } from "./NavigationDriver";
 import { TabBar } from "./TabBar";
+
+vi.mock("@forever-jukebox/shared/ui/useBarPulse", () => ({ useBarPulse: vi.fn() }));
 
 const initialStoreState = useAppStore.getState();
 
@@ -70,6 +74,7 @@ describe("TabBar", () => {
       useAppStore.getState().setPlayTabPulsing(true);
     });
     expect(playTab?.className).toContain("is-playing");
+    expect(useBarPulse).toHaveBeenLastCalledWith({ current: playTab }, getBarProgress);
   });
 
   it("navigates via the store's selectTab action on click", async () => {

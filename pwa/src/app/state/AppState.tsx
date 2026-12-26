@@ -19,6 +19,8 @@ type FileEntry = {
   };
 };
 
+type GetBarProgress = () => number | null;
+
 type AppState = {
   file: File | null;
   // Handle the file was opened through, when the browser provides one.
@@ -26,6 +28,9 @@ type AppState = {
   setFile: (file: File | null, handle?: FileSystemFileHandle | null) => void;
   isListenLoading: boolean;
   setIsListenLoading: (isLoading: boolean) => void;
+  // Set while audio runs; reads how far it is through its bar.
+  getBarProgress: GetBarProgress | null;
+  setGetBarProgress: (getBarProgress: GetBarProgress | null) => void;
   isSettingsOpen: boolean;
   setIsSettingsOpen: (isOpen: boolean) => void;
   mixQueue: LocalMixTrack[];
@@ -233,6 +238,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   );
 
   const [isListenLoading, setIsListenLoading] = React.useState(false);
+  const [getBarProgress, setGetBarProgressState] =
+    React.useState<GetBarProgress | null>(null);
+  // Wrapped because a state setter calls any function it is given.
+  const setGetBarProgress = React.useCallback(
+    (next: GetBarProgress | null) => setGetBarProgressState(() => next),
+    [],
+  );
   const [isSettingsOpen, setIsSettingsOpen] = React.useState(false);
   const value = React.useMemo(
     () => ({
@@ -241,6 +253,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       setFile,
       isListenLoading,
       setIsListenLoading,
+      getBarProgress,
+      setGetBarProgress,
       isSettingsOpen,
       setIsSettingsOpen,
       mixQueue: queueState.tracks,
@@ -259,6 +273,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       selection,
       setFile,
       isListenLoading,
+      getBarProgress,
+      setGetBarProgress,
       isSettingsOpen,
       queueState,
       mixAddSticky,

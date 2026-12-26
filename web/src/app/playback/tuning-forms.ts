@@ -7,8 +7,8 @@ import { storeTimeSignatureSimilarityRestrictForTrack } from "../bpmBarTimeSigna
 import { getCurrentTrackId, useAppStore } from "../store";
 import {
   appendAudioModeParams,
-  getAnchorParamFromUrl,
-  getDeletedEdgeIdsFromUrl,
+  getAnchorParam,
+  getDeletedEdgeIds,
   resetAudioModeToOff,
   syncTuningParamsState,
   writeTuningParamsToUrl,
@@ -77,10 +77,10 @@ function applyDeletedEdgesById(context: AppContext, ids: number[]): boolean {
   return changed;
 }
 
-export function applyDeletedEdgesFromUrl(context: AppContext) {
-  const urlIds = getDeletedEdgeIdsFromUrl();
+export function applyDeletedEdges(context: AppContext, params: URLSearchParams) {
+  const paramIds = getDeletedEdgeIds(params);
   const fallbackIds = useAppStore.getState().deletedEdgeIds;
-  const ids = urlIds.length > 0 ? urlIds : fallbackIds;
+  const ids = paramIds.length > 0 ? paramIds : fallbackIds;
   if (applyDeletedEdgesById(context, ids)) {
     const vizData = context.engine.getVisualizationData();
     useAppStore.setState({ vizData });
@@ -91,8 +91,8 @@ export function applyDeletedEdgesFromUrl(context: AppContext) {
   }
 }
 
-export function applyAnchorBranchFromUrl(context: AppContext) {
-  context.engine.applyAnchorParam(getAnchorParamFromUrl());
+export function applyAnchorBranch(context: AppContext, params: URLSearchParams) {
+  context.engine.applyAnchorParam(getAnchorParam(params));
 }
 
 export function syncDeletedEdgeState(context: AppContext) {

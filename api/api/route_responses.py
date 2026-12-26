@@ -15,6 +15,7 @@ UNPROCESSABLE_CONTENT = {
         },
     }
 }
+TOO_MANY_REQUESTS = {429: {"description": "Too many requests"}}
 SERVER_ERROR = {500: {"description": "Internal server error"}}
 BAD_GATEWAY = {502: {"description": "Bad gateway"}}
 SERVICE_UNAVAILABLE = {503: {"description": "Service unavailable"}}
@@ -29,6 +30,7 @@ def error_responses(*statuses: int) -> dict[int, dict[str, str]]:
         **CONFLICT,
         **PAYLOAD_TOO_LARGE,
         **UNPROCESSABLE_CONTENT,
+        **TOO_MANY_REQUESTS,
         **SERVER_ERROR,
         **BAD_GATEWAY,
         **SERVICE_UNAVAILABLE,

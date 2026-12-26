@@ -4,16 +4,15 @@ import type { AppContext } from "./context";
 import type { JukeboxConfig } from "@forever-jukebox/shared/types";
 import type { AnchorParam } from "@forever-jukebox/shared";
 import {
-	applyTuningParamsToEngine,
-	canonicalizeTuningParams,
-	clearTuningParamsFromUrl,
-	getAnchorParamFromUrl,
-	getDeletedEdgeIdsFromUrl,
-	getTuningParamsFromEngine,
-	savedTuningParamsEquivalent,
-	serializeParams,
-	syncTuningParamsState,
-	writeTuningParamsToUrl,
+  applyTuningParamsToEngine,
+  canonicalizeTuningParams,
+  getAnchorParam,
+  getDeletedEdgeIds,
+  getTuningParamsFromEngine,
+  savedTuningParamsEquivalent,
+  serializeParams,
+  syncTuningParamsState,
+  writeTuningParamsToUrl,
 } from "./tuning";
 import { setWindowUrl } from "./__tests__/test-utils";
 
@@ -392,30 +391,19 @@ describe("tuning params", () => {
 		expect(getTuningParamsFromEngine(context).get("ab")).toBe("120-40");
 	});
 
-	it("parses deleted edge ids from url", () => {
-		setWindowUrl("http://localhost/listen/abc?d=3,5,notanumber,7");
-		expect(getDeletedEdgeIdsFromUrl()).toEqual([3, 5, 7]);
-	});
+  it("parses deleted edge ids", () => {
+    expect(getDeletedEdgeIds(new URLSearchParams("d=3,5,notanumber,7"))).toEqual([3, 5, 7]);
+  });
 
-	it("parses both ab forms from url and rejects malformed values", () => {
-		setWindowUrl("http://localhost/listen/abc?ab=12");
-		expect(getAnchorParamFromUrl()).toEqual({ edgeId: 12 });
-		setWindowUrl("http://localhost/listen/abc?ab=120-40");
-		expect(getAnchorParamFromUrl()).toEqual({ custom: { src: 120, dest: 40 } });
-		for (const raw of [
-			"40-120",
-			"10-8",
-			"-5-1",
-			"1e3-2",
-			"12-4-1",
-			"12abc",
-			"",
-			"-3",
-		]) {
-			setWindowUrl(`http://localhost/listen/abc?ab=${raw}`);
-			expect(getAnchorParamFromUrl()).toBeNull();
-		}
-	});
+  it("parses both ab forms and rejects malformed values", () => {
+    expect(getAnchorParam(new URLSearchParams("ab=12"))).toEqual({ edgeId: 12 });
+    expect(getAnchorParam(new URLSearchParams("ab=120-40"))).toEqual({
+      custom: { src: 120, dest: 40 },
+    });
+    for (const raw of ["40-120", "10-8", "-5-1", "1e3-2", "12-4-1", "12abc", "", "-3"]) {
+      expect(getAnchorParam(new URLSearchParams(`ab=${raw}`))).toBeNull();
+    }
+  });
 
 	it("syncs tuning params state from engine config", () => {
 		const context = createContext({ justBackwards: true });
@@ -433,22 +421,40 @@ describe("tuning params", () => {
 		expect(window.location.search).toContain("bp=25,50,10");
 		expect(window.location.search).toContain("am=nightcore");
 
-		clearTuningParamsFromUrl(true);
-		expect(window.location.search).toContain("foo=bar");
-		expect(window.location.search).not.toContain("jb=1");
-		expect(window.location.search).not.toContain("thresh=20");
-		expect(window.location.search).not.toContain("am=nightcore");
-	});
+    writeTuningParamsToUrl(null, true);
+    expect(window.location.search).toContain("foo=bar");
+    expect(window.location.search).not.toContain("jb=1");
+    expect(window.location.search).not.toContain("thresh=20");
+    expect(window.location.search).not.toContain("am=nightcore");
+  });
 
-	it("ignores malformed bp values", () => {
-		const context = createContext();
-		const params = new URLSearchParams("bp=abc,def,ghi");
-		applyTuningParamsToEngine(context, params);
-		const config = context.engine.getConfig();
-		expect(config.minRandomBranchChance).toBeCloseTo(0.18, 4);
-		expect(config.maxRandomBranchChance).toBeCloseTo(0.5, 4);
-		expect(config.randomBranchChanceDelta).toBeCloseTo(0.02, 4);
-	});
+  it("keeps the history entry's state when it writes tuning", () => {
+    setWindowUrl("http://localhost/listen/abc");
+    Object.assign(window.history, { state: { key: "k1" } });
+    const replaceState = vi.spyOn(window.history, "replaceState");
+    writeTuningParamsToUrl("jb=1", true);
+    expect(replaceState).toHaveBeenCalledWith(
+      { key: "k1" },
+      "",
+      "http://localhost/listen/abc?jb=1",
+    );
+  });
+
+  it("writes tuning only onto a Listen URL", () => {
+    setWindowUrl("http://localhost/search");
+    writeTuningParamsToUrl("jb=1", true);
+    expect(window.location.href).toBe("http://localhost/search");
+  });
+
+  it("ignores malformed bp values", () => {
+    const context = createContext();
+    const params = new URLSearchParams("bp=abc,def,ghi");
+    applyTuningParamsToEngine(context, params);
+    const config = context.engine.getConfig();
+    expect(config.minRandomBranchChance).toBeCloseTo(0.18, 4);
+    expect(config.maxRandomBranchChance).toBeCloseTo(0.5, 4);
+    expect(config.randomBranchChanceDelta).toBeCloseTo(0.02, 4);
+  });
 
 	it("ignores negative threshold values", () => {
 		const context = createContext();

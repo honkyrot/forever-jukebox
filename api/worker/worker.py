@@ -62,6 +62,9 @@ class JobFailure(Exception):
         self.output_lines = output_lines or []
 
 
+ENGINE_TIMEOUT_S = max(1, _env_int("ENGINE_TIMEOUT_MINUTES", 15)) * 60
+
+
 def _extract_engine_error(output_lines: list[str]) -> str | None:
     for line in reversed(output_lines):
         message = line.strip()
@@ -138,10 +141,11 @@ def _run_engine(
         "-o",
         str(output_abs),
     ]
+    # The = form keeps argparse from reading a value that starts with "-" as an option.
     if title:
-        cmd.extend(["--title", title])
+        cmd.append(f"--title={title}")
     if artist:
-        cmd.extend(["--artist", artist])
+        cmd.append(f"--artist={artist}")
     if bpm_multiplier != 1.0:
         cmd.extend(["--bpm-multiplier", str(bpm_multiplier)])
     if forced_bpm is not None:
@@ -157,20 +161,44 @@ def _run_engine(
         bufsize=1,
     )
     assert proc.stdout is not None
+    timed_out = threading.Event()
+
+    def kill_on_timeout() -> None:
+        timed_out.set()
+        proc.kill()
+
+    timer = threading.Timer(ENGINE_TIMEOUT_S, kill_on_timeout)
+    timer.daemon = True
+    timer.start()
     output_lines: list[str] = []
-    for line in proc.stdout:
-        if line.startswith("PROGRESS:"):
-            parts = line.strip().split(":", 2)
-            if len(parts) >= 2:
-                try:
-                    progress = map_engine_progress(int(parts[1]))
-                    set_job_progress(DB_PATH, job_id, progress)
-                except ValueError:
-                    pass
-            continue
-        output_lines.append(line)
-        logger.info("%s", line.rstrip())
-    returncode = proc.wait()
+    try:
+        for line in proc.stdout:
+            if line.startswith("PROGRESS:"):
+                parts = line.strip().split(":", 2)
+                if len(parts) >= 2:
+                    try:
+                        progress = map_engine_progress(int(parts[1]))
+                        set_job_progress(DB_PATH, job_id, progress)
+                    except ValueError:
+                        pass
+                continue
+            output_lines.append(line)
+            logger.info("%s", line.rstrip())
+        returncode = proc.wait()
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        proc.stdout.close()
+    if returncode != 0 and timed_out.is_set():
+        raise JobFailure(
+            f"Engine exited: analysis took longer than {ENGINE_TIMEOUT_S // 60} minutes",
+            output_lines,
+        )
+    if returncode < 0:
+        # A killed engine (out of memory, signal) is final: "Engine exited" is not retryable.
+        raise JobFailure(f"Engine exited with status {returncode}", output_lines)
     if returncode != 0:
         message = _extract_engine_error(output_lines) or f"Engine exited with status {returncode}"
         raise JobFailure(message, output_lines)

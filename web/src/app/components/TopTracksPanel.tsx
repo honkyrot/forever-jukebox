@@ -26,7 +26,7 @@ import {
   type FavoriteTrack,
   type FavoritesDisplaySort,
 } from "../favorites";
-import type { PlaylistTrack } from "../playlist";
+import { normalizePlaylistSourceType, type PlaylistTrack } from "../playlist";
 import { Modal, ModalHeader } from "@forever-jukebox/shared/ui/Modal";
 import {
   useAppStore,
@@ -34,8 +34,9 @@ import {
   type TopSongsListState,
   type TopSongsListTabId,
 } from "../store";
+import { isLikelyJobId } from "../identity";
 import { urlForTrack } from "../tabs";
-import { blurMouseActivatedControl, showToast } from "../ui";
+import { showToast } from "../ui";
 import {
   createSyncCode,
   enterSyncCode,
@@ -58,6 +59,7 @@ import {
 } from "../track-list-sort";
 import i18n from "../i18n";
 import { useTranslation } from "react-i18next";
+import { PlaylistAddButton } from "./PlaylistAddButton";
 
 type TopSongsTabId =
   | "top"
@@ -101,13 +103,6 @@ const LIST_CONFIG: Record<
   },
 };
 
-function normalizePlaylistSourceType(value: string): PlaylistTrack["sourceType"] {
-  if (value === "soundcloud" || value === "bandcamp" || value === "upload") {
-    return value;
-  }
-  return "youtube";
-}
-
 function topSongKey(item: TopSongsItem, label: string) {
   if (typeof item.id === "string" && item.id) {
     return item.id;
@@ -149,39 +144,6 @@ function nextFavoritesSort(
     return { key, direction: "asc" };
   }
   return { key, direction: prev.direction === "asc" ? "desc" : "asc" };
-}
-
-function PlaylistAddButton({
-  track,
-  onAdd,
-}: {
-  track: PlaylistTrack;
-  onAdd: (track: PlaylistTrack) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <button
-      type="button"
-      className="playlist-add-button"
-      title={t("playlist.add")}
-      aria-label={t("playlist.addNamed", {
-        title: track.title || t("common.track"),
-      })}
-      onClick={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        onAdd(track);
-        blurMouseActivatedControl(event.nativeEvent);
-      }}
-    >
-      <span
-        className="material-symbols-outlined playlist-add-icon"
-        aria-hidden="true"
-      >
-        add_circle
-      </span>
-    </button>
-  );
 }
 
 type TrackListTableRow = {
@@ -459,14 +421,13 @@ function buildTopSongTableRows(
       },
       actionsCell: (
         <PlaylistAddButton
-          track={playlistTrack}
-          onAdd={(added) => addToPlaylist(added, uiSource)}
+          title={playlistTrack.title}
+          onAdd={() => addToPlaylist(playlistTrack, uiSource)}
         />
       ),
     };
   });
 }
-
 function SongList({
   tabId,
   state,
@@ -1020,12 +981,17 @@ function FavoritesList({ query }: { query: string }) {
             >
               <td className="favorite-title-cell">
                 <a
-                  href={urlForTrack(
-                    item.uniqueSongId,
-                    window.location.href,
-                    item.tuningParams,
-                    item.playMode,
-                  )}
+                  // Listen links carry job ids only; a source-id favorite loads on click.
+                  href={
+                    isLikelyJobId(item.uniqueSongId)
+                      ? urlForTrack(
+                          item.uniqueSongId,
+                          window.location.href,
+                          item.tuningParams,
+                          item.playMode,
+                        )
+                      : undefined
+                  }
                   data-favorite-id={item.uniqueSongId}
                   data-source-type={sourceType}
                   onClick={(event) => {
@@ -1054,8 +1020,10 @@ function FavoritesList({ query }: { query: string }) {
               </td>
               <td className="favorite-remove-cell">
                 <PlaylistAddButton
-                  track={favoriteToPlaylistTrack(item, sourceType)}
-                  onAdd={(added) => addToPlaylist(added, "favorites")}
+                  title={item.title}
+                  onAdd={() =>
+                    addToPlaylist(favoriteToPlaylistTrack(item, sourceType), "favorites")
+                  }
                 />
                 <button
                   type="button"

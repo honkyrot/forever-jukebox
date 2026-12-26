@@ -39,6 +39,7 @@ import {
   DEFAULT_SONG_SYNC_VISUALIZATION_INDEX,
   DEFAULT_VISUALIZATION_INDEX,
 } from "./constants";
+import { isLikelyJobId } from "./identity";
 import { emptyPlaylist } from "./playlist";
 import { buildSearchParams, pathForTab, pathForTrack } from "./tabs";
 import {
@@ -50,7 +51,6 @@ import {
   DEFAULT_BEATS_PER_BAR,
   DEFAULT_METRONOME_VOLUME_PCT,
 } from "@forever-jukebox/shared/audio/MetronomeOverlayService";
-import { getTuningParamsStringFromUrl } from "./tuning";
 
 type FooterCredit = {
   hostedByName: string | null;
@@ -460,11 +460,11 @@ const createUiSlice: Slice<
       get().setActiveTab(tabId);
       const state = get();
       const trackId =
-        options && "trackId" in options ? options.trackId : getCurrentTrackId();
+        options && "trackId" in options ? options.trackId : getCurrentJobId();
       const tuningParams =
         options && "tuningParams" in options
           ? options.tuningParams
-          : (state.tuningParams ?? getTuningParamsStringFromUrl());
+          : state.tuningParams;
       const path = pathForTab(tabId, trackId);
       const search =
         tabId === "play" ? buildSearchParams(tuningParams, state.playMode) : "";
@@ -796,4 +796,27 @@ export const useAppStore = create<AppStoreState>()((...args) => ({
 export function getCurrentTrackId(): string | null {
   const state = useAppStore.getState();
   return state.lastTrackId ?? state.lastJobId;
+}
+
+// The job id of the track in context; listen URLs carry job ids only.
+export function getCurrentJobId(): string | null {
+  const trackId = getCurrentTrackId();
+  if (isLikelyJobId(trackId)) {
+    return trackId;
+  }
+  const { lastJobId } = useAppStore.getState();
+  return isLikelyJobId(lastJobId) ? lastJobId : null;
+}
+
+// A track was requested but is neither ready nor loading. Every failed load
+// clears the loading step through setAnalysisStatus.
+export function hasFailedTrackLoad(state: AppStoreState): boolean {
+  return (
+    Boolean(state.lastTrackId ?? state.lastJobId) &&
+    !(state.audioLoaded && state.analysisLoaded) &&
+    state.loadingStep === null &&
+    !state.audioLoadInFlight &&
+    !state.analysisPollInFlight &&
+    !state.playlistLoadBusy
+  );
 }

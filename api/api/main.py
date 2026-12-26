@@ -16,7 +16,7 @@ from starlette.responses import Response
 from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
 
-from .db import get_job, get_job_by_source, init_db
+from .db import get_job, init_db
 from .env import env_string
 from .favorites_db import init_favorites_db
 from .http_client import close_client
@@ -28,17 +28,21 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
+from .body_limit import BodySizeLimitMiddleware
+from .security_headers import SecurityHeadersMiddleware
 from .routes.config import router as config_router
 from .routes.admin import router as admin_router
 from .routes.favorites import router as favorites_router
-from .routes.jobs import router as jobs_router
+from .routes.jobs import resume_interrupted_downloads_later, router as jobs_router
 from .routes.lyrics import router as lyrics_router
-from .routes.jobs_runtime import run_ytdlp_release_checks
+from .routes.jobs_runtime import run_ytdlp_release_checks, stop_downloads
 from .routes.media import router as media_router
 from .routes.search import router as search_router
 
 app = FastAPI(title="Forever Jukebox Analysis API")
 app.add_middleware(GZipMiddleware, minimum_size=1024)
+app.add_middleware(BodySizeLimitMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 app.include_router(admin_router)
 app.include_router(config_router)
 app.include_router(favorites_router)
@@ -153,23 +157,9 @@ def _head_meta(
     return "\n    ".join(parts)
 
 
-# Track-id parsing mirrors the web app (identity.ts `isLikelyJobId` + track-load.ts
-# `parseTrackId`): a 32-hex id is a job id; "provider:sourceId" names a known source;
-# anything else is treated as a bare YouTube source id.
+# A job id matches the web app's `isLikelyJobId` (identity.ts).
 LISTEN_PREFIX = "listen/"
 JOB_ID_RE = re.compile(r"^[a-f0-9]{32}$")
-SOURCE_PREFIX_RE = re.compile(r"^([a-z]+):(.+)$")
-SOURCE_PROVIDERS = frozenset({"youtube", "soundcloud", "bandcamp"})
-
-
-def _parse_track_id(track_id: str) -> tuple[str, str, str | None]:
-    """Return (kind, a, b): ("job", job_id, None) or ("source", provider, source_id)."""
-    if JOB_ID_RE.match(track_id):
-        return ("job", track_id, None)
-    match = SOURCE_PREFIX_RE.match(track_id)
-    if match and match.group(1) in SOURCE_PROVIDERS:
-        return ("source", match.group(1), match.group(2))
-    return ("source", "youtube", track_id)
 
 
 def _track_card(title: str, artist: str | None) -> tuple[str, str]:
@@ -188,9 +178,11 @@ def _listen_card(track_id: str) -> tuple[str, str] | None:
     A DB read here is fast (WAL, indexed point lookup) but must never break page
     delivery — any failure degrades to the default card rather than 500-ing the page.
     """
-    kind, a, b = _parse_track_id(track_id)
+    # Listen links carry job ids only; any other id gets the default card.
+    if not JOB_ID_RE.match(track_id):
+        return None
     try:
-        job = get_job(DB_PATH, a) if kind == "job" else get_job_by_source(DB_PATH, a, b)
+        job = get_job(DB_PATH, track_id)
     except Exception:
         logger.warning("listen OG lookup failed for %r", track_id, exc_info=True)
         return None
@@ -249,11 +241,15 @@ def _startup() -> None:
     (STORAGE_ROOT / "analysis").mkdir(parents=True, exist_ok=True)
     (STORAGE_ROOT / "lyrics").mkdir(parents=True, exist_ok=True)
     (STORAGE_ROOT / "logs").mkdir(parents=True, exist_ok=True)
+    threading.Thread(
+        target=resume_interrupted_downloads_later, name="download-resume", daemon=True
+    ).start()
     threading.Thread(target=run_ytdlp_release_checks, name="ytdlp-release", daemon=True).start()
 
 
 @app.on_event("shutdown")
 def _shutdown() -> None:
+    stop_downloads()
     close_client()
 
 
@@ -293,10 +289,13 @@ def robots_txt(request: Request):
 
 
 def _static_file(path: Path, dist: Path) -> FileResponse:
-    # Files outside dist/assets (offline index, madmom worker and engine, icons) keep
+    # Files outside dist/assets (offline index, madmom worker and engine, badge icons) keep
     # their names across builds, so browsers must revalidate instead of reusing a stale copy.
     if path.is_relative_to(dist / "assets"):
         return FileResponse(path)
+    # Browsers refetch the favicon on in-app navigation; a day-long cache absorbs that.
+    if path.name.startswith("favicon"):
+        return FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})
     return FileResponse(path, headers={"Cache-Control": "no-cache"})
 
 

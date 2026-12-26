@@ -1,5 +1,6 @@
 import { readWithProgress } from "@forever-jukebox/shared/net/readWithProgress";
 import type { TrackMeta } from "@forever-jukebox/shared/types";
+import { getDeleteToken, removeDeleteToken, saveDeleteToken } from "./delete-tokens";
 import type { FavoriteTrack } from "./favorites";
 import { maxFavorites } from "./favorites";
 
@@ -54,6 +55,8 @@ export type SpotifySearchItem = {
   artist?: string;
   duration?: number;
   image?: string | null;
+  job_id?: string | null;
+  source_provider?: string | null;
 };
 
 export type YoutubeSearchItem = {
@@ -186,6 +189,12 @@ function extractApiError(data: unknown): { message: string; code?: string } | nu
     }
   }
   return null;
+}
+
+function rememberDeleteToken(data: unknown) {
+  if (isRecord(data) && typeof data.id === "string" && typeof data.delete_token === "string") {
+    saveDeleteToken(data.id, data.delete_token);
+  }
 }
 
 function parseAnalysisResponse(data: unknown): AnalysisResponse | null {
@@ -345,6 +354,7 @@ export async function startYoutubeAnalysis(payload: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+  rememberDeleteToken(data);
   return parseAnalysisResponse(data);
 }
 
@@ -358,6 +368,7 @@ export async function startUrlAnalysis(payload: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+  rememberDeleteToken(data);
   return parseAnalysisResponse(data);
 }
 
@@ -365,6 +376,7 @@ export async function uploadAudio(file: File) {
   const body = new FormData();
   body.append("file", file);
   const data = await fetchJson("/api/upload", { method: "POST", body });
+  rememberDeleteToken(data);
   return parseAnalysisResponse(data);
 }
 
@@ -430,8 +442,16 @@ export async function recordPlay(jobId: string) {
 
 export async function deleteJob(jobId: string, adminKey?: string | null) {
   const options: RequestInit = { method: "DELETE" };
+  const headers: Record<string, string> = {};
   if (adminKey) {
-    options.headers = { "X-Admin-Key": adminKey };
+    headers["X-Admin-Key"] = adminKey;
+  }
+  const deleteToken = getDeleteToken(jobId);
+  if (deleteToken) {
+    headers["X-Delete-Token"] = deleteToken;
+  }
+  if (Object.keys(headers).length > 0) {
+    options.headers = headers;
   }
   const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, options);
   if (!response.ok) {
@@ -439,6 +459,7 @@ export async function deleteJob(jobId: string, adminKey?: string | null) {
     (error as Error & { status?: number }).status = response.status;
     throw error;
   }
+  removeDeleteToken(jobId);
 }
 
 export async function reportTrack(jobId: string, reason: TrackReportReason) {

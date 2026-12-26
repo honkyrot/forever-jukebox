@@ -8,7 +8,9 @@ import { Home } from "./routes/Home";
 import { Listen } from "./routes/Listen";
 import { Faq } from "./routes/Faq";
 import { useInstallPrompt } from "./hooks/useInstallPrompt";
+import { useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { useBarPulse } from "@forever-jukebox/shared/ui/useBarPulse";
 import { SymbolIcon } from "@/ui/components/SymbolIcon";
 import { isAndroid } from "@/shared/utils/platform";
 import { PLAY_BADGE_URL, PLAY_STORE_URL } from "./constants";
@@ -86,13 +88,17 @@ function InstallGate({ canInstall, promptInstall }: InstallGateProps) {
 function AppLayout() {
   const { t } = useTranslation();
   const location = useLocation();
-  const { isListenLoading, setIsSettingsOpen } = useAppState();
+  const { isListenLoading, getBarProgress, setIsSettingsOpen } = useAppState();
   const { canInstall, isGateUnlocked, promptInstall } = useInstallPrompt();
   const isListenRoute = location.pathname === "/listen";
   const isFaqRoute = location.pathname === "/faq";
   const isHomeRoute = !isListenRoute && !isFaqRoute;
   const hideTabsWhileLoading =
     isListenRoute && isListenLoading;
+  // The Listen tab pulses while its audio runs on another tab.
+  const pulseProgress = isListenRoute ? null : getBarProgress;
+  const listenTabRef = useRef<HTMLAnchorElement>(null);
+  useBarPulse(listenTabRef, pulseProgress);
 
   if (!isGateUnlocked) {
     return (
@@ -121,7 +127,10 @@ function AppLayout() {
                 {t("common.home")}
               </Link>
               <Link
-                className={`tab-btn ${isListenRoute ? "active" : ""}`}
+                ref={listenTabRef}
+                className={`tab-btn ${isListenRoute ? "active" : ""} ${
+                  pulseProgress ? "is-playing" : ""
+                }`}
                 to="/listen"
               >
                 {t("common.listen")}

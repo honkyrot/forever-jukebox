@@ -1,12 +1,17 @@
 import { useRef, useState } from "react";
 import { formatTrackDuration } from "../format";
-import { addToPlaylist } from "../playlist-actions";
-import { selectSpotify, selectYoutube, submitSearch } from "../search";
+import {
+  addSpotify,
+  addYoutube,
+  selectSpotify,
+  selectYoutube,
+  submitSearch,
+} from "../search";
 import { useAppStore } from "../store";
-import { blurMouseActivatedControl } from "../ui";
 import { uploadFile, uploadUrl } from "../upload";
 import { useTranslation } from "react-i18next";
 import { Modal, ModalHeader } from "@forever-jukebox/shared/ui/Modal";
+import { PlaylistAddButton } from "./PlaylistAddButton";
 
 function setOf(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(" ");
@@ -106,7 +111,6 @@ function ResultThumbnail({ src }: { src: string | null | undefined }) {
 function SearchResults() {
   const { t } = useTranslation();
   const results = useAppStore((s) => s.searchResults);
-  const canAddToPlaylist = useAppStore((s) => s.audioLoaded && s.analysisLoaded);
   const [youtubePreview, setYoutubePreview] = useState<{
     youtubeId: string;
     title: string;
@@ -138,17 +142,31 @@ function SearchResults() {
               typeof item.duration === "number" ? item.duration : 0;
             return (
               <li key={spotifyResultKey(item, name, artist, duration)}>
-                <button
-                  type="button"
-                  className="search-item"
-                  data-track-name={name}
-                  data-track-artist={artist}
-                  onClick={() => selectSpotify({ name, artist, duration })}
-                >
-                  <ResultThumbnail src={item.image} />
-                  <strong>{title}</strong>
-                  <span>{formatTrackDuration(item.duration)}</span>
-                </button>
+                <div className="search-item">
+                  <button
+                    type="button"
+                    className="search-select"
+                    data-track-name={name}
+                    data-track-artist={artist}
+                    onClick={() => selectSpotify({ name, artist, duration })}
+                  >
+                    <ResultThumbnail src={item.image} />
+                    <strong>{title}</strong>
+                    <span>{formatTrackDuration(item.duration)}</span>
+                  </button>
+                  <PlaylistAddButton
+                    title={name}
+                    onAdd={() =>
+                      addSpotify({
+                        name,
+                        artist,
+                        duration,
+                        jobId: item.job_id ?? null,
+                        sourceProvider: item.source_provider ?? null,
+                      })
+                    }
+                  />
+                </div>
               </li>
             );
           })}
@@ -201,37 +219,13 @@ function SearchResults() {
                   <strong>{title}</strong>
                   <span>{formatTrackDuration(item.duration)}</span>
                 </button>
-                {youtubeId && canAddToPlaylist ? (
-                  <button
-                    type="button"
-                    className="playlist-add-button"
-                    title={t("playlist.add")}
-                    aria-label={t("playlist.addNamed", {
-                      title: name || title || t("common.track"),
-                    })}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      addToPlaylist(
-                        {
-                          id: youtubeId,
-                          sourceType: "youtube",
-                          title: name || title,
-                          artist,
-                          duration: ytDuration || null,
-                        },
-                        "search",
-                      );
-                      blurMouseActivatedControl(event.nativeEvent);
-                    }}
-                  >
-                    <span
-                      className="material-symbols-outlined playlist-add-icon"
-                      aria-hidden="true"
-                    >
-                      add_circle
-                    </span>
-                  </button>
+                {youtubeId ? (
+                  <PlaylistAddButton
+                    title={name}
+                    onAdd={() =>
+                      addYoutube({ youtubeId, name, artist, duration: ytDuration })
+                    }
+                  />
                 ) : null}
               </div>
             </li>

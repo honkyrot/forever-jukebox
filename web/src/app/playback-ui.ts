@@ -3,6 +3,7 @@ import {
   exitCustomAnchorEdit,
   nudgeCustomAnchor,
 } from "./playback/custom-anchor";
+import { markCanonBeat } from "@forever-jukebox/shared/ui/barProgress";
 import type { Edge } from "@forever-jukebox/shared/types";
 import {
   persistVisualPreferences,
@@ -57,7 +58,7 @@ import {
   getAppContext,
   getAttachedAppContext,
 } from "./runtime";
-import { getCurrentTrackId, useAppStore } from "./store";
+import { getCurrentJobId, useAppStore } from "./store";
 import {
   getTuningParamsFromEngine,
   serializeParams,
@@ -295,6 +296,7 @@ export function initializePlayback(): void {
     });
 
     autocanonizer.setOnBeat((index, beat, cursorTimes) => {
+      markCanonBeat();
       useAppStore.setState({
         beatsPlayedText: `${index + 1}`,
         lastBeatIndex: index,
@@ -859,7 +861,7 @@ export function copyShortUrl(): void {
     if (!context) {
       return;
     }
-    const trackId = useAppStore.getState().lastTrackId ?? useAppStore.getState().lastJobId;
+    const trackId = getCurrentJobId();
     if (!trackId) {
       setAnalysisStatus(
         context,
@@ -1061,7 +1063,7 @@ export function setPlayMode(mode: PlayMode): void {
     maybePrepareWubMachine(context);
     syncExtrasPopup(useAppStore.getState().selectedEdge);
     if (useAppStore.getState().activeTabId === "play") {
-      const currentId = getCurrentTrackId();
+      const currentId = getCurrentJobId();
       if (currentId) {
         useAppStore
           .getState()

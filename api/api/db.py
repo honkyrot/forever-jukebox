@@ -54,10 +54,14 @@ JOB_SELECT_COLUMNS = (
     "j.bpm_multiplier, j.bpm_locked, j.forced_bpm"
 )
 
+# Public lists show only sources with a finished analysis.
 TRACKS_BASE_FILTER = """
         s.track_title IS NOT NULL
           AND s.track_title != ''
           AND s.play_count > 0
+          AND EXISTS (
+            SELECT 1 FROM jobs cj WHERE cj.source_ref = s.id AND cj.status = 'complete'
+          )
 """
 
 PROVIDERS = {"youtube", "soundcloud", "bandcamp", "upload"}
@@ -621,6 +625,12 @@ def requeue_job_for_reanalysis(
     return now if int(cur.rowcount or 0) == 1 else None
 
 
+def list_downloading_job_ids(db_path: Path) -> list[str]:
+    with _connect(db_path) as conn:
+        rows = conn.execute("SELECT id FROM jobs WHERE status = 'downloading'").fetchall()
+    return [row[0] for row in rows]
+
+
 def recover_stalled_processing_jobs(db_path: Path) -> int:
     now = _utc_now()
     with _connect(db_path) as conn:
@@ -950,7 +960,7 @@ def get_top_tracks(
               (
                 SELECT j.id
                 FROM jobs j
-                WHERE j.source_ref = s.id
+                WHERE j.source_ref = s.id AND j.status = 'complete'
                 ORDER BY j.updated_at DESC, j.id DESC
                 LIMIT 1
               ) AS id,
@@ -1013,7 +1023,7 @@ def get_recent_tracks(db_path: Path, limit: int = 10) -> list[dict]:
               (
                 SELECT j.id
                 FROM jobs j
-                WHERE j.source_ref = s.id
+                WHERE j.source_ref = s.id AND j.status = 'complete'
                 ORDER BY j.updated_at DESC, j.id DESC
                 LIMIT 1
               ) AS id,

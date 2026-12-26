@@ -1,11 +1,18 @@
 import type { AppContext } from "../context";
-import { PENDING_STEP, setAnalysisStatus, setLoadingStep, setTrackStepProgress } from "../ui";
+import {
+  PENDING_STEP,
+  setAnalysisStatus,
+  setLoadingStep,
+  setTrackStepProgress,
+  showToast,
+} from "../ui";
 import {
   fetchAnalysis,
   fetchAudio,
   fetchJobBySource,
   recordPlay,
   retryJob,
+  startYoutubeAnalysis,
   type AnalysisComplete,
   type AnalysisResponse,
 } from "../api";
@@ -21,6 +28,7 @@ import {
   updateCachedTrack,
 } from "../cache";
 import { ANALYSIS_POLL_INTERVAL_MS } from "../constants";
+import { getDeleteToken } from "../delete-tokens";
 import { formatErrorForDisplay } from "../errorDisplay";
 import i18n from "../i18n";
 import { isLikelyJobId } from "../identity";
@@ -29,9 +37,11 @@ import {
   activatePlaylistTrack,
   emptyPlaylist,
   isPlaylistActive,
+  normalizePlaylistSourceType,
   PLAYLIST_MAX_TRACKS,
   playlistTrackKey,
   replaceActivePlaylistTrack,
+  replacedPlaylistTrackTitle,
   savePlaylist,
   type PlaylistSourceType,
   type PlaylistTrack,
@@ -50,9 +60,7 @@ import {
   isStaleLoad,
 } from "./load-generation";
 import {
-  applyTuningParamsFromUrl,
-  clearTuningParamsFromUrl,
-  getTuningParamsStringFromUrl,
+  applyTuningParams,
   resetAudioModeToOff,
   syncTuningParamsState,
   writeTuningParamsToUrl,
@@ -99,8 +107,8 @@ import {
 import { clearCachedSongSyncSources } from "./song-sync";
 import { syncPredictedJumps } from "./branch-lookahead";
 import {
-  applyAnchorBranchFromUrl,
-  applyDeletedEdgesFromUrl,
+  applyAnchorBranch,
+  applyDeletedEdges,
   syncDeletedEdgeState,
 } from "./tuning-forms";
 
@@ -139,7 +147,7 @@ function maybeUpdateDeleteEligibility(
     const createdMs = Date.parse(createdAt);
     if (!Number.isNaN(createdMs)) {
       const ageMs = Date.now() - createdMs;
-      eligible = ageMs <= 30 * 60 * 1000;
+      eligible = ageMs <= 30 * 60 * 1000 && getDeleteToken(jobId) !== null;
     }
   } else {
     useAppStore.setState({ deleteEligible: false });
@@ -172,7 +180,7 @@ export function resetForNewTrack(
   const shouldClearTuning = options?.clearTuning ?? false;
   const shouldPreserveTuning = options?.clearTuning === false;
   const preservedTuningParams = shouldPreserveTuning
-    ? (useAppStore.getState().tuningParams ?? getTuningParamsStringFromUrl())
+    ? useAppStore.getState().tuningParams
     : null;
   const hadTrackLoaded =
     useAppStore.getState().audioLoaded ||
@@ -272,7 +280,6 @@ export function resetForNewTrack(
   resetWubMachine(context);
   if (shouldClearTuning) {
     useAppStore.setState({ tuningParams: null });
-    clearTuningParamsFromUrl(true);
   }
   engine.updateConfig({
     ...defaultConfig,
@@ -320,9 +327,6 @@ export function resetForNewTrack(
     useAppStore.setState({ tuningParams: preservedTuningParams });
   } else {
     syncTuningParamsState(context);
-  }
-  if (hadTrackLoaded && !shouldClearTuning) {
-    writeTuningParamsToUrl(useAppStore.getState().tuningParams, true);
   }
   updateTrackInfo(context);
   const emptyVizData = {
@@ -427,7 +431,9 @@ export function applyAnalysisResult(
           }
         : {}),
   });
-  applyTuningParamsFromUrl(context);
+  // The store holds the loading track's tuning; the URL may belong to another tab.
+  const tuning = new URLSearchParams(useAppStore.getState().tuningParams ?? "");
+  applyTuningParams(context, tuning);
   const restoredConfigPatch: Partial<JukeboxConfig> = {};
   if (savedOffset !== 0) {
     restoredConfigPatch.timeSignatureTrackOffsets = restoredTrackOffsets;
@@ -457,8 +463,8 @@ export function applyAnalysisResult(
   metronomeOverlay.setBeatsPerBar(detectedBeatsPerBar);
   useAppStore.setState({ metronomeDetectedBeatsPerBar: detectedBeatsPerBar });
   syncMetronomeOverlayFromStore(context);
-  applyDeletedEdgesFromUrl(context);
-  applyAnchorBranchFromUrl(context);
+  applyDeletedEdges(context, tuning);
+  applyAnchorBranch(context, tuning);
   autocanonizer.setAnalysis(response.result, response.result.track?.duration);
   setWubMachineAnalysis(response.result);
   useAppStore.setState({ vizData: engine.getVisualizationData() });
@@ -642,6 +648,62 @@ export async function pollAnalysis(
   }
 }
 
+// The active entry for this source when it was queued from search and so may have no job yet.
+function queuedPlaylistTrack(source: { provider: string; id: string }): PlaylistTrack | null {
+  const playlist = useAppStore.getState().playlist;
+  const active = isPlaylistActive(playlist) ? playlist.tracks[playlist.currentIndex] : null;
+  return active?.queued && active.id === source.id && source.provider === "youtube"
+    ? active
+    : null;
+}
+
+// Stores the job id in the queued entry that is still active.
+function adoptQueuedPlaylistJob(
+  deps: PlaybackDeps,
+  track: PlaylistTrack,
+  response: AnalysisResponse | null,
+) {
+  const jobId = response?.id;
+  const playlist = useAppStore.getState().playlist;
+  const active = isPlaylistActive(playlist) ? playlist.tracks[playlist.currentIndex] : null;
+  if (!jobId || !active || playlistTrackKey(active) !== playlistTrackKey(track)) {
+    return;
+  }
+  const adopted = {
+    ...withoutQueued(active),
+    id: jobId,
+    sourceType: normalizePlaylistSourceType(response.source_provider),
+  };
+  // An entry for the same job is merged into this one: keep its stored tuning and mode.
+  const existing = playlist.tracks.find(
+    (candidate) => playlistTrackKey(candidate) === playlistTrackKey(adopted),
+  );
+  useAppStore.setState({
+    playlist: replaceActivePlaylistTrack(
+      playlist,
+      existing
+        ? { ...adopted, tuningParams: existing.tuningParams, playMode: existing.playMode }
+        : adopted,
+    ),
+  });
+  // The analysis applies the stored tuning, and the loaded track's tuning is synced back into the entry.
+  if (
+    existing &&
+    (existing.playMode ?? "jukebox") === "jukebox" &&
+    useAppStore.getState().playMode === "jukebox"
+  ) {
+    useAppStore.setState({ tuningParams: existing.tuningParams ?? null });
+    writeTuningParamsToUrl(existing.tuningParams ?? null, true);
+  }
+  savePlaylist(useAppStore.getState().playlist);
+  deps.onPlaylistChange?.();
+}
+
+function withoutQueued(track: PlaylistTrack): PlaylistTrack {
+  const { queued: _queued, ...rest } = track;
+  return rest;
+}
+
 async function continueTrackLoadWithResponse(
   context: AppContext,
   deps: PlaybackDeps,
@@ -727,7 +789,10 @@ function normalizeTrackIdentityFromResponse(
   if (previousTrackId !== response.id) {
     deps.onTrackChange?.(response.id);
     const { navigateToTrackWithState, tuningParams, playMode } = useAppStore.getState();
-    navigateToTrackWithState(response.id, { replace: true, tuningParams, playMode });
+    // A user who left Listen stays where they are; returning to Listen shows the job URL.
+    if (useAppStore.getState().activeTabId === "play") {
+      navigateToTrackWithState(response.id, { replace: true, tuningParams, playMode });
+    }
   }
   return previousTrackId;
 }
@@ -818,6 +883,22 @@ async function loadTrack(
     }
     if (source.type === "job" && response === null) {
       options?.onJobMissing?.();
+    }
+    const queuedTrack = source.type === "source" ? queuedPlaylistTrack(source) : null;
+    if (queuedTrack) {
+      // A queued entry has no job until it is played: create it with the entry's Spotify title/artist.
+      response ??= await startYoutubeAnalysis({
+        youtube_id: source.id,
+        title: queuedTrack.title,
+        artist: queuedTrack.artist,
+      });
+      if (isStaleLoad(generation)) {
+        return false;
+      }
+      // A failed job keeps the entry queued, so the playlist rolls back to the previous entry.
+      if (!isAnalysisFailed(response)) {
+        adoptQueuedPlaylistJob(deps, queuedTrack, response);
+      }
     }
     if (source.type === "job" && isAnalysisFailed(response)) {
       response = await retryJob(source.id);
@@ -919,12 +1000,22 @@ function handlePlaylistForNormalTrackLoad(
   const track =
     options?.selectedTrack ?? playlistTrackFromLoadSource(source, useAppStore.getState().tuningParams);
   if (isPlaylistActive(playlist)) {
+    // A source id of the playing song (a favorite) is not a replacement.
+    if (track.id !== useAppStore.getState().lastSourceId) {
+      showReplacedToast(replacedPlaylistTrackTitle(playlist, track));
+    }
     useAppStore.setState({ playlist: replaceActivePlaylistTrack(playlist, track) });
     savePlaylist(useAppStore.getState().playlist);
     deps.onPlaylistChange?.();
     return;
   }
   setSingleTrackPlaylist(deps, track);
+}
+
+export function showReplacedToast(title: string | null) {
+  if (title !== null) {
+    showToast(i18n.t("playlist.replaced", { title }), { icon: "swap_horiz" });
+  }
 }
 
 // A normal load outside an active playlist makes the loaded track the sole
@@ -950,10 +1041,8 @@ function reconcilePreservedPlaylistTrack(
     );
     return;
   }
-  const sourceKey = playlistTrackKey(playlistTrackIdentityFromLoadSource(source));
-  const matchingIndex = playlist.tracks.findIndex(
-    (track) => playlistTrackKey(track) === sourceKey,
-  );
+  // Deep links carry job ids, which are unique; their source type is unknown here.
+  const matchingIndex = playlist.tracks.findIndex((track) => track.id === source.id);
   if (matchingIndex >= 0) {
     if (playlist.currentIndex === matchingIndex) {
       return;
