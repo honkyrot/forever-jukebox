@@ -1,6 +1,9 @@
 /** Color rendering modes for the background audio visualizer bars. */
 export type AudioVisualizerColorMode = "rainbow" | "flat";
 
+/** Placement modes for the background audio visualizer canvas. */
+export type AudioVisualizerPlacement = "auto" | "background" | "inline";
+
 /** User-adjustable audio visualizer options (persisted as one JSON blob). */
 export interface AudioVisualizerSettings {
 	bars: number;
@@ -16,6 +19,9 @@ export interface AudioVisualizerSettings {
 	colorMode: AudioVisualizerColorMode;
 	// CSS hex color used when colorMode is "flat".
 	flatColor: string;
+	// Where the visualizer renders: auto (gutters on wide, inside viz on narrow),
+	// background (always behind page content), or inline (always inside #jukebox-viz).
+	placement: AudioVisualizerPlacement;
 }
 
 export const AUDIO_VISUALIZER_MIN_BARS = 8;
@@ -37,6 +43,7 @@ export const DEFAULT_AUDIO_VISUALIZER_SETTINGS: AudioVisualizerSettings = {
 	freqScale: 1,
 	colorMode: "rainbow",
 	flatColor: "#4da3ff",
+	placement: "auto",
 };
 
 const STORAGE_KEY = "audioVisualizerSettings";
@@ -107,6 +114,10 @@ export function normalizeAudioVisualizerSettings(
 			/^#[0-9a-fA-F]{6}$/.test(input.flatColor)
 				? input.flatColor
 				: d.flatColor,
+		placement:
+			input?.placement === "background" || input?.placement === "inline"
+				? input.placement
+				: d.placement,
 	};
 }
 

@@ -2904,6 +2904,9 @@ body.playlist-add-enabled.playlist-add-sticky .playlist-add-button {
 #jukebox-viz {
   display: flex;
   flex-direction: column;
+  /* Establish a stacking context so the inline fallback visualizer at z-index: -1
+     paints above var(--viz-bg) and behind the viz canvases and controls. */
+  isolation: isolate;
 }
 
 #viz-panel:fullscreen {
@@ -5650,6 +5653,17 @@ body.theme-light .viz-bpm.is-bpm-changed {
   inset: 0;
   width: 100vw;
   height: 100vh;
+  z-index: -1;
+  pointer-events: none;
+}
+
+/* Fallback audio visualizer rendered inside #jukebox-viz when the viewport
+   has no side gutters (vertical monitors, phones, narrow windows, or fullscreen). */
+.viz canvas.audio-visualizer-inline {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   z-index: -1;
   pointer-events: none;
 }

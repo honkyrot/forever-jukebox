@@ -17,8 +17,15 @@ describe("audio visualizer settings", () => {
       normalizeAudioVisualizerSettings({
         colorMode: "bogus" as never,
         flatColor: "red",
+        placement: "nowhere" as never,
       }),
     ).toEqual(DEFAULT_AUDIO_VISUALIZER_SETTINGS);
+    expect(
+      normalizeAudioVisualizerSettings({ placement: "background" }).placement,
+    ).toBe("background");
+    expect(
+      normalizeAudioVisualizerSettings({ placement: "inline" }).placement,
+    ).toBe("inline");
   });
 
   it("clamps bars, smoothing, amplitude, curve, and freqScale to their ranges", () => {

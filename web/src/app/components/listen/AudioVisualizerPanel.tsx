@@ -13,6 +13,7 @@ import {
   normalizeAudioVisualizerSettings,
   storeAudioVisualizerSettings,
   type AudioVisualizerColorMode,
+  type AudioVisualizerPlacement,
   type AudioVisualizerSettings,
 } from "../../audio-visualizer-settings";
 import { useAppStore } from "../../store";
@@ -175,6 +176,22 @@ export function AudioVisualizerPanel() {
             update({ freqScale: Number(event.target.value) })
           }
         />
+      </div>
+      <div className="multi-time-sig-mode">
+        <label htmlFor="audio-visualizer-placement">Placement</label>
+        <select
+          id="audio-visualizer-placement"
+          value={settings.placement}
+          onChange={(event) =>
+            update({
+              placement: event.target.value as AudioVisualizerPlacement,
+            })
+          }
+        >
+          <option value="auto">Auto</option>
+          <option value="background">Background</option>
+          <option value="inline">Inside viz</option>
+        </select>
       </div>
       <div className="multi-time-sig-mode">
         <label htmlFor="audio-visualizer-color-mode">Color</label>
