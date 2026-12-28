@@ -5,6 +5,7 @@ import {
   adjustLyricsOffset,
   applyManualLyricsOverride,
   clampLyricsOffsetSec,
+  clearAdminLyricsOverride,
   clearTrackLyrics,
   loadLyricsForCurrentTrack,
   resetLyricsOffset,
@@ -14,17 +15,26 @@ import {
   resolveStoredLyricsOverrideForTrack,
   resolveStoredLyricsPanelOpen,
   resolveStoredLyricsRomanizationEnabled,
+  saveAdminLyricsOverride,
   setLyricsKaraokeEnabled,
   setLyricsPanelOpen,
   setLyricsRomanizationEnabled,
 } from "./lyrics";
-import { fetchJobLyrics, resolveManualLyrics } from "./api";
+import { ADMIN_KEY_STORAGE_KEY } from "./admin";
+import {
+  clearAdminLyrics,
+  fetchJobLyrics,
+  resolveManualLyrics,
+  saveAdminLyrics,
+} from "./api";
 import { useAppStore } from "./store";
 
 vi.mock("./api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./api")>()),
   fetchJobLyrics: vi.fn(),
   resolveManualLyrics: vi.fn(),
+  saveAdminLyrics: vi.fn(),
+  clearAdminLyrics: vi.fn(),
 }));
 
 const initialState = useAppStore.getState();
@@ -219,5 +229,95 @@ describe("lyrics store & persistence", () => {
     expect(useAppStore.getState().lyricsManualOverride).toBe(false);
     expect(resolveStoredLyricsOverrideForTrack("track-mili")).toBeNull();
     expect(fetchJobLyrics).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports admin server pinning while still letting users override locally", async () => {
+    localStorage.setItem(ADMIN_KEY_STORAGE_KEY, "secret-admin");
+    vi.mocked(saveAdminLyrics).mockResolvedValueOnce({
+      status: "found",
+      pinned: true,
+      lyrics: {
+        Type: "Syllable",
+        source: "admin",
+        Content: [
+          {
+            Type: "Vocal",
+            Lead: {
+              StartTime: 1.0,
+              EndTime: 2.0,
+              Syllables: [{ Text: "Canonical", StartTime: 1.0, EndTime: 2.0, IsPartOfWord: false }],
+            },
+          },
+        ],
+      },
+    });
+    vi.mocked(resolveManualLyrics).mockResolvedValueOnce({
+      status: "found",
+      lyrics: {
+        Type: "Line",
+        source: "manual",
+        Content: [{ Type: "Vocal", Text: "My local edit", StartTime: 1.0, EndTime: 2.0 }],
+      },
+    });
+    vi.mocked(fetchJobLyrics).mockResolvedValueOnce({
+      status: "found",
+      pinned: true,
+      lyrics: {
+        Type: "Syllable",
+        source: "admin",
+        Content: [
+          {
+            Type: "Vocal",
+            Lead: {
+              StartTime: 1.0,
+              EndTime: 2.0,
+              Syllables: [{ Text: "Canonical", StartTime: 1.0, EndTime: 2.0, IsPartOfWord: false }],
+            },
+          },
+        ],
+      },
+    });
+    vi.mocked(clearAdminLyrics).mockResolvedValueOnce(undefined);
+    vi.mocked(fetchJobLyrics).mockResolvedValueOnce({
+      status: "found",
+      pinned: false,
+      lyrics: {
+        Type: "Line",
+        source: "lrclib",
+        Content: [{ Type: "Vocal", Text: "LRCLIB line", StartTime: 1.0, EndTime: 2.0 }],
+      },
+    });
+
+    useAppStore.setState({
+      appConfig: { allow_user_upload: false, allow_user_url: false, allow_lyrics: true },
+      playMode: "jukebox",
+      multiTrackEnabled: false,
+      lastTrackId: "track-pin",
+      lastJobId: "job-pin",
+      trackDurationSec: 180,
+      lyricsPanelOpen: true,
+    });
+
+    const pinned = await saveAdminLyricsOverride({ content: "<tt/>", format: "ttml" });
+    expect(pinned?.type).toBe("syllable");
+    expect(useAppStore.getState().lyricsPinned).toBe(true);
+    expect(useAppStore.getState().lyricsManualOverride).toBe(false);
+
+    // Local manual override still takes precedence in this browser.
+    const local = await applyManualLyricsOverride({ content: "[00:01.00]My local edit", format: "lrc" });
+    expect(local?.type).toBe("line");
+    expect(useAppStore.getState().lyricsManualOverride).toBe(true);
+    expect(useAppStore.getState().lyricsPinned).toBe(false);
+
+    // Clearing the local override restores the admin-pinned server lyrics.
+    const restored = await resetLyricsOverrideForCurrentTrack();
+    expect(restored?.type).toBe("syllable");
+    expect(useAppStore.getState().lyricsManualOverride).toBe(false);
+    expect(useAppStore.getState().lyricsPinned).toBe(true);
+
+    // Clearing the admin pin reverts to open-source server lookup.
+    const unpinned = await clearAdminLyricsOverride();
+    expect(unpinned?.source).toBe("lrclib");
+    expect(useAppStore.getState().lyricsPinned).toBe(false);
   });
 });

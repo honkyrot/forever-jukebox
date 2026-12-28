@@ -7,6 +7,8 @@ import {
   parseStoredVolumePct,
 } from "@forever-jukebox/shared/audio/volume";
 import {
+  AUTOCANONIZER_VISUALIZATION_LABELS,
+  DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX,
   DEFAULT_MULTI_TRACK_VISUALIZATION_INDEX,
   DEFAULT_SONG_SYNC_VISUALIZATION_INDEX,
   DEFAULT_VISUALIZATION_INDEX,
@@ -20,6 +22,7 @@ const WUB_MACHINE_LOOP_STORAGE_KEY = "fj-wub-machine-loop";
 const VISUALIZATION_STORAGE_KEY = "fj-viz";
 const MULTI_VISUALIZATION_STORAGE_KEY = "fj-multi-viz";
 const SONG_SYNC_VISUALIZATION_STORAGE_KEY = "fj-songsync-viz";
+const AUTOCANONIZER_VISUALIZATION_STORAGE_KEY = "fj-autocanonizer-viz";
 const ANCHOR_HIGHLIGHT_STORAGE_KEY = "fj-highlight-anchor-branch";
 const BRANCH_STATS_STORAGE_KEY = "fj-branch-stats-enabled";
 const CUSTOM_ANCHOR_STORAGE_KEY = "fj-custom-anchor-enabled";
@@ -85,6 +88,32 @@ export function resolveStoredSongSyncVisualizationIndex() {
 
 export function storeSongSyncVisualizationIndex(index: number) {
   safeLocalStorageSet(SONG_SYNC_VISUALIZATION_STORAGE_KEY, String(index));
+}
+
+/**
+ * Resolves the persisted Autocanonizer visualization style index from localStorage,
+ * falling back to Classic (index 0) when missing or out of range.
+ */
+export function resolveStoredAutocanonizerVisualizationIndex() {
+  const raw = safeLocalStorageGet(AUTOCANONIZER_VISUALIZATION_STORAGE_KEY);
+  if (raw !== null) {
+    const parsed = Number.parseInt(raw, 10);
+    if (
+      Number.isFinite(parsed) &&
+      parsed >= 0 &&
+      parsed < AUTOCANONIZER_VISUALIZATION_LABELS.length
+    ) {
+      return parsed;
+    }
+  }
+  return DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX;
+}
+
+/**
+ * Persists the selected Autocanonizer visualization style index to localStorage.
+ */
+export function storeAutocanonizerVisualizationIndex(index: number) {
+  safeLocalStorageSet(AUTOCANONIZER_VISUALIZATION_STORAGE_KEY, String(index));
 }
 
 export function resolveStoredFinishOutSong(): boolean {

@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from api import lyrics as lyrics_service
 from api import lyrics_import
+from api import lyrics_open
 from api import lyrics_romanize
 from api.models import LyricsManualRequest
 from api.routes import config as config_route
@@ -41,7 +42,12 @@ class _FakeHttpClient:
 
 class LyricsConfigTests(unittest.TestCase):
     def test_app_config_exposes_allow_lyrics_flag(self) -> None:
+        # Lyrics stay enabled by default via open-source fallbacks and manual import.
         with patch.dict(os.environ, {}, clear=True):
+            payload = json.loads(config_route.get_app_config().body)
+        self.assertIs(payload["allow_lyrics"], True)
+
+        with patch.dict(os.environ, {"ALLOW_LYRICS": "false"}, clear=True):
             payload = json.loads(config_route.get_app_config().body)
         self.assertIs(payload["allow_lyrics"], False)
 
@@ -754,8 +760,8 @@ class LyricsResolutionTests(unittest.TestCase):
 
 
 class LyricsRouteCacheTests(unittest.TestCase):
-    def test_returns_503_when_key_missing(self) -> None:
-        with patch.dict(os.environ, {}, clear=True):
+    def test_returns_503_when_lyrics_disabled(self) -> None:
+        with patch.dict(os.environ, {"ALLOW_LYRICS": "false"}, clear=True):
             with self.assertRaises(HTTPException) as ctx:
                 lyrics_route.get_job_lyrics("job-1")
         self.assertEqual(ctx.exception.status_code, 503)
@@ -791,7 +797,7 @@ class LyricsRouteCacheTests(unittest.TestCase):
                 patch.dict(os.environ, {"SPICY_LYRICS_CLIENT_KEY": "sl_pk_secret"}, clear=True),
                 patch.object(lyrics_route, "get_job", return_value=job),
                 patch.object(lyrics_route, "get_store", return_value=store),
-                patch.object(lyrics_route, "resolve_track_lyrics", side_effect=fake_resolve),
+                patch.object(lyrics_route, "resolve_track_lyrics_with_fallback", side_effect=fake_resolve),
             ):
                 first = json.loads(lyrics_route.get_job_lyrics("job-1", refresh=False, duration=180.0).body)
                 second = json.loads(lyrics_route.get_job_lyrics("job-1", refresh=False, duration=180.0).body)
@@ -864,7 +870,7 @@ class LyricsRouteCacheTests(unittest.TestCase):
                 patch.dict(os.environ, {"SPICY_LYRICS_CLIENT_KEY": "sl_pk_secret"}, clear=True),
                 patch.object(lyrics_route, "get_job", side_effect=fake_get_job),
                 patch.object(lyrics_route, "get_store", return_value=store),
-                patch.object(lyrics_route, "resolve_track_lyrics", side_effect=fake_resolve),
+                patch.object(lyrics_route, "resolve_track_lyrics_with_fallback", side_effect=fake_resolve),
             ):
                 good_res = json.loads(lyrics_route.get_job_lyrics("job-good", refresh=False, duration=240.0).body)
                 self.assertEqual(good_res["status"], "found")
@@ -917,7 +923,7 @@ class LyricsRouteCacheTests(unittest.TestCase):
                 patch.dict(os.environ, {"SPICY_LYRICS_CLIENT_KEY": "sl_pk_secret"}, clear=True),
                 patch.object(lyrics_route, "get_job", return_value=job),
                 patch.object(lyrics_route, "get_store", return_value=store),
-                patch.object(lyrics_route, "resolve_track_lyrics", side_effect=fake_resolve),
+                patch.object(lyrics_route, "resolve_track_lyrics_with_fallback", side_effect=fake_resolve),
             ):
                 res = json.loads(lyrics_route.get_job_lyrics("job-ren", refresh=False, duration=180.0).body)
                 self.assertEqual(res["track_id"], "new-id")
@@ -926,16 +932,22 @@ class LyricsRouteCacheTests(unittest.TestCase):
     def test_stateless_manual_search_and_resolve_routes(self) -> None:
         fetch_calls: list[str] = []
 
-        def fake_fetch(_key: str, track_id: str):
+        def fake_fetch(_key: str | None, raw_track_id: str):
+            track_id = lyrics_service.extract_spicy_track_id(raw_track_id)
+            if not track_id:
+                raise ValueError("Invalid track identifier")
             fetch_calls.append(track_id)
-            return {
-                "Type": "Syllable",
-                "source": "spicy_lyrics",
-                "id": track_id,
-                "Content": [],
-            }
+            return (
+                track_id,
+                {
+                    "Type": "Syllable",
+                    "source": "spicy_lyrics",
+                    "id": track_id,
+                    "Content": [],
+                },
+            )
 
-        def fake_manual_search(api_key: str, **kwargs):
+        def fake_manual_search(api_key: str | None, **kwargs):
             return [
                 {
                     "id": "syl-1",
@@ -952,8 +964,8 @@ class LyricsRouteCacheTests(unittest.TestCase):
 
         with (
             patch.dict(os.environ, {"SPICY_LYRICS_CLIENT_KEY": "sl_pk_secret"}, clear=True),
-            patch.object(lyrics_route, "fetch_spicy_lyrics", side_effect=fake_fetch),
-            patch.object(lyrics_route, "search_spicy_tracks_manual", side_effect=fake_manual_search),
+            patch.object(lyrics_route, "fetch_manual_track_lyrics", side_effect=fake_fetch),
+            patch.object(lyrics_route, "search_tracks_manual_with_fallback", side_effect=fake_manual_search),
             patch.object(lyrics_route, "get_store", side_effect=AssertionError("Manual routes must stay stateless")),
         ):
             search_res = json.loads(
@@ -1373,7 +1385,7 @@ class LyricsRomanizationTests(unittest.TestCase):
                 patch.dict(os.environ, {"SPICY_LYRICS_CLIENT_KEY": "sl_pk_secret"}, clear=True),
                 patch.object(lyrics_route, "get_job", side_effect=fake_get_job),
                 patch.object(lyrics_route, "get_store", return_value=store),
-                patch.object(lyrics_route, "resolve_track_lyrics", side_effect=fake_resolve),
+                patch.object(lyrics_route, "resolve_track_lyrics_with_fallback", side_effect=fake_resolve),
             ):
                 cached_res = json.loads(lyrics_route.get_job_lyrics("job-cached", refresh=False, duration=200.0).body)
                 self.assertTrue(cached_res["lyrics"]["HasTransliterations"])
@@ -1391,11 +1403,14 @@ class LyricsRomanizationTests(unittest.TestCase):
             patch.dict(os.environ, {"SPICY_LYRICS_CLIENT_KEY": "sl_pk_secret"}, clear=True),
             patch.object(
                 lyrics_route,
-                "fetch_spicy_lyrics",
-                return_value={
-                    "Type": "Line",
-                    "Content": [{"Type": "Vocal", "Text": "사랑해", "StartTime": 1.0, "EndTime": 2.0}],
-                },
+                "fetch_manual_track_lyrics",
+                return_value=(
+                    "0QB80KYr6gfXcWg5keXib7",
+                    {
+                        "Type": "Line",
+                        "Content": [{"Type": "Vocal", "Text": "사랑해", "StartTime": 1.0, "EndTime": 2.0}],
+                    },
+                ),
             ),
         ):
             manual_id_res = json.loads(
@@ -1426,6 +1441,227 @@ class LyricsRomanizationTests(unittest.TestCase):
             )
             self.assertEqual(manual_ttml_res["lyrics"]["Content"][0]["TransliteratedText"], "Custom Hoshi")
             self.assertEqual(manual_ttml_res["lyrics"]["Content"][1]["TransliteratedText"], "yozora")
+
+
+class OpenLyricsFallbackAndAdminPinTests(unittest.TestCase):
+    def test_falls_back_to_amll_then_lrclib_when_spicy_key_missing_or_errors(self) -> None:
+        sample_ttml = """<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+  <body>
+    <div>
+      <p begin="1.0" end="2.5" ttm:agent="v1">
+        <span begin="1.0" end="1.5">Bad</span> <span begin="1.6" end="2.5">Apple</span>
+      </p>
+    </div>
+  </body>
+</tt>"""
+
+        def amll_handler(url: str, params, headers):
+            if url.endswith("/lyrics/search"):
+                return _FakeResponse(
+                    200,
+                    {
+                        "status": 200,
+                        "data": {
+                            "items": [
+                                {
+                                    "id": 9001,
+                                    "musicNames": ["Bad Apple!!"],
+                                    "artistNames": ["nomico", "Alstroemeria Records"],
+                                    "albumNames": ["Lovelight"],
+                                }
+                            ]
+                        },
+                    },
+                )
+            if url.endswith("/lyrics/get"):
+                return _FakeResponse(
+                    200,
+                    {"status": 200, "data": {"id": 9001, "lyrics": sample_ttml}},
+                )
+            raise AssertionError(f"Unexpected URL {url}")
+
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(lyrics_open, "get_client", return_value=_FakeHttpClient(amll_handler)),
+        ):
+            res = lyrics_open.resolve_track_lyrics_with_fallback(
+                None,
+                title="Bad Apple!!",
+                artist="nomico",
+                duration=219.0,
+            )
+        self.assertEqual(res["status"], "found")
+        self.assertEqual(res["track_id"], "amll:9001")
+        self.assertEqual(res["lyrics"]["Type"], "Syllable")
+        self.assertEqual(res["lyrics"]["source"], "amll")
+
+        # When Spicy errors and AMLL returns empty, fall back to LRCLIB synced lyrics.
+        def lrclib_handler(url: str, params, headers):
+            if "api.amll.dev" in url:
+                return _FakeResponse(200, {"status": 200, "data": {"items": []}})
+            if url.endswith("/api/get"):
+                return _FakeResponse(
+                    200,
+                    {
+                        "id": 4242,
+                        "trackName": "Still Alive",
+                        "artistName": "GLaDOS",
+                        "duration": 177.0,
+                        "syncedLyrics": "[00:01.10] This was a triumph\n[00:03.68] Huge success\n",
+                    },
+                )
+            raise AssertionError(f"Unexpected URL {url}")
+
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(lyrics_open, "resolve_track_lyrics", side_effect=RuntimeError("Spicy 401")),
+            patch.object(lyrics_open, "get_client", return_value=_FakeHttpClient(lrclib_handler)),
+        ):
+            res2 = lyrics_open.resolve_track_lyrics_with_fallback(
+                "rejected_key",
+                title="Still Alive",
+                artist="GLaDOS",
+                duration=177.0,
+            )
+        self.assertEqual(res2["status"], "found")
+        self.assertEqual(res2["track_id"], "lrclib:4242")
+        self.assertEqual(res2["lyrics"]["Type"], "Line")
+        self.assertEqual(res2["lyrics"]["source"], "lrclib")
+
+    def test_manual_search_and_id_lookup_work_without_spicy_key(self) -> None:
+        def open_handler(url: str, params, headers):
+            if "api.amll.dev" in url and url.endswith("/lyrics/search"):
+                return _FakeResponse(
+                    200,
+                    {
+                        "status": 200,
+                        "data": {
+                            "items": [
+                                {
+                                    "id": 12345,
+                                    "musicNames": ["Still Alive"],
+                                    "artistNames": ["GLaDOS"],
+                                    "albumNames": ["Portal"],
+                                }
+                            ]
+                        },
+                    },
+                )
+            if "lrclib.net" in url and url.endswith("/search"):
+                return _FakeResponse(
+                    200,
+                    [
+                        {
+                            "id": 777,
+                            "trackName": "Still Alive",
+                            "artistName": "GLaDOS",
+                            "albumName": "Portal",
+                            "duration": 177.0,
+                            "syncedLyrics": "[00:01.00] This was a triumph\n",
+                        }
+                    ],
+                )
+            if "lrclib.net" in url and url.endswith("/get/777"):
+                return _FakeResponse(
+                    200,
+                    {
+                        "id": 777,
+                        "trackName": "Still Alive",
+                        "artistName": "GLaDOS",
+                        "duration": 177.0,
+                        "syncedLyrics": "[00:01.00] This was a triumph\n",
+                    },
+                )
+            raise AssertionError(f"Unexpected URL {url}")
+
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(lyrics_open, "get_client", return_value=_FakeHttpClient(open_handler)),
+        ):
+            search_res = json.loads(
+                lyrics_route.search_lyrics_candidates(
+                    q=None,
+                    title="Still Alive",
+                    artist="GLaDOS",
+                    duration=177.0,
+                    limit=10,
+                    probe=True,
+                ).body
+            )
+            ids = [item["id"] for item in search_res["items"]]
+            self.assertIn("amll:12345", ids)
+            self.assertIn("lrclib:777", ids)
+
+            manual_res = json.loads(
+                lyrics_route.resolve_manual_lyrics(LyricsManualRequest(track_id="lrclib:777")).body
+            )
+            self.assertEqual(manual_res["status"], "found")
+            self.assertEqual(manual_res["track_id"], "lrclib:777")
+            self.assertEqual(manual_res["lyrics"]["source"], "lrclib")
+            self.assertEqual(manual_res["pinned"], False)
+
+    def test_admin_can_pin_ttml_and_clear_server_override_without_api_key(self) -> None:
+        ttml = """<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+  <body>
+    <div>
+      <p begin="1.0" end="2.0" ttm:agent="v1">
+        <span begin="1.0" end="1.4">Admin</span> <span begin="1.5" end="2.0">TTML</span>
+      </p>
+    </div>
+  </body>
+</tt>"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = LocalStore(Path(tmpdir))
+            job = SimpleNamespace(id="job-pin", track_title="My Song", track_artist="My Artist")
+
+            with (
+                patch.dict(os.environ, {"ADMIN_KEY": "secret-admin", "LYRICS_OPEN_FALLBACK": "0"}, clear=True),
+                patch.object(lyrics_route, "get_job", return_value=job),
+                patch.object(lyrics_route, "get_store", return_value=store),
+            ):
+                # Reject unauthorized admin requests.
+                with self.assertRaises(HTTPException) as ctx:
+                    lyrics_route.pin_admin_job_lyrics(
+                        "job-pin",
+                        LyricsManualRequest(content=ttml, format="ttml"),
+                        admin_key="wrong",
+                    )
+                self.assertEqual(ctx.exception.status_code, 403)
+
+                # Pin canonical TTML on server.
+                pinned_res = json.loads(
+                    lyrics_route.pin_admin_job_lyrics(
+                        "job-pin",
+                        LyricsManualRequest(content=ttml, format="ttml"),
+                        admin_key="secret-admin",
+                    ).body
+                )
+                self.assertEqual(pinned_res["status"], "found")
+                self.assertIs(pinned_res["pinned"], True)
+                self.assertEqual(pinned_res["lyrics"]["Type"], "Syllable")
+                self.assertEqual(pinned_res["lyrics"]["source"], "admin")
+
+                # GET serves pinned lyrics even with no API key, no open fallback, and refresh=True.
+                fetched = json.loads(
+                    lyrics_route.get_job_lyrics("job-pin", refresh=True, duration=120.0).body
+                )
+                self.assertEqual(fetched["status"], "found")
+                self.assertIs(fetched["pinned"], True)
+                self.assertEqual(fetched["lyrics"]["Type"], "Syllable")
+
+                # Clearing removes the pinned entry so GET falls back cleanly to not_found.
+                cleared = json.loads(
+                    lyrics_route.clear_admin_job_lyrics("job-pin", admin_key="secret-admin").body
+                )
+                self.assertEqual(cleared["status"], "cleared")
+
+                after_clear = json.loads(
+                    lyrics_route.get_job_lyrics("job-pin", refresh=False, duration=120.0).body
+                )
+                self.assertEqual(after_clear["status"], "not_found")
+                self.assertIs(after_clear["pinned"], False)
 
 
 if __name__ == "__main__":

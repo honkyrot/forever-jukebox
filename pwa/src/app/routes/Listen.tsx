@@ -63,6 +63,7 @@ import {
   type TrackAnalysis,
 } from "@forever-jukebox/shared";
 import {
+  AUTOCANONIZER_VISUALIZATION_LABELS,
   MULTI_TRACK_VISUALIZATION_LABELS,
   SONG_SYNC_VISUALIZATION_LABELS,
   multiTrackVisualizationSeparatesPairedEdges,
@@ -103,6 +104,7 @@ import {
   resolveStoredBranchStatsEnabled,
   resolveStoredCustomAnchorEnabled,
   resolveStoredFinishOutSong,
+  resolveStoredAutocanonizerVisualizationIndex,
   resolveStoredMultiTrackVisualizationIndex,
   resolveStoredSongSyncVisualizationIndex,
   resolveStoredSpectrumEnabled,
@@ -110,6 +112,7 @@ import {
   resolveStoredVolume,
   resolveStoredWubMachineLoop,
   storeAnchorHighlight,
+  storeAutocanonizerVisualizationIndex,
   storeBranchStatsEnabled,
   storeCustomAnchorEnabled,
   storeFinishOutSong,
@@ -122,6 +125,7 @@ import {
 } from "./listen/preferences";
 import {
   formatTrackTitle,
+  isNonLinearAutocanonizerVisualization,
   isNonLinearVisualization,
   playControlIcon,
   playControlText,
@@ -386,6 +390,8 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     React.useState(() => resolveStoredMultiTrackVisualizationIndex());
   const [activeSongSyncVizIndex, setActiveSongSyncVizIndex] =
     React.useState(() => resolveStoredSongSyncVisualizationIndex());
+  const [activeAutocanonizerVizIndex, setActiveAutocanonizerVizIndex] =
+    React.useState(() => resolveStoredAutocanonizerVisualizationIndex());
   const [playMode, setPlayMode] = React.useState<PlayMode>("jukebox");
   const [spectrumEnabled, setSpectrumEnabled] = React.useState<boolean>(() =>
     resolveStoredSpectrumEnabled(),
@@ -927,6 +933,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       beatsPlayed: 0,
       jukeboxCurrentSeconds: 0,
       jukeboxBeatIndex: -1,
+      autocanonizerBeatIndex: -1,
       branchChanceText: `${minProbPct}%`,
       autocanonizerMainSeconds: 0,
       autocanonizerOtherSeconds: 0,
@@ -1046,6 +1053,15 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
   }, [activeSongSyncVizIndex]);
 
   React.useEffect(() => {
+    autocanonizerRef.current?.setActiveVizIndex?.(activeAutocanonizerVizIndex);
+    setVizViewportDirty(false);
+  }, [activeAutocanonizerVizIndex]);
+
+  React.useEffect(() => {
+    storeAutocanonizerVisualizationIndex(activeAutocanonizerVizIndex);
+  }, [activeAutocanonizerVizIndex]);
+
+  React.useEffect(() => {
     bpmBarEnabledRef.current = bpmBarEnabled;
   }, [bpmBarEnabled]);
 
@@ -1092,6 +1108,13 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       }
     });
     autocanonizer.setVisible(playModeRef.current === "autocanonizer");
+    autocanonizer.setActiveVizIndex?.(activeAutocanonizerVizIndex);
+    autocanonizer.setLock2DViewport?.(Boolean(visualPreferences.lock2DViewport));
+    autocanonizer.setOnViewportChange?.((dirty) => {
+      if (playModeRef.current === "autocanonizer") {
+        setVizViewportDirty(dirty);
+      }
+    });
     autocanonizer.setFinishOutSong(finishOutSong);
     autocanonizer.setStreamPans(
       autocanonizerMainPanRef.current / 100,
@@ -1107,6 +1130,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       lastBeatRef.current = index;
       counters.set({
         beatsPlayed: index + 1,
+        autocanonizerBeatIndex: index,
         autocanonizerMainSeconds: cursorTimes.mainSeconds,
         autocanonizerOtherSeconds: cursorTimes.otherSeconds,
         autocanonizerPinkSeconds:
@@ -1262,14 +1286,18 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
   }, [activeMultiTrackVizIndex]);
 
   const showNonLinearSeekBar =
-    playMode === "jukebox" &&
-    !multiTrackEnabled &&
-    isNonLinearVisualization(activeVizIndex) &&
+    ((playMode === "jukebox" &&
+      !multiTrackEnabled &&
+      isNonLinearVisualization(activeVizIndex)) ||
+      (playMode === "autocanonizer" &&
+        isNonLinearAutocanonizerVisualization(activeAutocanonizerVizIndex))) &&
     vizBeats.length > 0;
 
   React.useEffect(() => {
     if (playMode === "jukebox") {
       vizControllerRef.current?.resizeActive();
+    } else if (playMode === "autocanonizer") {
+      autocanonizerRef.current?.resizeNow();
     }
   }, [playMode, showNonLinearSeekBar]);
 
@@ -1690,6 +1718,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     counters.set({
       jukeboxCurrentSeconds: 0,
       jukeboxBeatIndex: -1,
+      autocanonizerBeatIndex: -1,
       branchChanceText: `${minProbPct}%`,
     });
 
@@ -3607,6 +3636,20 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     setActiveSongSyncVizIndex(index);
   };
 
+  const onSetActiveAutocanonizerViz = (index: number) => {
+    if (playMode !== "autocanonizer") {
+      return;
+    }
+    const count =
+      autocanonizerRef.current?.getVizCount?.() ??
+      AUTOCANONIZER_VISUALIZATION_LABELS.length;
+    if (!Number.isFinite(index) || index < 0 || index >= count) {
+      return;
+    }
+    autocanonizerRef.current?.setActiveVizIndex?.(index);
+    setActiveAutocanonizerVizIndex(index);
+  };
+
   const { forceBranchActive, freezeBeatActive } = useListenHotkeys({
     isActive,
     playMode,
@@ -4168,6 +4211,9 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       setVisualPreferences(next);
       vizControllerRef.current?.setVisualPreferences?.(next);
       songsyncRef.current?.setLock2DViewport?.(Boolean(next.lock2DViewport));
+      autocanonizerRef.current?.setLock2DViewport?.(
+        Boolean(next.lock2DViewport),
+      );
     },
     bpmBarEnabled,
     onBpmBarEnabledChange: (enabled: boolean) => {
@@ -4360,6 +4406,12 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
                 SONG_SYNC_VISUALIZATION_LABELS.length
               }
               onActiveSongSyncVizChange={onSetActiveSongSyncViz}
+              activeAutocanonizerVizIndex={activeAutocanonizerVizIndex}
+              autocanonizerVizCount={
+                autocanonizerRef.current?.getVizCount?.() ??
+                AUTOCANONIZER_VISUALIZATION_LABELS.length
+              }
+              onActiveAutocanonizerVizChange={onSetActiveAutocanonizerViz}
               finishOutSong={finishOutSong}
               onFinishOutSongChange={setFinishOutSong}
               loopTrack={loopTrack}
@@ -4410,6 +4462,10 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
               onResetViewport={() => {
                 if (playMode === "songsync") {
                   songsyncRef.current?.resetViewport?.();
+                  return;
+                }
+                if (playMode === "autocanonizer") {
+                  autocanonizerRef.current?.resetViewport?.();
                   return;
                 }
                 vizControllerRef.current?.resetViewport?.();
@@ -4544,12 +4600,29 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
                   <VizSeekBar
                     playMode={playMode}
                     activeVizIndex={activeVizIndex}
+                    activeAutocanonizerVizIndex={activeAutocanonizerVizIndex}
                     activeMixEnabled={activeMixEnabled}
+                    autocanonizerMixEnabled={autocanonizerMixEnabled}
+                    autocanonizerQuadMode={autocanonizerQuadMode}
+                    autocanonizerSingleVoiceCount={
+                      autocanonizerSingleVoiceCount
+                    }
+                    autocanonizerOtherDurationSec={
+                      autocanonizerOtherDurationSec
+                    }
                     beats={vizBeats}
                     lastBranchPoint={vizLastBranchPoint}
                     trackDurationSec={trackDurationSeconds}
                     counters={counters}
-                    onSeekBeat={(index) => startFromBeat(index)}
+                    onSeekBeat={(index) => {
+                      if (playMode === "autocanonizer") {
+                        startAutocanonizerPlayback(index, {
+                          resetSession: false,
+                        });
+                        return;
+                      }
+                      startFromBeat(index);
+                    }}
                   />
                 }
               />

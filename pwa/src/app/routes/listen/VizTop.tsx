@@ -2,9 +2,12 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { SymbolIcon } from "@/ui/components/SymbolIcon";
 import {
+  AUTOCANONIZER_VISUALIZATION_LABELS,
   MULTI_TRACK_VISUALIZATION_DESCRIPTION,
   MULTI_TRACK_VISUALIZATION_LABELS,
   SONG_SYNC_VISUALIZATION_LABELS,
+  getAutocanonizerVisualizationDescription,
+  getAutocanonizerVisualizationSelectEntries,
   getMultiTrackVisualizationDescription,
   getMultiTrackVisualizationDimension,
   getMultiTrackVisualizationSelectEntries,
@@ -36,6 +39,9 @@ export function VizTop({
   activeSongSyncVizIndex = 0,
   songSyncVizCount = SONG_SYNC_VISUALIZATION_LABELS.length,
   onActiveSongSyncVizChange,
+  activeAutocanonizerVizIndex = 0,
+  autocanonizerVizCount = AUTOCANONIZER_VISUALIZATION_LABELS.length,
+  onActiveAutocanonizerVizChange,
   finishOutSong,
   onFinishOutSongChange,
   loopTrack,
@@ -73,6 +79,9 @@ export function VizTop({
   activeSongSyncVizIndex?: number;
   songSyncVizCount?: number;
   onActiveSongSyncVizChange?: (index: number) => void;
+  activeAutocanonizerVizIndex?: number;
+  autocanonizerVizCount?: number;
+  onActiveAutocanonizerVizChange?: (index: number) => void;
   finishOutSong: boolean;
   onFinishOutSongChange: (checked: boolean) => void;
   loopTrack: boolean;
@@ -135,23 +144,29 @@ export function VizTop({
     (entry) => getMultiTrackVisualizationDimension(entry.index) === "3D",
   );
   const songSyncEntries = getSongSyncVisualizationSelectEntries(songSyncVizCount);
+  const autocanonizerEntries =
+    getAutocanonizerVisualizationSelectEntries(autocanonizerVizCount);
 
   const isActiveThreeD = isMultiTrackJukebox
     ? isThreeDMultiTrackVisualization(activeMultiTrackVizIndex)
     : !activeMixEnabled && isThreeDVisualization(activeVizIndex);
-  const vizDescription = isSongSync
-    ? getSongSyncVisualizationDescription(activeSongSyncVizIndex)
-    : isMultiTrackJukebox
-      ? (getMultiTrackVisualizationDescription(activeMultiTrackVizIndex) ??
-        MULTI_TRACK_VISUALIZATION_DESCRIPTION)
-      : activeMixEnabled
-        ? MULTI_TRACK_VISUALIZATION_DESCRIPTION
-        : getVisualizationDescription(activeVizIndex);
-  const vizKey = isSongSync
-    ? `songsync:${activeSongSyncVizIndex}`
-    : isMultiTrackJukebox
-      ? `multi:${activeMultiTrackVizIndex}`
-      : `${activeVizIndex}:${activeMixEnabled}`;
+  const vizDescription = isCanonizer
+    ? getAutocanonizerVisualizationDescription(activeAutocanonizerVizIndex)
+    : isSongSync
+      ? getSongSyncVisualizationDescription(activeSongSyncVizIndex)
+      : isMultiTrackJukebox
+        ? (getMultiTrackVisualizationDescription(activeMultiTrackVizIndex) ??
+          MULTI_TRACK_VISUALIZATION_DESCRIPTION)
+        : activeMixEnabled
+          ? MULTI_TRACK_VISUALIZATION_DESCRIPTION
+          : getVisualizationDescription(activeVizIndex);
+  const vizKey = isCanonizer
+    ? `autocanonizer:${activeAutocanonizerVizIndex}`
+    : isSongSync
+      ? `songsync:${activeSongSyncVizIndex}`
+      : isMultiTrackJukebox
+        ? `multi:${activeMultiTrackVizIndex}`
+        : `${activeVizIndex}:${activeMixEnabled}`;
   const prevVizKeyRef = useRef(vizKey);
   const [descriptionVisible, setDescriptionVisible] = useState(false);
 
@@ -161,7 +176,11 @@ export function VizTop({
       return;
     }
     prevVizKeyRef.current = vizKey;
-    if (playMode !== "jukebox" && playMode !== "songsync") {
+    if (
+      playMode !== "jukebox" &&
+      playMode !== "songsync" &&
+      playMode !== "autocanonizer"
+    ) {
       setDescriptionVisible(false);
       return;
     }
@@ -383,7 +402,7 @@ export function VizTop({
         ) : null}
       </div>
       <div className="viz-controls">
-        {(playMode === "jukebox" || isSongSync) &&
+        {(playMode === "jukebox" || isSongSync || isCanonizer) &&
         vizViewportDirty &&
         onResetViewport ? (
           <button
@@ -416,7 +435,53 @@ export function VizTop({
             <SymbolIcon className="viz-select-arrow" name="arrow_drop_down" />
           </span>
         ) : null}
-        {isSongSync ? (
+        {isCanonizer ? (
+          <label
+            className="viz-select-group"
+            htmlFor="autocanonizer-viz-select"
+          >
+            <span className="viz-select-wrap">
+              <select
+                id="autocanonizer-viz-select"
+                className="viz-select"
+                aria-label="Autocanonizer visualization"
+                aria-describedby={vizDescription ? "viz-description" : undefined}
+                value={String(activeAutocanonizerVizIndex)}
+                onChange={(event) =>
+                  onActiveAutocanonizerVizChange?.(Number(event.target.value))
+                }
+              >
+                {autocanonizerEntries.map((entry) => (
+                  <option
+                    key={entry.index}
+                    value={String(entry.index)}
+                    title={
+                      getAutocanonizerVisualizationDescription(entry.index) ??
+                      undefined
+                    }
+                  >
+                    {entry.label}
+                  </option>
+                ))}
+              </select>
+              <SymbolIcon className="viz-select-arrow" name="arrow_drop_down" />
+            </span>
+            {vizDescription ? (
+              <span
+                id="viz-description"
+                role="tooltip"
+                className={
+                  descriptionVisible
+                    ? "viz-description is-visible"
+                    : "viz-description"
+                }
+                aria-live="polite"
+              >
+                {vizDescription}
+              </span>
+            ) : null}
+          </label>
+        ) : isSongSync ? (
           <label className="viz-select-group" htmlFor="songsync-viz-select">
             <span className="viz-select-wrap">
               <select

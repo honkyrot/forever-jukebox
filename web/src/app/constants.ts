@@ -1,4 +1,8 @@
 export {
+  AUTOCANONIZER_NON_LINEAR_VISUALIZATIONS,
+  AUTOCANONIZER_VISUALIZATION_DESCRIPTIONS,
+  AUTOCANONIZER_VISUALIZATION_LABELS,
+  DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX,
   DEFAULT_MULTI_TRACK_VISUALIZATION_INDEX,
   DEFAULT_SONG_SYNC_VISUALIZATION_INDEX,
   DEFAULT_VISUALIZATION_INDEX,
@@ -10,11 +14,13 @@ export {
   SONG_SYNC_VISUALIZATION_LABELS,
   VISUALIZATION_DESCRIPTIONS,
   VISUALIZATION_LABELS,
+  getAutocanonizerVisualizationDescription,
   getMultiTrackVisualizationDescription,
   getMultiTrackVisualizationDimension,
   getSongSyncVisualizationDescription,
   getVisualizationDescription,
   getVisualizationDimension,
+  isNonLinearAutocanonizerVisualization,
   isNonLinearVisualization,
   isThreeDMultiTrackVisualization,
   isThreeDVisualization,
@@ -32,5 +38,6 @@ export const TOP_SONGS_LIMIT = 25;
 export const VIZ_STORAGE_KEY = "fj-viz";
 export const MULTI_VIZ_STORAGE_KEY = "fj-multi-viz";
 export const SONG_SYNC_VIZ_STORAGE_KEY = "fj-songsync-viz";
+export const AUTOCANONIZER_VIZ_STORAGE_KEY = "fj-autocanonizer-viz";
 export const CANONIZER_FINISH_KEY = "fj-canonizer-finish";
 export const WUB_MACHINE_LOOP_KEY = "fj-wub-machine-loop";

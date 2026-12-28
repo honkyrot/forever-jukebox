@@ -42,6 +42,7 @@ export type AppState = {
   activeVizIndex: number;
   activeMultiTrackVizIndex: number;
   activeSongSyncVizIndex: number;
+  activeAutocanonizerVizIndex: number;
   playMode: PlayMode;
   topSongsTab:
     | "top"

@@ -175,6 +175,7 @@ export function LyricsPanel() {
   const lyricsData = useAppStore((s) => s.lyricsData);
   const lyricsOffsetSec = useAppStore((s) => s.lyricsOffsetSec);
   const lyricsManualOverride = useAppStore((s) => s.lyricsManualOverride);
+  const lyricsPinned = useAppStore((s) => s.lyricsPinned);
   const trackTitle = useAppStore((s) => s.trackTitle);
   const trackArtist = useAppStore((s) => s.trackArtist);
 
@@ -358,13 +359,15 @@ export function LyricsPanel() {
             {trackArtist ? ` — ${trackArtist}` : ""}
           </div>
         ) : null}
-        {syncBadgeLabel || lyricsManualOverride ? (
+        {syncBadgeLabel || lyricsManualOverride || lyricsPinned ? (
           <div className="lyrics-panel-badges">
             {syncBadgeLabel ? (
               <span className="lyrics-sync-badge">{syncBadgeLabel}</span>
             ) : null}
             {lyricsManualOverride ? (
               <span className="lyrics-manual-badge">{t("lyrics.manualBadge")}</span>
+            ) : lyricsPinned ? (
+              <span className="lyrics-pinned-badge">{t("lyrics.adminPinnedBadge")}</span>
             ) : null}
           </div>
         ) : null}

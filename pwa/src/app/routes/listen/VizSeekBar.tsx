@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -7,20 +8,41 @@ import {
   type PointerEvent,
 } from "react";
 import type { QuantumBase } from "@forever-jukebox/shared";
+import {
+  AUTOCANONIZER_GOLD_COLOR,
+  AUTOCANONIZER_OTHER_COLOR,
+  AUTOCANONIZER_PINK_COLOR,
+} from "@forever-jukebox/shared/autocanonizer/AutocanonizerViz";
+import type { AutocanonizerSingleVoiceCount } from "@forever-jukebox/shared/autocanonizer/AutocanonizerController";
 import { getSectionRuns } from "@forever-jukebox/shared/viz/extraLayouts";
 import { formatTime } from "@/shared/utils/format";
-import { isNonLinearVisualization } from "./labels";
-import type { PlaybackCounters } from "./playbackCounters";
+import {
+  isNonLinearAutocanonizerVisualization,
+  isNonLinearVisualization,
+} from "./labels";
+import type { PlaybackCounters, PlaybackCounterValues } from "./playbackCounters";
 import type { PlayMode } from "@forever-jukebox/shared/constants/playback";
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+type PwaVoicePipSpec = {
+  id: string;
+  color: string;
+  useOtherDuration: boolean;
+  readSeconds: (values: PlaybackCounterValues) => number | null;
+};
+
 export interface PwaVizSeekBarProps {
   playMode: PlayMode;
   activeVizIndex: number;
+  activeAutocanonizerVizIndex?: number;
   activeMixEnabled: boolean;
+  autocanonizerMixEnabled?: boolean;
+  autocanonizerQuadMode?: boolean;
+  autocanonizerSingleVoiceCount?: AutocanonizerSingleVoiceCount;
+  autocanonizerOtherDurationSec?: number | null;
   beats: readonly QuantumBase[];
   lastBranchPoint: number;
   trackDurationSec: number;
@@ -29,25 +51,102 @@ export interface PwaVizSeekBarProps {
 }
 
 /**
- * Interactive linear timeline seek bar rendered above `#viz-stats` for non-linear
- * jukebox visualizations in the PWA listen view. Subscribes directly to `counters`
- * so beat-rate progress updates mutate DOM nodes without re-rendering React.
+ * Interactive linear timeline seek bar rendered inline inside `.viz-info` for
+ * non-linear Jukebox and Autocanonizer visualizations in the PWA listen view.
+ * Subscribes directly to `counters` so beat-rate progress updates mutate DOM
+ * nodes without re-rendering React.
  */
 export function VizSeekBar({
   playMode,
   activeVizIndex,
+  activeAutocanonizerVizIndex = 0,
   activeMixEnabled,
+  autocanonizerMixEnabled = false,
+  autocanonizerQuadMode = false,
+  autocanonizerSingleVoiceCount = 2,
+  autocanonizerOtherDurationSec = null,
   beats,
   lastBranchPoint,
   trackDurationSec,
   counters,
   onSeekBeat,
 }: PwaVizSeekBarProps) {
+  const isCanonizer = playMode === "autocanonizer";
   const visible =
-    playMode === "jukebox" &&
-    !activeMixEnabled &&
-    isNonLinearVisualization(activeVizIndex) &&
+    ((playMode === "jukebox" &&
+      !activeMixEnabled &&
+      isNonLinearVisualization(activeVizIndex)) ||
+      (isCanonizer &&
+        isNonLinearAutocanonizerVisualization(activeAutocanonizerVizIndex))) &&
     beats.length > 0;
+
+  const voicePips = useMemo<PwaVoicePipSpec[]>(() => {
+    if (!isCanonizer) {
+      return [];
+    }
+    if (autocanonizerMixEnabled) {
+      if (!autocanonizerQuadMode) {
+        return [
+          {
+            id: "other",
+            color: AUTOCANONIZER_OTHER_COLOR,
+            useOtherDuration: true,
+            readSeconds: (v) => v.autocanonizerOtherSeconds,
+          },
+        ];
+      }
+      return [
+        {
+          id: "other",
+          color: AUTOCANONIZER_OTHER_COLOR,
+          useOtherDuration: false,
+          readSeconds: (v) => v.autocanonizerOtherSeconds,
+        },
+        {
+          id: "pink",
+          color: AUTOCANONIZER_PINK_COLOR,
+          useOtherDuration: true,
+          readSeconds: (v) => v.autocanonizerPinkSeconds,
+        },
+        {
+          id: "gold",
+          color: AUTOCANONIZER_GOLD_COLOR,
+          useOtherDuration: true,
+          readSeconds: (v) => v.autocanonizerGoldSeconds,
+        },
+      ];
+    }
+    const list: PwaVoicePipSpec[] = [
+      {
+        id: "other",
+        color: AUTOCANONIZER_OTHER_COLOR,
+        useOtherDuration: false,
+        readSeconds: (v) => v.autocanonizerOtherSeconds,
+      },
+    ];
+    if (autocanonizerSingleVoiceCount >= 3) {
+      list.push({
+        id: "gold",
+        color: AUTOCANONIZER_GOLD_COLOR,
+        useOtherDuration: false,
+        readSeconds: (v) => v.autocanonizerGoldSeconds,
+      });
+    }
+    if (autocanonizerSingleVoiceCount >= 4) {
+      list.push({
+        id: "pink",
+        color: AUTOCANONIZER_PINK_COLOR,
+        useOtherDuration: false,
+        readSeconds: (v) => v.autocanonizerPinkSeconds,
+      });
+    }
+    return list;
+  }, [
+    isCanonizer,
+    autocanonizerMixEnabled,
+    autocanonizerQuadMode,
+    autocanonizerSingleVoiceCount,
+  ]);
 
   const trackRef = useRef<HTMLDivElement | null>(null);
   const sliderRef = useRef<HTMLDivElement | null>(null);
@@ -55,6 +154,7 @@ export function VizSeekBar({
   const thumbRef = useRef<HTMLSpanElement | null>(null);
   const currentTimeRef = useRef<HTMLSpanElement | null>(null);
   const tooltipRef = useRef<HTMLSpanElement | null>(null);
+  const voicePipRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const scrubRef = useRef<{ pointerId: number; beatIndex: number } | null>(null);
   const suppressClickRef = useRef(false);
 
@@ -65,6 +165,12 @@ export function VizSeekBar({
     const lastBeat = beats[beats.length - 1];
     return lastBeat ? lastBeat.start + lastBeat.duration : 0;
   }, [trackDurationSec, beats]);
+
+  const otherDurationSec =
+    typeof autocanonizerOtherDurationSec === "number" &&
+    autocanonizerOtherDurationSec > 0
+      ? autocanonizerOtherDurationSec
+      : totalDurationSec;
 
   const sectionSegments = useMemo(() => {
     if (beats.length === 0) {
@@ -83,69 +189,107 @@ export function VizSeekBar({
   }, [beats]);
 
   const branchPointPct = useMemo(() => {
-    if (beats.length <= 1 || lastBranchPoint < 0 || lastBranchPoint >= beats.length) {
+    if (
+      isCanonizer ||
+      beats.length <= 1 ||
+      lastBranchPoint < 0 ||
+      lastBranchPoint >= beats.length
+    ) {
       return null;
     }
     return (lastBranchPoint / (beats.length - 1)) * 100;
-  }, [beats.length, lastBranchPoint]);
+  }, [isCanonizer, beats.length, lastBranchPoint]);
 
-  const applyVisualPosition = (
-    beatIndex: number | null,
-    fallbackSeconds: number,
-  ) => {
-    const count = beats.length;
-    const clampedBeat =
-      beatIndex !== null && beatIndex >= 0 && count > 0
-        ? clamp(beatIndex, 0, count - 1)
-        : null;
-    const pct =
-      clampedBeat !== null && count > 1
-        ? (clampedBeat / (count - 1)) * 100
-        : clampedBeat === 0 && count === 1
-          ? 100
-          : 0;
+  const applyVisualPosition = useCallback(
+    (beatIndex: number | null, fallbackSeconds: number) => {
+      const count = beats.length;
+      const clampedBeat =
+        beatIndex !== null && beatIndex >= 0 && count > 0
+          ? clamp(beatIndex, 0, count - 1)
+          : null;
+      const pct =
+        clampedBeat !== null && count > 1
+          ? (clampedBeat / (count - 1)) * 100
+          : clampedBeat === 0 && count === 1
+            ? 100
+            : 0;
 
-    if (fillRef.current) {
-      fillRef.current.style.width = `${pct.toFixed(3)}%`;
-    }
-    if (thumbRef.current) {
-      thumbRef.current.style.left = `${pct.toFixed(3)}%`;
-    }
-    if (sliderRef.current) {
-      sliderRef.current.setAttribute(
-        "aria-valuenow",
-        String(clampedBeat !== null ? clampedBeat + 1 : 0),
-      );
-    }
-    if (currentTimeRef.current) {
-      const sec =
-        clampedBeat !== null && beats[clampedBeat]
-          ? beats[clampedBeat].start
-          : fallbackSeconds;
-      currentTimeRef.current.textContent = formatTime(sec);
-    }
-  };
+      if (fillRef.current) {
+        fillRef.current.style.width = `${pct.toFixed(3)}%`;
+      }
+      if (thumbRef.current) {
+        thumbRef.current.style.left = `${pct.toFixed(3)}%`;
+      }
+      if (sliderRef.current) {
+        sliderRef.current.setAttribute(
+          "aria-valuenow",
+          String(clampedBeat !== null ? clampedBeat + 1 : 0),
+        );
+      }
+      if (currentTimeRef.current) {
+        const sec =
+          clampedBeat !== null && beats[clampedBeat]
+            ? beats[clampedBeat].start
+            : fallbackSeconds;
+        currentTimeRef.current.textContent = formatTime(sec);
+      }
+    },
+    [beats],
+  );
+
+  const applyVoicePips = useCallback(
+    (values: PlaybackCounterValues) => {
+      if (!isCanonizer || voicePips.length === 0) {
+        return;
+      }
+      const hasStarted = values.autocanonizerBeatIndex >= 0;
+      for (let i = 0; i < voicePips.length; i += 1) {
+        const pip = voicePips[i];
+        const el = voicePipRefs.current[i];
+        if (!el) continue;
+        const sec = pip.readSeconds(values);
+        const dur = pip.useOtherDuration ? otherDurationSec : totalDurationSec;
+        if (!hasStarted || sec === null || dur <= 0) {
+          el.style.opacity = "0";
+          continue;
+        }
+        const pct = clamp((sec / dur) * 100, 0, 100);
+        el.style.left = `${pct.toFixed(3)}%`;
+        el.style.opacity = "1";
+      }
+    },
+    [isCanonizer, voicePips, totalDurationSec, otherDurationSec],
+  );
 
   useLayoutEffect(() => {
     if (!visible) {
       return;
     }
-    const seed = counters.get();
-    applyVisualPosition(
-      seed.jukeboxBeatIndex >= 0 ? seed.jukeboxBeatIndex : null,
-      seed.jukeboxCurrentSeconds,
-    );
-
-    return counters.subscribe((values) => {
-      if (scrubRef.current !== null) {
+    const sync = (values: PlaybackCounterValues) => {
+      if (isCanonizer) {
+        applyVisualPosition(
+          values.autocanonizerBeatIndex >= 0
+            ? values.autocanonizerBeatIndex
+            : null,
+          values.autocanonizerMainSeconds,
+        );
+        applyVoicePips(values);
         return;
       }
       applyVisualPosition(
         values.jukeboxBeatIndex >= 0 ? values.jukeboxBeatIndex : null,
         values.jukeboxCurrentSeconds,
       );
+    };
+    sync(counters.get());
+
+    return counters.subscribe((values) => {
+      if (scrubRef.current !== null) {
+        return;
+      }
+      sync(values);
     });
-  }, [visible, counters, beats]);
+  }, [visible, isCanonizer, counters, applyVisualPosition, applyVoicePips]);
 
   if (!visible) {
     return null;
@@ -231,6 +375,15 @@ export function VizSeekBar({
     scrubRef.current = null;
     updatePreviewTooltip(0, false);
     const current = counters.get();
+    if (isCanonizer) {
+      applyVisualPosition(
+        current.autocanonizerBeatIndex >= 0
+          ? current.autocanonizerBeatIndex
+          : null,
+        current.autocanonizerMainSeconds,
+      );
+      return;
+    }
     applyVisualPosition(
       current.jukeboxBeatIndex >= 0 ? current.jukeboxBeatIndex : null,
       current.jukeboxCurrentSeconds,
@@ -255,7 +408,12 @@ export function VizSeekBar({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const maxBeat = Math.max(0, beats.length - 1);
-    const currentBeat = Math.max(0, counters.get().jukeboxBeatIndex);
+    const currentBeat = Math.max(
+      0,
+      isCanonizer
+        ? counters.get().autocanonizerBeatIndex
+        : counters.get().jukeboxBeatIndex,
+    );
     const step = event.shiftKey ? 8 : 1;
     let nextBeat: number | null = null;
 
@@ -325,6 +483,17 @@ export function VizSeekBar({
             ref={fillRef}
             className="viz-seek-fill"
           />
+          {voicePips.map((pip, idx) => (
+            <span
+              key={pip.id}
+              ref={(node) => {
+                voicePipRefs.current[idx] = node;
+              }}
+              className="viz-seek-voice-pip"
+              data-voice={pip.id}
+              style={{ backgroundColor: pip.color, opacity: 0 }}
+            />
+          ))}
           {branchPointPct !== null ? (
             <span
               id="viz-seek-branch-point"

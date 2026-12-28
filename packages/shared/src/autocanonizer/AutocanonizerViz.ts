@@ -1,4 +1,18 @@
+import {
+  AUTOCANONIZER_VISUALIZATION_LABELS,
+  DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX,
+} from "../constants/visualization";
 import type { QuantumBase } from "../engine/types";
+import { readStoredVisualPreferences } from "../viz/JukeboxViz";
+import {
+  type AutocanonizerRenderState,
+  type AutocanonizerVoiceDescriptor,
+  drawAutocanonizerCustomBase,
+  drawAutocanonizerCustomOverlay,
+  hitTestAutocanonizerCustomViz,
+} from "./autocanonizerRenderers";
+
+const DRAG_PAN_THRESHOLD_PX = 5;
 
 export type CanonizerBeat = QuantumBase & {
   other: CanonizerBeat;
@@ -196,6 +210,22 @@ export class AutocanonizerViz {
   private goldAnimEndedAt: number | null = null;
   private pinkAnimEndedAt: number | null = null;
   private rafId: number | null = null;
+  private activeVizIndex = DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX;
+  private viewZoom = 1;
+  private viewPanX = 0;
+  private viewPanY = 0;
+  private lock2DViewport = Boolean(readStoredVisualPreferences().lock2DViewport);
+  private viewportDirty = false;
+  private onViewportChange: ((dirty: boolean) => void) | null = null;
+  private panDrag: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    moved: boolean;
+  } | null = null;
+  private suppressNextClick = false;
 
   private layoutMetrics = {
     width: 0,
@@ -229,6 +259,92 @@ export class AutocanonizerViz {
     this.container.append(this.baseCanvas, this.overlayCanvas);
     this.resizeNow();
     this.overlayCanvas.addEventListener("click", this.handleClick);
+    this.overlayCanvas.addEventListener("wheel", this.handleWheel, {
+      passive: false,
+    });
+    this.overlayCanvas.addEventListener("pointerdown", this.handlePointerDown);
+    this.overlayCanvas.addEventListener("pointermove", this.handlePointerMove);
+    this.overlayCanvas.addEventListener("pointerup", this.handlePointerUp);
+    this.overlayCanvas.addEventListener(
+      "pointercancel",
+      this.handlePointerCancel,
+    );
+    this.overlayCanvas.addEventListener(
+      "pointerleave",
+      this.handlePointerLeave,
+    );
+  }
+
+  /**
+   * Returns the total number of available Autocanonizer visualization styles.
+   */
+  getVizCount(): number {
+    return AUTOCANONIZER_VISUALIZATION_LABELS.length;
+  }
+
+  /**
+   * Returns the currently active Autocanonizer visualization style index.
+   */
+  getActiveVizIndex(): number {
+    return this.activeVizIndex;
+  }
+
+  /**
+   * Switches the active Autocanonizer visualization style, resets the 2D
+   * viewport transform, and redraws both canvas layers.
+   */
+  setActiveVizIndex(index: number): void {
+    if (
+      !Number.isFinite(index) ||
+      index < 0 ||
+      index >= AUTOCANONIZER_VISUALIZATION_LABELS.length
+    ) {
+      return;
+    }
+    if (index === this.activeVizIndex) {
+      return;
+    }
+    this.activeVizIndex = index;
+    this.viewZoom = 1;
+    this.viewPanX = 0;
+    this.viewPanY = 0;
+    this.panDrag = null;
+    this.overlayCanvas.style.cursor = "";
+    this.syncViewportDirty();
+    this.drawBase();
+    this.drawOverlay();
+  }
+
+  /**
+   * Locks or unlocks 2D wheel zoom and drag panning.
+   */
+  setLock2DViewport(locked: boolean): void {
+    this.lock2DViewport = Boolean(locked);
+    if (this.lock2DViewport) {
+      this.panDrag = null;
+      this.overlayCanvas.style.cursor = "";
+    }
+  }
+
+  /**
+   * Resets 2D viewport zoom and pan back to the default framing.
+   */
+  resetViewport(): void {
+    this.viewZoom = 1;
+    this.viewPanX = 0;
+    this.viewPanY = 0;
+    this.panDrag = null;
+    this.overlayCanvas.style.cursor = "";
+    this.drawBase();
+    this.drawOverlay();
+    this.syncViewportDirty();
+  }
+
+  /**
+   * Registers a listener notified when the 2D viewport moves away from or returns to default.
+   */
+  setOnViewportChange(handler: ((dirty: boolean) => void) | null): void {
+    this.onViewportChange = handler;
   }
 
   setVisible(visible: boolean) {
@@ -392,6 +508,24 @@ export class AutocanonizerViz {
 
   destroy() {
     this.overlayCanvas.removeEventListener("click", this.handleClick);
+    this.overlayCanvas.removeEventListener("wheel", this.handleWheel);
+    this.overlayCanvas.removeEventListener(
+      "pointerdown",
+      this.handlePointerDown,
+    );
+    this.overlayCanvas.removeEventListener(
+      "pointermove",
+      this.handlePointerMove,
+    );
+    this.overlayCanvas.removeEventListener("pointerup", this.handlePointerUp);
+    this.overlayCanvas.removeEventListener(
+      "pointercancel",
+      this.handlePointerCancel,
+    );
+    this.overlayCanvas.removeEventListener(
+      "pointerleave",
+      this.handlePointerLeave,
+    );
     this.baseCanvas.remove();
     this.overlayCanvas.remove();
     this.beats = [];
@@ -410,6 +544,7 @@ export class AutocanonizerViz {
     this.forcedOtherIndex = null;
     this.forcedGoldIndex = null;
     this.forcedPinkIndex = null;
+    this.panDrag = null;
   }
 
   setOnSelect(handler: ((index: number) => void) | null) {
@@ -855,6 +990,22 @@ export class AutocanonizerViz {
     if (!this.beats.length || !this.trackDuration) {
       return;
     }
+    if (this.activeVizIndex !== 0) {
+      this.baseCtx.save();
+      this.applyViewportTransform(this.baseCtx);
+      drawAutocanonizerCustomBase(
+        this.activeVizIndex,
+        this.baseCtx,
+        this.buildRenderState(),
+      );
+      this.baseCtx.restore();
+      return;
+    }
+    const transformed = this.hasViewportTransform;
+    if (transformed) {
+      this.baseCtx.save();
+      this.applyViewportTransform(this.baseCtx);
+    }
     const spanWidth = Math.max(1, width - hPad * 2);
     const isDual = this.isDualMode();
     this.drawConnections();
@@ -937,6 +1088,9 @@ export class AutocanonizerViz {
         this.baseCtx.stroke();
       }
       this.baseCtx.restore();
+      if (transformed) {
+        this.baseCtx.restore();
+      }
       return;
     }
 
@@ -957,6 +1111,9 @@ export class AutocanonizerViz {
         topPad + tileHeight - vPad + SECTION_HEIGHT,
       );
       this.baseCtx.stroke();
+      this.baseCtx.restore();
+    }
+    if (transformed) {
       this.baseCtx.restore();
     }
   }
@@ -1055,6 +1212,20 @@ export class AutocanonizerViz {
       vPad,
     } = this.layoutMetrics;
     this.overlayCtx.clearRect(0, 0, width, fullHeight);
+    if (this.activeVizIndex !== 0) {
+      if (!this.beats.length || !this.trackDuration) {
+        return;
+      }
+      this.overlayCtx.save();
+      this.applyViewportTransform(this.overlayCtx);
+      drawAutocanonizerCustomOverlay(
+        this.activeVizIndex,
+        this.overlayCtx,
+        this.buildRenderState(),
+      );
+      this.overlayCtx.restore();
+      return;
+    }
     if (!this.layouts.length || this.currentIndex < 0) {
       return;
     }
@@ -1062,6 +1233,11 @@ export class AutocanonizerViz {
     const beat = this.beats[this.currentIndex];
     if (!current || !beat?.other) {
       return;
+    }
+    const transformed = this.hasViewportTransform;
+    if (transformed) {
+      this.overlayCtx.save();
+      this.applyViewportTransform(this.overlayCtx);
     }
     const isDual = this.isDualMode();
     const isQuad = isDual && this.quadMode;
@@ -1420,6 +1596,9 @@ export class AutocanonizerViz {
       this.overlayCtx.stroke();
     }
     this.overlayCtx.restore();
+    if (transformed) {
+      this.overlayCtx.restore();
+    }
   }
 
   private drawCenteredCursor(
@@ -1829,7 +2008,9 @@ export class AutocanonizerViz {
       return;
     }
     this.tileColorOverrides.set(index, color);
-    this.drawBase();
+    if (this.activeVizIndex === 0) {
+      this.drawBase();
+    }
   }
 
   private applyOtherTileOverride(index: number, color: string) {
@@ -1840,16 +2021,603 @@ export class AutocanonizerViz {
       return;
     }
     this.otherTileColorOverrides.set(index, color);
-    this.drawBase();
+    if (this.activeVizIndex === 0) {
+      this.drawBase();
+    }
   }
 
-  private readonly handleClick = (event: MouseEvent) => {
-    if (!this.visible || !this.onSelect || !this.layouts.length) {
+  private get hasViewportTransform(): boolean {
+    return (
+      Math.abs(this.viewZoom - 1) > 1e-3 ||
+      Math.abs(this.viewPanX) > 0.5 ||
+      Math.abs(this.viewPanY) > 0.5
+    );
+  }
+
+  private applyViewportTransform(ctx: CanvasRenderingContext2D): void {
+    if (
+      this.hasViewportTransform &&
+      typeof ctx.translate === "function" &&
+      typeof ctx.scale === "function"
+    ) {
+      ctx.translate(this.viewPanX, this.viewPanY);
+      ctx.scale(this.viewZoom, this.viewZoom);
+    }
+  }
+
+  private screenToWorld(sx: number, sy: number): { x: number; y: number } {
+    if (!this.hasViewportTransform) {
+      return { x: sx, y: sy };
+    }
+    return {
+      x: (sx - this.viewPanX) / this.viewZoom,
+      y: (sy - this.viewPanY) / this.viewZoom,
+    };
+  }
+
+  private screenPointerPosition(event: {
+    clientX: number;
+    clientY: number;
+  }): { x: number; y: number } {
+    const rect = this.overlayCanvas.getBoundingClientRect();
+    return {
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+    };
+  }
+
+  private syncViewportDirty(): void {
+    const next = this.hasViewportTransform;
+    if (next !== this.viewportDirty) {
+      this.viewportDirty = next;
+      this.onViewportChange?.(next);
+    }
+  }
+
+  /**
+   * Builds the ordered list of active voice descriptors for the current single-song
+   * (2–8 voices) or dual-song mix (2, 4, or 8 voices) configuration.
+   */
+  private buildActiveVoices(): AutocanonizerVoiceDescriptor[] {
+    const isDual = this.isDualMode();
+    const isQuad = isDual && this.quadMode;
+    const isOctuple = isDual && this.dualVoiceCount === 8;
+    const currentBeat =
+      this.currentIndex >= 0 ? this.beats[this.currentIndex] : undefined;
+    const voices: AutocanonizerVoiceDescriptor[] = [];
+
+    const mainActiveIndex =
+      this.currentIndex >= 0 && !this.inFinishOut ? this.currentIndex : null;
+
+    const branchByKey = (key: OctupleBranchKey) =>
+      this.octupleBranches.find((b) => b.key === key);
+
+    const resolveActiveBranchIndex = (
+      branch: OctupleBranchState | undefined,
+    ): number | null => {
+      if (!branch || this.currentIndex < 0) {
+        return null;
+      }
+      if (this.inFinishOut) {
+        return branch.forcedIndex;
+      }
+      if (!currentBeat) {
+        return null;
+      }
+      const target = branch.pickTarget(currentBeat);
+      return target && branch.pickGain(currentBeat) > 0 ? target.which : null;
+    };
+
+    if (isDual) {
+      // Song 1 voices (Blue + optional Green, Violet, Aqua).
+      voices.push({
+        key: "main",
+        label: isQuad ? "S1 · Blue" : "Song 1 · Blue",
+        shortLabel: "S1 Blue",
+        color: AUTOCANONIZER_MAIN_COLOR,
+        sourceIndex: 0,
+        sourceBeats: this.beats,
+        sourceDuration: this.trackDuration,
+        sourceSections: this.sections,
+        isMain: true,
+        targetAt: (i) => this.beats[i] ?? null,
+        activeBeatIndex: mainActiveIndex,
+      });
+
+      const otherActiveIdx =
+        this.currentIndex < 0
+          ? null
+          : this.inFinishOut
+            ? this.forcedOtherIndex
+            : currentBeat?.other && currentBeat.otherGain > 0
+              ? currentBeat.other.which
+              : null;
+
+      if (!isQuad) {
+        // 2-voice dual mode: Green plays Song 2.
+        voices.push({
+          key: "other",
+          label: "Song 2 · Green",
+          shortLabel: "S2 Green",
+          color: AUTOCANONIZER_OTHER_COLOR,
+          sourceIndex: 1,
+          sourceBeats: this.otherBeats,
+          sourceDuration: this.otherDuration,
+          sourceSections: this.otherSections,
+          isMain: false,
+          targetAt: (i) => {
+            const b = this.beats[i];
+            return b?.other && b.otherGain > 0 ? b.other : null;
+          },
+          activeBeatIndex: otherActiveIdx,
+        });
+        return voices;
+      }
+
+      // 4-voice or 8-voice dual mode: Song 1's Green branch.
+      voices.push({
+        key: "other",
+        label: "S1 · Green",
+        shortLabel: "S1 Green",
+        color: AUTOCANONIZER_OTHER_COLOR,
+        sourceIndex: 0,
+        sourceBeats: this.beats,
+        sourceDuration: this.trackDuration,
+        sourceSections: this.sections,
+        isMain: false,
+        targetAt: (i) => {
+          const b = this.beats[i];
+          return b?.other && b.otherGain > 0 ? b.other : null;
+        },
+        activeBeatIndex: otherActiveIdx,
+      });
+
+      if (isOctuple) {
+        const violetBranch = branchByKey("violet");
+        const aquaBranch = branchByKey("aqua");
+        voices.push({
+          key: "violet",
+          label: "S1 · Violet",
+          shortLabel: "S1 Vio",
+          color: AUTOCANONIZER_VIOLET_COLOR,
+          sourceIndex: 0,
+          sourceBeats: this.beats,
+          sourceDuration: this.trackDuration,
+          sourceSections: this.sections,
+          isMain: false,
+          targetAt: (i) => {
+            const b = this.beats[i];
+            return b?.violet && (b.violetGain ?? 0) > 0 ? b.violet : null;
+          },
+          activeBeatIndex: resolveActiveBranchIndex(violetBranch),
+        });
+        voices.push({
+          key: "aqua",
+          label: "S1 · Aqua",
+          shortLabel: "S1 Aqua",
+          color: AUTOCANONIZER_AQUA_COLOR,
+          sourceIndex: 0,
+          sourceBeats: this.beats,
+          sourceDuration: this.trackDuration,
+          sourceSections: this.sections,
+          isMain: false,
+          targetAt: (i) => {
+            const b = this.beats[i];
+            return b?.aqua && (b.aquaGain ?? 0) > 0 ? b.aqua : null;
+          },
+          activeBeatIndex: resolveActiveBranchIndex(aquaBranch),
+        });
+      }
+
+      // Song 2 voices: Pink (synced) + Gold (+ Red, Lime in 8-voice mode).
+      const pinkActiveIdx =
+        this.currentIndex < 0 || this.inFinishOut
+          ? null
+          : currentBeat?.pink && (currentBeat.pinkGain ?? 1) > 0
+            ? currentBeat.pink.which
+            : null;
+      const goldActiveIdx =
+        this.currentIndex < 0 || this.inFinishOut
+          ? null
+          : currentBeat?.gold && (currentBeat.goldGain ?? 1) > 0
+            ? currentBeat.gold.which
+            : null;
+
+      voices.push({
+        key: "pink",
+        label: "S2 · Pink",
+        shortLabel: "S2 Pink",
+        color: AUTOCANONIZER_PINK_COLOR,
+        sourceIndex: 1,
+        sourceBeats: this.otherBeats,
+        sourceDuration: this.otherDuration,
+        sourceSections: this.otherSections,
+        isMain: false,
+        targetAt: (i) => {
+          const b = this.beats[i];
+          return b?.pink && (b.pinkGain ?? 1) > 0 ? b.pink : null;
+        },
+        activeBeatIndex: pinkActiveIdx,
+      });
+      voices.push({
+        key: "gold",
+        label: "S2 · Gold",
+        shortLabel: "S2 Gold",
+        color: AUTOCANONIZER_GOLD_COLOR,
+        sourceIndex: 1,
+        sourceBeats: this.otherBeats,
+        sourceDuration: this.otherDuration,
+        sourceSections: this.otherSections,
+        isMain: false,
+        targetAt: (i) => {
+          const b = this.beats[i];
+          return b?.gold && (b.goldGain ?? 1) > 0 ? b.gold : null;
+        },
+        activeBeatIndex: goldActiveIdx,
+      });
+
+      if (isOctuple) {
+        const redBranch = branchByKey("red");
+        const limeBranch = branchByKey("lime");
+        voices.push({
+          key: "red",
+          label: "S2 · Red",
+          shortLabel: "S2 Red",
+          color: AUTOCANONIZER_RED_COLOR,
+          sourceIndex: 1,
+          sourceBeats: this.otherBeats,
+          sourceDuration: this.otherDuration,
+          sourceSections: this.otherSections,
+          isMain: false,
+          targetAt: (i) => {
+            const b = this.beats[i];
+            return b?.red && (b.redGain ?? 0) > 0 ? b.red : null;
+          },
+          activeBeatIndex: resolveActiveBranchIndex(redBranch),
+        });
+        voices.push({
+          key: "lime",
+          label: "S2 · Lime",
+          shortLabel: "S2 Lime",
+          color: AUTOCANONIZER_LIME_COLOR,
+          sourceIndex: 1,
+          sourceBeats: this.otherBeats,
+          sourceDuration: this.otherDuration,
+          sourceSections: this.otherSections,
+          isMain: false,
+          targetAt: (i) => {
+            const b = this.beats[i];
+            return b?.lime && (b.limeGain ?? 0) > 0 ? b.lime : null;
+          },
+          activeBeatIndex: resolveActiveBranchIndex(limeBranch),
+        });
+      }
+      return voices;
+    }
+
+    // Single-song mode (2..8 voices).
+    voices.push({
+      key: "main",
+      label: "Blue",
+      shortLabel: "Blue",
+      color: AUTOCANONIZER_MAIN_COLOR,
+      sourceIndex: 0,
+      sourceBeats: this.beats,
+      sourceDuration: this.trackDuration,
+      sourceSections: this.sections,
+      isMain: true,
+      targetAt: (i) => this.beats[i] ?? null,
+      activeBeatIndex: mainActiveIndex,
+    });
+
+    const otherActiveIdx =
+      this.currentIndex < 0
+        ? null
+        : this.inFinishOut
+          ? this.forcedOtherIndex
+          : currentBeat?.other && currentBeat.otherGain > 0
+            ? currentBeat.other.which
+            : null;
+    voices.push({
+      key: "other",
+      label: "Green",
+      shortLabel: "Green",
+      color: AUTOCANONIZER_OTHER_COLOR,
+      sourceIndex: 0,
+      sourceBeats: this.beats,
+      sourceDuration: this.trackDuration,
+      sourceSections: this.sections,
+      isMain: false,
+      targetAt: (i) => {
+        const b = this.beats[i];
+        return b?.other && b.otherGain > 0 ? b.other : null;
+      },
+      activeBeatIndex: otherActiveIdx,
+    });
+
+    if (this.singleVoiceCount >= 3) {
+      const goldActiveIdx =
+        this.currentIndex < 0
+          ? null
+          : this.inFinishOut
+            ? this.forcedGoldIndex
+            : currentBeat?.gold && (currentBeat.goldGain ?? 0) > 0
+              ? currentBeat.gold.which
+              : null;
+      voices.push({
+        key: "gold",
+        label: "Gold",
+        shortLabel: "Gold",
+        color: AUTOCANONIZER_GOLD_COLOR,
+        sourceIndex: 0,
+        sourceBeats: this.beats,
+        sourceDuration: this.trackDuration,
+        sourceSections: this.sections,
+        isMain: false,
+        targetAt: (i) => {
+          const b = this.beats[i];
+          return b?.gold && (b.goldGain ?? 0) > 0 ? b.gold : null;
+        },
+        activeBeatIndex: goldActiveIdx,
+      });
+    }
+
+    if (this.singleVoiceCount >= 4) {
+      const pinkActiveIdx =
+        this.currentIndex < 0
+          ? null
+          : this.inFinishOut
+            ? this.forcedPinkIndex
+            : currentBeat?.pink && (currentBeat.pinkGain ?? 0) > 0
+              ? currentBeat.pink.which
+              : null;
+      voices.push({
+        key: "pink",
+        label: "Pink",
+        shortLabel: "Pink",
+        color: AUTOCANONIZER_PINK_COLOR,
+        sourceIndex: 0,
+        sourceBeats: this.beats,
+        sourceDuration: this.trackDuration,
+        sourceSections: this.sections,
+        isMain: false,
+        targetAt: (i) => {
+          const b = this.beats[i];
+          return b?.pink && (b.pinkGain ?? 0) > 0 ? b.pink : null;
+        },
+        activeBeatIndex: pinkActiveIdx,
+      });
+    }
+
+    const singleExtraOrder: ReadonlyArray<{
+      key: OctupleBranchKey;
+      minVoices: 5 | 6 | 7 | 8;
+      label: string;
+      shortLabel: string;
+      color: string;
+    }> = [
+      {
+        key: "violet",
+        minVoices: 5,
+        label: "Violet",
+        shortLabel: "Violet",
+        color: AUTOCANONIZER_VIOLET_COLOR,
+      },
+      {
+        key: "red",
+        minVoices: 6,
+        label: "Red",
+        shortLabel: "Red",
+        color: AUTOCANONIZER_RED_COLOR,
+      },
+      {
+        key: "lime",
+        minVoices: 7,
+        label: "Lime",
+        shortLabel: "Lime",
+        color: AUTOCANONIZER_LIME_COLOR,
+      },
+      {
+        key: "aqua",
+        minVoices: 8,
+        label: "Aqua",
+        shortLabel: "Aqua",
+        color: AUTOCANONIZER_AQUA_COLOR,
+      },
+    ];
+
+    for (const spec of singleExtraOrder) {
+      if (this.singleVoiceCount < spec.minVoices) {
+        continue;
+      }
+      const branch = branchByKey(spec.key);
+      voices.push({
+        key: spec.key,
+        label: spec.label,
+        shortLabel: spec.shortLabel,
+        color: spec.color,
+        sourceIndex: 0,
+        sourceBeats: this.beats,
+        sourceDuration: this.trackDuration,
+        sourceSections: this.sections,
+        isMain: false,
+        targetAt: (i) => {
+          const b = this.beats[i];
+          if (!b || !branch) return null;
+          const target = branch.pickTarget(b);
+          return target && branch.pickGain(b) > 0 ? target : null;
+        },
+        activeBeatIndex: resolveActiveBranchIndex(branch),
+      });
+    }
+
+    return voices;
+  }
+
+  private buildRenderState(): AutocanonizerRenderState {
+    return {
+      beats: this.beats,
+      sections: this.sections,
+      trackDuration: this.trackDuration,
+      otherBeats: this.otherBeats,
+      otherSections: this.otherSections,
+      otherDuration: this.otherDuration,
+      isDual: this.isDualMode(),
+      quadMode: this.quadMode,
+      dualVoiceCount: this.dualVoiceCount,
+      singleVoiceCount: this.singleVoiceCount,
+      voices: this.buildActiveVoices(),
+      currentIndex: this.currentIndex,
+      inFinishOut: this.inFinishOut,
+      width: this.layoutMetrics.width,
+      height: this.layoutMetrics.fullHeight,
+    };
+  }
+
+  private readonly handleWheel = (event: WheelEvent) => {
+    if (!this.visible || !this.beats.length || this.lock2DViewport) {
       return;
     }
-    const rect = this.overlayCanvas.getBoundingClientRect();
-    const x = event.clientX - rect.left;
-    const y = event.clientY - rect.top;
+    event.preventDefault();
+    const clampedDelta = Math.max(-120, Math.min(120, event.deltaY));
+    const factor = Math.exp(-clampedDelta * 0.0018);
+    const screen = this.screenPointerPosition(event);
+    const nextZoom = Math.max(0.5, Math.min(4.5, this.viewZoom * factor));
+    const scaleRatio = nextZoom / this.viewZoom;
+    this.viewPanX = screen.x - (screen.x - this.viewPanX) * scaleRatio;
+    this.viewPanY = screen.y - (screen.y - this.viewPanY) * scaleRatio;
+    this.viewZoom = nextZoom;
+    if (
+      Math.abs(this.viewZoom - 1) < 1e-3 &&
+      Math.abs(this.viewPanX) < 0.5 &&
+      Math.abs(this.viewPanY) < 0.5
+    ) {
+      this.viewZoom = 1;
+      this.viewPanX = 0;
+      this.viewPanY = 0;
+    }
+    this.drawBase();
+    this.drawOverlay();
+    this.syncViewportDirty();
+  };
+
+  private readonly handlePointerDown = (event: PointerEvent) => {
+    if (
+      !this.visible ||
+      !this.beats.length ||
+      this.lock2DViewport ||
+      this.panDrag
+    ) {
+      return;
+    }
+    if (event.button !== undefined && event.button !== 0) {
+      return;
+    }
+    const pos = this.screenPointerPosition(event);
+    this.panDrag = {
+      pointerId: event.pointerId,
+      startX: pos.x,
+      startY: pos.y,
+      lastX: pos.x,
+      lastY: pos.y,
+      moved: false,
+    };
+  };
+
+  private readonly handlePointerMove = (event: PointerEvent) => {
+    if (
+      !this.visible ||
+      this.lock2DViewport ||
+      !this.panDrag ||
+      event.pointerId !== this.panDrag.pointerId
+    ) {
+      return;
+    }
+    const pos = this.screenPointerPosition(event);
+    const dx = pos.x - this.panDrag.lastX;
+    const dy = pos.y - this.panDrag.lastY;
+    this.panDrag.lastX = pos.x;
+    this.panDrag.lastY = pos.y;
+    if (
+      !this.panDrag.moved &&
+      Math.hypot(pos.x - this.panDrag.startX, pos.y - this.panDrag.startY) >=
+        DRAG_PAN_THRESHOLD_PX
+    ) {
+      this.panDrag.moved = true;
+      this.overlayCanvas.style.cursor = "grabbing";
+      if (typeof this.overlayCanvas.setPointerCapture === "function") {
+        try {
+          this.overlayCanvas.setPointerCapture(event.pointerId);
+        } catch {
+          // Pointer capture is best effort.
+        }
+      }
+    }
+    if (this.panDrag.moved) {
+      this.viewPanX += dx;
+      this.viewPanY += dy;
+      this.drawBase();
+      this.drawOverlay();
+      this.syncViewportDirty();
+    }
+  };
+
+  private readonly handlePointerUp = (event: PointerEvent) => {
+    if (!this.panDrag || event.pointerId !== this.panDrag.pointerId) {
+      return;
+    }
+    if (this.panDrag.moved) {
+      this.suppressNextClick = true;
+      this.overlayCanvas.style.cursor = "";
+      if (typeof this.overlayCanvas.releasePointerCapture === "function") {
+        try {
+          this.overlayCanvas.releasePointerCapture(event.pointerId);
+        } catch {
+          // Ignore release failures when capture was not held.
+        }
+      }
+    }
+    this.panDrag = null;
+  };
+
+  private readonly handlePointerCancel = (event: PointerEvent) => {
+    if (this.panDrag && event.pointerId === this.panDrag.pointerId) {
+      this.panDrag = null;
+      this.overlayCanvas.style.cursor = "";
+    }
+  };
+
+  private readonly handlePointerLeave = () => {
+    if (!this.panDrag?.moved) {
+      this.overlayCanvas.style.cursor = "";
+    }
+  };
+
+  private readonly handleClick = (event: MouseEvent) => {
+    if (this.suppressNextClick) {
+      this.suppressNextClick = false;
+      return;
+    }
+    if (!this.visible || !this.onSelect || !this.beats.length) {
+      return;
+    }
+    const screen = this.screenPointerPosition(event);
+    const { x, y } = this.screenToWorld(screen.x, screen.y);
+    if (this.activeVizIndex !== 0) {
+      const hitIndex = hitTestAutocanonizerCustomViz(
+        this.activeVizIndex,
+        x,
+        y,
+        this.buildRenderState(),
+      );
+      if (hitIndex !== null) {
+        this.onSelect(hitIndex);
+      }
+      return;
+    }
+    if (!this.layouts.length) {
+      return;
+    }
     for (let i = 0; i < this.layouts.length; i += 1) {
       const layout = this.layouts[i];
       if (

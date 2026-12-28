@@ -2,10 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
+  clearAdminLyrics,
   fetchJobLyrics,
   resolveManualLyrics,
+  saveAdminLyrics,
   searchSpicyLyrics,
 } from "../../api";
+import { ADMIN_KEY_STORAGE_KEY } from "../../admin";
 import { resolveStoredLyricsOverrideForTrack } from "../../lyrics";
 import { useAppStore } from "../../store";
 import { LyricsManualModal } from "./LyricsManualModal";
@@ -14,6 +17,8 @@ vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   searchSpicyLyrics: vi.fn(),
   resolveManualLyrics: vi.fn(),
+  saveAdminLyrics: vi.fn(),
+  clearAdminLyrics: vi.fn(),
   fetchJobLyrics: vi.fn(),
 }));
 
@@ -182,5 +187,65 @@ describe("LyricsManualModal", () => {
     expect(fetchJobLyrics).toHaveBeenCalledWith("job-1", expect.objectContaining({ refresh: false }));
     expect(resolveStoredLyricsOverrideForTrack("track-1")).toBeNull();
     expect(useAppStore.getState().lyricsManualOverride).toBe(false);
+  });
+
+  it("allows admins to pin TTML on the server and clear the server override while keeping local override optional", async () => {
+    localStorage.setItem(ADMIN_KEY_STORAGE_KEY, "secret-admin");
+    vi.mocked(saveAdminLyrics).mockResolvedValueOnce({
+      status: "found",
+      pinned: true,
+      lyrics: {
+        Type: "Syllable",
+        source: "admin",
+        Content: [
+          {
+            Type: "Vocal",
+            Lead: {
+              StartTime: 1,
+              EndTime: 2,
+              Syllables: [{ Text: "Pinned", StartTime: 1, EndTime: 2, IsPartOfWord: false }],
+            },
+          },
+        ],
+      },
+    });
+    vi.mocked(clearAdminLyrics).mockResolvedValueOnce(undefined);
+    vi.mocked(fetchJobLyrics).mockResolvedValueOnce({
+      status: "found",
+      pinned: false,
+      lyrics: {
+        Type: "Line",
+        source: "lrclib",
+        Content: [{ Type: "Vocal", Text: "Auto", StartTime: 1, EndTime: 2 }],
+      },
+    });
+
+    render(<LyricsManualModal />);
+    const adminToggle = document.getElementById("lyrics-manual-admin-toggle") as HTMLInputElement;
+    expect(adminToggle).not.toBeNull();
+    expect(adminToggle.checked).toBe(false);
+
+    await userEvent.click(adminToggle);
+    await userEvent.click(document.getElementById("lyrics-manual-tab-import")!);
+
+    const textarea = document.getElementById("lyrics-manual-import-text") as HTMLTextAreaElement;
+    await userEvent.click(textarea);
+    await userEvent.paste("<tt><body><div><p begin='1s' end='2s'>Pinned</p></div></body></tt>");
+    await userEvent.click(document.getElementById("lyrics-manual-import-btn")!);
+
+    expect(saveAdminLyrics).toHaveBeenCalledWith(
+      "job-1",
+      { content: "<tt><body><div><p begin='1s' end='2s'>Pinned</p></div></body></tt>", format: "auto" },
+      "secret-admin",
+    );
+    expect(useAppStore.getState().lyricsPinned).toBe(true);
+    expect(useAppStore.getState().lyricsManualOverride).toBe(false);
+
+    act(() => {
+      useAppStore.setState({ lyricsManualModalOpen: true });
+    });
+    await userEvent.click(document.getElementById("lyrics-manual-admin-clear-btn")!);
+    expect(clearAdminLyrics).toHaveBeenCalledWith("job-1", "secret-admin");
+    expect(useAppStore.getState().lyricsPinned).toBe(false);
   });
 });

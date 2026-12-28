@@ -694,4 +694,221 @@ describe("AutocanonizerViz", () => {
     expect(inner.tileColorOverrides.get(0)).toBe("#934FFF");
     expect(inner.tileColorOverrides.get(2)).toBe("#4FFFEB");
   });
+
+  it("renders all 5 visualizer styles across 2-voice, 8-voice single-song, and 4/8-voice dual modes", () => {
+    const container = createContainer();
+    const viz = new AutocanonizerViz(container);
+    viz.setVisible(true);
+
+    expect(viz.getVizCount()).toBe(5);
+    expect(viz.getActiveVizIndex()).toBe(0);
+
+    const makeBeats = (count: number) => {
+      const list = Array.from({ length: count }, (_, which) => ({
+        which,
+        start: which * 0.5,
+        duration: 0.5,
+        volume: 0.8,
+        median_volume: 0.75,
+        color: "rgb(140, 180, 255)",
+        section: Math.floor(which / 2),
+        otherGain: 1,
+        goldGain: 1,
+        pinkGain: 1,
+        violetGain: 1,
+        redGain: 1,
+        limeGain: 1,
+        aquaGain: 1,
+      })) as any[];
+      list.forEach((b, i) => {
+        b.other = list[(i + 2) % count];
+        b.gold = list[(i + 3) % count];
+        b.pink = list[(i + 4) % count];
+        b.violet = list[(i + 5) % count];
+        b.red = list[(i + 1) % count];
+        b.lime = list[(i + 6) % count];
+        b.aqua = list[(i + 7) % count];
+      });
+      return list;
+    };
+
+    const singleBeats = makeBeats(8);
+    const sections = [
+      { start: 0, duration: 1 },
+      { start: 1, duration: 1 },
+      { start: 2, duration: 1 },
+      { start: 3, duration: 1 },
+    ];
+
+    // Single-song 2-voice and 8-voice modes across all 6 styles.
+    for (const voiceCount of [2, 8] as const) {
+      viz.setData(singleBeats, 4, sections, voiceCount);
+      for (let style = 0; style < viz.getVizCount(); style += 1) {
+        viz.setActiveVizIndex(style);
+        expect(viz.getActiveVizIndex()).toBe(style);
+        viz.setCurrentIndex(3, false);
+      }
+    }
+
+    // Dual-song 4-voice and 8-voice modes across all 6 styles.
+    const song1 = makeBeats(8);
+    const song2 = makeBeats(8);
+    song1.forEach((b, i) => {
+      b.pink = song2[i];
+      b.gold = song2[(i + 3) % 8];
+      b.red = song2[(i + 5) % 8];
+      b.lime = song2[(i + 6) % 8];
+    });
+    for (const dualCount of [4, 8] as const) {
+      viz.setDualData(song1, 4, sections, song2, 4, sections, dualCount);
+      for (let style = 0; style < viz.getVizCount(); style += 1) {
+        viz.setActiveVizIndex(style);
+        viz.setCurrentIndex(2, false);
+      }
+    }
+
+    // Out-of-range style indices are ignored cleanly.
+    viz.setActiveVizIndex(2);
+    viz.setActiveVizIndex(-1);
+    viz.setActiveVizIndex(99);
+    expect(viz.getActiveVizIndex()).toBe(2);
+  });
+
+  it("supports click-to-seek and 2D zoom/pan viewport controls on custom styles", () => {
+    const listeners = new Map<string, (e: any) => void>();
+    const ctx = createMockCtx();
+    (ctx as any).translate = vi.fn();
+    (ctx as any).scale = vi.fn();
+    (ctx as any).fillText = vi.fn();
+    (ctx as any).measureText = vi.fn(() => ({ width: 32 }));
+    (ctx as any).setLineDash = vi.fn();
+    (ctx as any).ellipse = vi.fn();
+    (globalThis as any).document = {
+      documentElement: {},
+      createElement: (tag: string) => {
+        if (tag === "canvas") {
+          return {
+            style: {},
+            width: 0,
+            height: 0,
+            getContext: vi.fn(() => ctx),
+            addEventListener: vi.fn((type: string, cb: (e: any) => void) => {
+              listeners.set(type, cb);
+            }),
+            removeEventListener: vi.fn(),
+            getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300 }),
+            remove: vi.fn(),
+          } as unknown as HTMLCanvasElement;
+        }
+        return {};
+      },
+    } as Document;
+
+    const container = {
+      append: vi.fn(),
+      getBoundingClientRect: () => ({ width: 400, height: 300 }),
+    } as unknown as HTMLElement;
+
+    const viz = new AutocanonizerViz(container);
+    viz.setVisible(true);
+    const beats = Array.from({ length: 8 }, (_, which) => ({
+      which,
+      start: which,
+      duration: 1,
+      volume: 0.9,
+      median_volume: 0.9,
+      color: "rgb(100, 150, 255)",
+      section: Math.floor(which / 2),
+      otherGain: 1,
+      goldGain: 1,
+      pinkGain: 1,
+    })) as any[];
+    beats.forEach((b, i) => {
+      b.other = beats[(i + 2) % 8];
+      b.gold = beats[(i + 4) % 8];
+      b.pink = beats[(i + 6) % 8];
+    });
+    viz.setData(
+      beats,
+      8,
+      [
+        { start: 0, duration: 4 },
+        { start: 4, duration: 4 },
+      ],
+      4,
+    );
+
+    const onSelect = vi.fn();
+    viz.setOnSelect(onSelect);
+    const onViewportChange = vi.fn();
+    viz.setOnViewportChange(onViewportChange);
+    viz.setLock2DViewport(false);
+
+    // Click-to-seek in each custom style (1..4).
+    const clickHandler = listeners.get("click")!;
+    const clickPoints: Array<[number, number, number]> = [
+      [1, 240, 50], // Voice Lanes
+      [2, 260, 150], // Canon Rings
+      [3, 220, 150], // Canon Offset
+      [4, 220, 150], // Echo Matrix
+    ];
+    for (const [style, clientX, clientY] of clickPoints) {
+      onSelect.mockClear();
+      viz.setActiveVizIndex(style);
+      viz.setCurrentIndex(1, false);
+      clickHandler({ clientX, clientY });
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      const selected = onSelect.mock.calls[0][0];
+      expect(selected).toBeGreaterThanOrEqual(0);
+      expect(selected).toBeLessThan(beats.length);
+    }
+
+    // Canon Rings seeks directly by angle to the main beat even when clicking an
+    // inner ring whose canon voice never visits that region of the song.
+    beats.forEach((b) => {
+      b.other = beats[0];
+      b.gold = beats[0];
+      b.pink = beats[0];
+    });
+    viz.setData(
+      beats,
+      8,
+      [
+        { start: 0, duration: 4 },
+        { start: 4, duration: 4 },
+      ],
+      4,
+    );
+    viz.setActiveVizIndex(2);
+    onSelect.mockClear();
+    // Center is (200, 156); clicking straight down (6 o'clock = 50% duration = 4s -> beat 3 or 4).
+    clickHandler({ clientX: 200, clientY: 200 });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect.mock.calls[0][0]).toBeGreaterThanOrEqual(3);
+    expect(onSelect.mock.calls[0][0]).toBeLessThanOrEqual(4);
+
+    // Wheel zoom marks viewport dirty; resetViewport clears it.
+    const wheelHandler = listeners.get("wheel")!;
+    wheelHandler({
+      deltaY: -100,
+      clientX: 200,
+      clientY: 150,
+      preventDefault: vi.fn(),
+    });
+    expect(onViewportChange).toHaveBeenCalledWith(true);
+
+    viz.resetViewport();
+    expect(onViewportChange).toHaveBeenLastCalledWith(false);
+
+    // Locking 2D viewport prevents wheel zooming.
+    onViewportChange.mockClear();
+    viz.setLock2DViewport(true);
+    wheelHandler({
+      deltaY: -100,
+      clientX: 200,
+      clientY: 150,
+      preventDefault: vi.fn(),
+    });
+    expect(onViewportChange).not.toHaveBeenCalled();
+  });
 });

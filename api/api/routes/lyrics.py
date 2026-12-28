@@ -1,24 +1,28 @@
-"""Lyrics lookup and cache routes."""
+"""Lyrics lookup, open-source fallback, manual import, and admin override routes."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 
+from ..admin_auth import ADMIN_KEY_HEADER, require_admin_key
 from ..db import get_job
 from ..lyrics import (
     LYRICS_MATCH_VERSION,
-    extract_spicy_track_id,
-    fetch_spicy_lyrics,
     get_spicy_lyrics_api_key,
-    resolve_track_lyrics,
-    search_spicy_tracks_manual,
     verify_cached_lyrics_match,
 )
 from ..lyrics_import import MAX_MANUAL_LYRICS_BYTES, parse_manual_lyrics
+from ..lyrics_open import (
+    fetch_manual_track_lyrics,
+    is_lyrics_enabled,
+    is_open_lyrics_fallback_enabled,
+    resolve_track_lyrics_with_fallback,
+    search_tracks_manual_with_fallback,
+)
 from ..lyrics_romanize import ensure_lyrics_transliterations
 from ..models import LyricsManualRequest, LyricsResponse, LyricsSearchResponse
 from ..paths import DB_PATH, STORAGE_ROOT
@@ -48,6 +52,7 @@ def _is_fresh_not_found(cached: dict[str, Any]) -> bool:
 
 
 def _response_from_payload(payload: dict[str, Any]) -> LyricsResponse:
+    """Serialize a stored or freshly resolved lyrics dict into a LyricsResponse."""
     status = "found" if payload.get("status") == "found" and payload.get("lyrics") else "not_found"
     raw_lyrics = payload.get("lyrics")
     lyrics = ensure_lyrics_transliterations(raw_lyrics) if isinstance(raw_lyrics, dict) else None
@@ -59,6 +64,7 @@ def _response_from_payload(payload: dict[str, Any]) -> LyricsResponse:
         matched_duration=float(payload["matched_duration"])
         if isinstance(payload.get("matched_duration"), (int, float))
         else None,
+        pinned=bool(payload.get("pinned")) and status == "found",
         lyrics=lyrics,
     )
 
@@ -86,6 +92,53 @@ def _cache_matches_job_metadata(cached: dict[str, Any], job: Any) -> bool:
     return cached_title == job_title and cached_artist == job_artist
 
 
+def _resolve_manual_request_body(
+    payload: LyricsManualRequest,
+    *,
+    api_key: str | None,
+) -> tuple[str | None, dict[str, Any]]:
+    """Validate and resolve a manual lyrics request (either track_id lookup or imported content)."""
+    raw_track_id = (payload.track_id or "").strip()
+    raw_content = payload.content if payload.content is not None else ""
+    has_track_id = bool(raw_track_id)
+    has_content = bool(raw_content.strip())
+
+    if has_track_id == has_content:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide either track_id or content (not both)",
+        )
+
+    if has_track_id:
+        if not api_key and not is_open_lyrics_fallback_enabled():
+            raise HTTPException(status_code=503, detail="Lyrics lookup service is not configured")
+        try:
+            resolved_pair = fetch_manual_track_lyrics(api_key, raw_track_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if resolved_pair is None:
+            raise HTTPException(
+                status_code=404,
+                detail="No lyrics found for that track ID",
+            )
+        resolved_id, body = resolved_pair
+        return resolved_id, ensure_lyrics_transliterations(body)
+
+    if len(raw_content.encode("utf-8")) > MAX_MANUAL_LYRICS_BYTES:
+        raise HTTPException(status_code=413, detail="Lyrics payload exceeds 2 MB limit")
+
+    try:
+        parsed_body = ensure_lyrics_transliterations(
+            parse_manual_lyrics(raw_content, fmt=payload.format)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return None, parsed_body
+
+
 # Register /api/lyrics/search and /api/lyrics/manual before /api/lyrics/{job_id}
 # so static segments are never parsed as a job_id.
 @router.get("/api/lyrics/search", responses=error_responses(400, 502, 503))
@@ -97,16 +150,19 @@ def search_lyrics_candidates(
     limit: int = Query(10, ge=1, le=20),
     probe: bool = Query(True),
 ) -> JSONResponse:
-    """Search Spicy Lyrics candidates for manual track selection."""
+    """Search Spicy Lyrics and/or open-source lyrics providers for manual track selection."""
+    if not is_lyrics_enabled():
+        raise HTTPException(status_code=503, detail="Lyrics service is disabled")
+
     api_key = get_spicy_lyrics_api_key()
-    if not api_key:
-        raise HTTPException(status_code=503, detail="Lyrics service is not configured")
+    if not api_key and not is_open_lyrics_fallback_enabled():
+        raise HTTPException(status_code=503, detail="Lyrics search service is not configured")
 
     if not any((val or "").strip() for val in (q, title, artist)):
         raise HTTPException(status_code=400, detail="Provide q, title, or artist to search")
 
     try:
-        items = search_spicy_tracks_manual(
+        items = search_tracks_manual_with_fallback(
             api_key,
             q=q,
             title=title,
@@ -123,75 +179,91 @@ def search_lyrics_candidates(
 
 @router.post("/api/lyrics/manual", responses=error_responses(400, 404, 413, 502, 503))
 def resolve_manual_lyrics(payload: LyricsManualRequest) -> JSONResponse:
-    """Statelessly resolve a manual Spicy Lyrics track ID or parse imported TTML/LRC/JSON/text lyrics."""
-    raw_track_id = (payload.track_id or "").strip()
-    raw_content = payload.content if payload.content is not None else ""
-    has_track_id = bool(raw_track_id)
-    has_content = bool(raw_content.strip())
+    """Statelessly resolve a manual track ID or parse imported TTML/LRC/JSON/text lyrics."""
+    if not is_lyrics_enabled():
+        raise HTTPException(status_code=503, detail="Lyrics service is disabled")
 
-    if has_track_id == has_content:
-        raise HTTPException(
-            status_code=400,
-            detail="Provide either track_id or content (not both)",
-        )
-
+    api_key = get_spicy_lyrics_api_key()
+    resolved_id, body = _resolve_manual_request_body(payload, api_key=api_key)
     matched_title = (payload.matched_title or "").strip() or None
     matched_artist = (payload.matched_artist or "").strip() or None
 
-    if has_track_id:
-        api_key = get_spicy_lyrics_api_key()
-        if not api_key:
-            raise HTTPException(status_code=503, detail="Lyrics service is not configured")
-        extracted_id = extract_spicy_track_id(raw_track_id)
-        if not extracted_id:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid Spotify, Apple Music, or ISRC track identifier",
-            )
-        try:
-            body = fetch_spicy_lyrics(api_key, extracted_id)
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-        if not isinstance(body, dict):
-            raise HTTPException(
-                status_code=404,
-                detail="No lyrics found on Spicy Lyrics for that track ID",
-            )
-        body = ensure_lyrics_transliterations(body)
-        resolved_id = (
-            body.get("id").strip()
-            if isinstance(body.get("id"), str) and body.get("id").strip()
-            else extracted_id
-        )
-        response = LyricsResponse(
-            status="found",
-            track_id=resolved_id,
-            matched_title=matched_title,
-            matched_artist=matched_artist,
-            matched_duration=payload.matched_duration,
-            lyrics=body,
-        )
-        return JSONResponse(response.model_dump(), status_code=200)
-
-    if len(raw_content.encode("utf-8")) > MAX_MANUAL_LYRICS_BYTES:
-        raise HTTPException(status_code=413, detail="Lyrics payload exceeds 2 MB limit")
-
-    try:
-        parsed_body = ensure_lyrics_transliterations(
-            parse_manual_lyrics(raw_content, fmt=payload.format)
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
     response = LyricsResponse(
         status="found",
-        track_id=None,
+        track_id=resolved_id,
         matched_title=matched_title,
         matched_artist=matched_artist,
         matched_duration=payload.matched_duration,
-        lyrics=parsed_body,
+        pinned=False,
+        lyrics=body,
     )
     return JSONResponse(response.model_dump(), status_code=200)
+
+
+@router.put("/api/admin/lyrics/{job_id}", responses=error_responses(400, 403, 404, 413, 502, 503))
+def pin_admin_job_lyrics(
+    job_id: str,
+    payload: LyricsManualRequest,
+    admin_key: str | None = Header(None, alias=ADMIN_KEY_HEADER),
+) -> JSONResponse:
+    """Allow an admin to persist canonical server-side lyrics (TTML/LRC/JSON/text or track ID) for a job."""
+    require_admin_key(admin_key)
+    if not is_lyrics_enabled():
+        raise HTTPException(status_code=503, detail="Lyrics service is disabled")
+
+    job = get_job(DB_PATH, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    api_key = get_spicy_lyrics_api_key()
+    resolved_id, body = _resolve_manual_request_body(payload, api_key=api_key)
+
+    # Preserve provider attribution for ID lookups, and label imported content clearly as admin-provided.
+    if not (payload.track_id or "").strip() and body.get("source") == "manual":
+        body = {**body, "source": "admin"}
+
+    matched_title = (payload.matched_title or "").strip() or job.track_title
+    matched_artist = (payload.matched_artist or "").strip() or job.track_artist
+    store = get_store(STORAGE_ROOT)
+    matched_duration = (
+        payload.matched_duration
+        if payload.matched_duration is not None
+        else _resolve_job_duration(store, job_id, None)
+    )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    cache_entry = {
+        "status": "found",
+        "track_id": resolved_id,
+        "matched_title": matched_title,
+        "matched_artist": matched_artist,
+        "matched_duration": matched_duration,
+        "lyrics": body,
+        "pinned": True,
+        "pinned_at": now_iso,
+        "match_version": LYRICS_MATCH_VERSION,
+        "query_title": job.track_title,
+        "query_artist": job.track_artist,
+        "cached_at": now_iso,
+    }
+    store.save_lyrics(job_id, cache_entry)
+    return JSONResponse(_response_from_payload(cache_entry).model_dump(), status_code=200)
+
+
+@router.delete("/api/admin/lyrics/{job_id}", responses=error_responses(403, 404))
+def clear_admin_job_lyrics(
+    job_id: str,
+    admin_key: str | None = Header(None, alias=ADMIN_KEY_HEADER),
+) -> JSONResponse:
+    """Remove any admin-pinned or cached server-side lyrics for a job so it reverts to auto-matching."""
+    require_admin_key(admin_key)
+    job = get_job(DB_PATH, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    store = get_store(STORAGE_ROOT)
+    store.delete_lyrics(job_id)
+    return JSONResponse({"status": "cleared", "job_id": job_id}, status_code=200)
 
 
 @router.get("/api/lyrics/{job_id}", responses=error_responses(404, 502, 503))
@@ -200,9 +272,9 @@ def get_job_lyrics(
     refresh: bool = Query(False),
     duration: float | None = Query(None, ge=0),
 ) -> JSONResponse:
-    api_key = get_spicy_lyrics_api_key()
-    if not api_key:
-        raise HTTPException(status_code=503, detail="Lyrics service is not configured")
+    """Return pinned, cached, or freshly resolved lyrics for a job."""
+    if not is_lyrics_enabled():
+        raise HTTPException(status_code=503, detail="Lyrics service is disabled")
 
     job = get_job(DB_PATH, job_id)
     if not job:
@@ -210,22 +282,38 @@ def get_job_lyrics(
 
     store = get_store(STORAGE_ROOT)
     resolved_duration: float | None = duration
-    if not refresh:
-        cached = store.read_lyrics(job_id)
-        if isinstance(cached, dict) and _cache_matches_job_metadata(cached, job):
-            if cached.get("status") == "found" and isinstance(cached.get("lyrics"), dict):
-                if cached.get("match_version") == LYRICS_MATCH_VERSION:
-                    return JSONResponse(_response_from_payload(cached).model_dump(), status_code=200)
-                resolved_duration = _resolve_job_duration(store, job_id, resolved_duration)
-                if verify_cached_lyrics_match(
-                    cached,
-                    title=job.track_title,
-                    artist=job.track_artist,
-                    duration=resolved_duration,
-                ):
-                    return JSONResponse(_response_from_payload(cached).model_dump(), status_code=200)
-            elif _is_fresh_not_found(cached):
+    cached = store.read_lyrics(job_id)
+
+    # Admin-pinned canonical lyrics always take precedence on the server (even across refresh or rename).
+    if (
+        isinstance(cached, dict)
+        and cached.get("pinned") is True
+        and cached.get("status") == "found"
+        and isinstance(cached.get("lyrics"), dict)
+    ):
+        return JSONResponse(_response_from_payload(cached).model_dump(), status_code=200)
+
+    if not refresh and isinstance(cached, dict) and _cache_matches_job_metadata(cached, job):
+        if cached.get("status") == "found" and isinstance(cached.get("lyrics"), dict):
+            if cached.get("match_version") == LYRICS_MATCH_VERSION:
                 return JSONResponse(_response_from_payload(cached).model_dump(), status_code=200)
+            resolved_duration = _resolve_job_duration(store, job_id, resolved_duration)
+            if verify_cached_lyrics_match(
+                cached,
+                title=job.track_title,
+                artist=job.track_artist,
+                duration=resolved_duration,
+            ):
+                return JSONResponse(_response_from_payload(cached).model_dump(), status_code=200)
+        elif _is_fresh_not_found(cached):
+            return JSONResponse(_response_from_payload(cached).model_dump(), status_code=200)
+
+    api_key = get_spicy_lyrics_api_key()
+    if not api_key and not is_open_lyrics_fallback_enabled():
+        return JSONResponse(
+            LyricsResponse(status="not_found").model_dump(),
+            status_code=200,
+        )
 
     resolved_duration = _resolve_job_duration(store, job_id, resolved_duration)
 
@@ -235,7 +323,7 @@ def get_job_lyrics(
             if getattr(job, "source_provider", None) == "youtube"
             else None
         )
-        resolved = resolve_track_lyrics(
+        resolved = resolve_track_lyrics_with_fallback(
             api_key,
             title=job.track_title,
             artist=job.track_artist,
@@ -253,6 +341,7 @@ def get_job_lyrics(
 
     cache_entry = {
         **resolved,
+        "pinned": False,
         "match_version": LYRICS_MATCH_VERSION,
         "query_title": job.track_title,
         "query_artist": job.track_artist,

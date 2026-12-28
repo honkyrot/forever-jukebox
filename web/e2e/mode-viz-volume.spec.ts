@@ -16,7 +16,8 @@ test.describe("play mode switching", () => {
     await expect(page).toHaveURL(/\?mode=autocanonizer$/);
     await expect(page.locator("#tuning")).toHaveClass(/is-hidden/);
     await expect(page.locator("#track-info")).toHaveClass(/is-hidden/);
-    await expect(page.locator("#viz-select")).toBeDisabled();
+    await expect(page.locator("#viz-select")).toHaveCount(0);
+    await expect(page.locator("#autocanonizer-viz-select")).toBeEnabled();
     await expect(page.locator("#jukebox-viz")).toHaveClass(/is-canonizer/);
     await expect(page.locator("#viz-beats-label")).toHaveClass(/is-hidden/);
     await expect(page.locator("#viz-now-playing")).toContainText(

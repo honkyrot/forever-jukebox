@@ -23,3 +23,5 @@ web/test-results/
 
 # Local-only scripts, ops kits and exports
 local-tools/
+
+graphify-out/

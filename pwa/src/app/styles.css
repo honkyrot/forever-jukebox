@@ -913,7 +913,6 @@ button,
   color: var(--muted);
 }
 
-#jukebox-viz.is-canonizer .viz-controls .viz-select-group,
 #jukebox-viz.is-wubmachine .viz-controls .viz-select-group {
   display: none;
 }
@@ -2626,6 +2625,19 @@ body.theme-light .viz-bpm.is-bpm-changed {
   border-radius: 999px;
   background: rgb(from var(--beat-highlight) r g b / 0.88);
   box-shadow: 0 0 8px rgb(from var(--beat-highlight) r g b / 0.45);
+  pointer-events: none;
+}
+
+.viz-seek-voice-pip {
+  position: absolute;
+  top: 50%;
+  left: 0%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 5px rgba(0, 0, 0, 0.55);
+  transition: opacity 0.15s ease;
   pointer-events: none;
 }
 

@@ -213,6 +213,7 @@ class LyricsResponse(BaseModel):
     matched_title: str | None = None
     matched_artist: str | None = None
     matched_duration: float | None = None
+    pinned: bool = False
     lyrics: dict[str, object] | None = None
 
 

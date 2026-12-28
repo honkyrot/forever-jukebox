@@ -1,16 +1,20 @@
 import type { TFunction } from "i18next";
 import type { JukeboxAudioMode } from "@forever-jukebox/shared/audio/BufferedAudioPlayer";
 import {
+  AUTOCANONIZER_NON_LINEAR_VISUALIZATIONS,
+  AUTOCANONIZER_VISUALIZATION_LABELS,
   MULTI_TRACK_VISUALIZATION_DESCRIPTION,
   MULTI_TRACK_VISUALIZATION_LABELS,
   NON_LINEAR_VISUALIZATIONS,
   SONG_SYNC_VISUALIZATION_LABELS,
   VISUALIZATION_LABELS,
+  getAutocanonizerVisualizationDescription,
   getMultiTrackVisualizationDescription,
   getMultiTrackVisualizationDimension,
   getSongSyncVisualizationDescription,
   getVisualizationDescription,
   getVisualizationDimension,
+  isNonLinearAutocanonizerVisualization,
   isNonLinearVisualization,
   isThreeDMultiTrackVisualization,
   isThreeDVisualization,
@@ -20,15 +24,19 @@ import { formatAudioModeTitleLabel } from "./audioMode";
 import type { PlayMode } from "@forever-jukebox/shared/constants/playback";
 
 export {
+  AUTOCANONIZER_NON_LINEAR_VISUALIZATIONS,
+  AUTOCANONIZER_VISUALIZATION_LABELS,
   MULTI_TRACK_VISUALIZATION_DESCRIPTION,
   MULTI_TRACK_VISUALIZATION_LABELS,
   NON_LINEAR_VISUALIZATIONS,
   SONG_SYNC_VISUALIZATION_LABELS,
+  getAutocanonizerVisualizationDescription,
   getMultiTrackVisualizationDescription,
   getMultiTrackVisualizationDimension,
   getSongSyncVisualizationDescription,
   getVisualizationDescription,
   getVisualizationDimension,
+  isNonLinearAutocanonizerVisualization,
   isNonLinearVisualization,
   isThreeDMultiTrackVisualization,
   isThreeDVisualization,
@@ -69,6 +77,21 @@ export function getSongSyncVisualizationSelectEntries(count: number) {
     index,
     label:
       SONG_SYNC_VISUALIZATION_LABELS[index] ?? `Song Sync ${index + 1}`,
+  })).sort((a, b) =>
+    a.label.localeCompare(b.label, undefined, { sensitivity: "base" }),
+  );
+}
+
+/**
+ * Returns alphabetically sorted dropdown entries for Autocanonizer visualizers,
+ * preserving each style's canonical index.
+ */
+export function getAutocanonizerVisualizationSelectEntries(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    index,
+    label:
+      AUTOCANONIZER_VISUALIZATION_LABELS[index] ??
+      `Autocanonizer ${index + 1}`,
   })).sort((a, b) =>
     a.label.localeCompare(b.label, undefined, { sensitivity: "base" }),
   );

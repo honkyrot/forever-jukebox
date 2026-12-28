@@ -8,6 +8,7 @@ export type PlaybackCounterValues = {
   branchChanceText: string;
   bpmText: string;
   bpmTrend: BpmTrend;
+  autocanonizerBeatIndex: number;
   autocanonizerMainSeconds: number;
   autocanonizerOtherSeconds: number;
   autocanonizerPinkSeconds: number | null;
@@ -32,6 +33,7 @@ export function createPlaybackCounters(): PlaybackCounters {
     branchChanceText: "0%",
     bpmText: "--",
     bpmTrend: null,
+    autocanonizerBeatIndex: -1,
     autocanonizerMainSeconds: 0,
     autocanonizerOtherSeconds: 0,
     autocanonizerPinkSeconds: 0,

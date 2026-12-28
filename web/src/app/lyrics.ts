@@ -3,9 +3,12 @@ import {
   normalizeSpicyLyrics,
   type NormalizedLyrics,
 } from "@forever-jukebox/shared/lyrics";
+import { getAdminKey } from "./admin";
 import {
+  clearAdminLyrics,
   fetchJobLyrics,
   resolveManualLyrics,
+  saveAdminLyrics,
   type LyricsApiResponse,
   type LyricsManualPayload,
 } from "./api";
@@ -333,6 +336,7 @@ export function clearTrackLyrics(): void {
     lyricsData: null,
     lyricsJobId: null,
     lyricsManualOverride: false,
+    lyricsPinned: false,
     lyricsManualModalOpen: false,
   });
 }
@@ -378,6 +382,7 @@ function applyLyricsResponse(
       lyricsData: null,
       lyricsJobId: jobId,
       lyricsManualOverride: false,
+      lyricsPinned: false,
     });
     return null;
   }
@@ -388,6 +393,7 @@ function applyLyricsResponse(
       lyricsData: null,
       lyricsJobId: jobId,
       lyricsManualOverride: false,
+      lyricsPinned: false,
     });
     return null;
   }
@@ -401,6 +407,7 @@ function applyLyricsResponse(
     lyricsData: enriched,
     lyricsJobId: jobId,
     lyricsManualOverride: manualOverride,
+    lyricsPinned: !manualOverride && Boolean(response.pinned),
   });
   return enriched;
 }
@@ -563,7 +570,70 @@ export async function applyManualLyricsOverride(
 }
 
 /**
- * Clears the active track's browser-local lyrics override and restores server auto-matching.
+ * Persists admin-pinned canonical server-side lyrics for the active track
+ * (removing any local override in this browser so the pinned version is shown immediately).
+ */
+export async function saveAdminLyricsOverride(
+  payload: LyricsManualPayload,
+): Promise<NormalizedLyrics | null> {
+  const adminKey = getAdminKey();
+  if (!adminKey) {
+    throw new Error("Admin key is required");
+  }
+  const state = useAppStore.getState();
+  const jobId = state.lastJobId;
+  const trackKey = getCurrentTrackId() || jobId;
+  if (!jobId || !trackKey) {
+    throw new Error("No active track loaded");
+  }
+  lyricsFetchGeneration += 1;
+  lyricsAbortController?.abort();
+  lyricsAbortController = null;
+
+  const response = await saveAdminLyrics(jobId, payload, adminKey);
+  if (useAppStore.getState().lastJobId !== jobId) {
+    return null;
+  }
+  const normalizedCheck = response.lyrics
+    ? normalizeSpicyLyrics(response.lyrics)
+    : null;
+  if (
+    response.status !== "found" ||
+    !response.lyrics ||
+    !normalizedCheck ||
+    normalizedCheck.lines.length === 0
+  ) {
+    throw new Error("No usable lyrics lines found in payload");
+  }
+
+  // Clear local override in the admin's browser so the newly pinned server lyrics take effect.
+  clearStoredLyricsOverrideForTrack(trackKey, jobId);
+  return applyLyricsResponse(jobId, { ...response, pinned: true }, false);
+}
+
+/**
+ * Clears any admin-pinned server-side lyrics for the active track and reloads lyrics.
+ */
+export async function clearAdminLyricsOverride(): Promise<NormalizedLyrics | null> {
+  const adminKey = getAdminKey();
+  if (!adminKey) {
+    throw new Error("Admin key is required");
+  }
+  const state = useAppStore.getState();
+  const jobId = state.lastJobId;
+  if (!jobId) {
+    throw new Error("No active track loaded");
+  }
+  await clearAdminLyrics(jobId, adminKey);
+  useAppStore.setState({
+    lyricsPinned: false,
+    lyricsJobId: null,
+  });
+  return loadLyricsForCurrentTrack({ refresh: false });
+}
+
+/**
+ * Clears the active track's browser-local lyrics override and restores server lyrics.
  */
 export async function resetLyricsOverrideForCurrentTrack(): Promise<NormalizedLyrics | null> {
   const state = useAppStore.getState();

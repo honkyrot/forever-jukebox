@@ -4,10 +4,12 @@ import userEvent from "@testing-library/user-event";
 import { useAppStore } from "../../store";
 import { VizTop } from "./VizTop";
 import {
+  AUTOCANONIZER_VISUALIZATION_LABELS,
   MULTI_TRACK_VISUALIZATION_DESCRIPTION,
   MULTI_TRACK_VISUALIZATION_LABELS,
   SONG_SYNC_VISUALIZATION_LABELS,
   VISUALIZATION_LABELS,
+  getAutocanonizerVisualizationDescription,
   getSongSyncVisualizationDescription,
   getVisualizationDescription,
 } from "../../constants";
@@ -16,6 +18,7 @@ const h = vi.hoisted(() => ({
   setActiveVisualization: vi.fn(),
   setActiveMultiTrackVisualization: vi.fn(),
   setActiveSongSyncVisualization: vi.fn(),
+  setActiveAutocanonizerVisualization: vi.fn(),
   resetVisualizationViewport: vi.fn(),
   updateVisualPreferences: vi.fn(),
   setCanonizerFinish: vi.fn(),
@@ -32,6 +35,7 @@ const h = vi.hoisted(() => ({
   getCount: vi.fn(() => 6),
   getMultiTrackCount: vi.fn(() => 8),
   getSongSyncVizCount: vi.fn(() => 5),
+  getAutocanonizerVizCount: vi.fn(() => 5),
 }));
 
 vi.mock("../../playback-ui", async (importOriginal) => ({
@@ -39,6 +43,7 @@ vi.mock("../../playback-ui", async (importOriginal) => ({
   setActiveVisualization: h.setActiveVisualization,
   setActiveMultiTrackVisualization: h.setActiveMultiTrackVisualization,
   setActiveSongSyncVisualization: h.setActiveSongSyncVisualization,
+  setActiveAutocanonizerVisualization: h.setActiveAutocanonizerVisualization,
   resetVisualizationViewport: h.resetVisualizationViewport,
   updateVisualPreferences: h.updateVisualPreferences,
   setCanonizerFinish: h.setCanonizerFinish,
@@ -67,6 +72,9 @@ vi.mock("../../runtime", () => ({
     songsync: {
       getVizCount: h.getSongSyncVizCount,
     },
+    autocanonizer: {
+      getVizCount: h.getAutocanonizerVizCount,
+    },
   })),
 }));
 
@@ -76,6 +84,7 @@ describe("VizTop", () => {
     h.getCount.mockReturnValue(6);
     h.getMultiTrackCount.mockReturnValue(8);
     h.getSongSyncVizCount.mockReturnValue(5);
+    h.getAutocanonizerVizCount.mockReturnValue(5);
     act(() => {
       useAppStore.setState({
         activeTabId: "play",
@@ -83,6 +92,7 @@ describe("VizTop", () => {
         activeVizIndex: 1,
         activeMultiTrackVizIndex: 0,
         activeSongSyncVizIndex: 0,
+        activeAutocanonizerVizIndex: 0,
         audioLoaded: true,
         analysisLoaded: true,
         audioModePreparing: false,
@@ -643,6 +653,55 @@ describe("VizTop", () => {
     });
     expect(document.getElementById("viz-description")?.textContent).toBe(
       getSongSyncVisualizationDescription(highwayIdx),
+    );
+  });
+
+  it("renders #autocanonizer-viz-select and #viz-reset-view in autocanonizer mode", async () => {
+    h.getAutocanonizerVizCount.mockReturnValue(
+      AUTOCANONIZER_VISUALIZATION_LABELS.length,
+    );
+
+    act(() => {
+      useAppStore.setState({
+        playMode: "autocanonizer",
+        activeAutocanonizerVizIndex: 0,
+        vizViewportDirty: true,
+      });
+    });
+
+    render(<VizTop />);
+    expect(document.getElementById("viz-select")).toBeNull();
+    expect(document.getElementById("songsync-viz-select")).toBeNull();
+
+    const canonSelect = document.getElementById(
+      "autocanonizer-viz-select",
+    ) as HTMLSelectElement;
+    expect(canonSelect).not.toBeNull();
+    expect(Array.from(canonSelect.options).map((o) => o.textContent)).toEqual([
+      "Canon Offset",
+      "Canon Rings",
+      "Classic",
+      "Echo Matrix",
+      "Voice Lanes",
+    ]);
+
+    const resetBtn = document.getElementById("viz-reset-view");
+    expect(resetBtn).not.toBeNull();
+    await userEvent.click(resetBtn!);
+    expect(h.resetVisualizationViewport).toHaveBeenCalledTimes(1);
+
+    const lanesIdx = AUTOCANONIZER_VISUALIZATION_LABELS.indexOf("Voice Lanes");
+    await userEvent.selectOptions(canonSelect, String(lanesIdx));
+    expect(h.trackEvent).toHaveBeenCalledWith("select_autocanonizer_viz", {
+      viz: "Voice Lanes",
+    });
+    expect(h.setActiveAutocanonizerVisualization).toHaveBeenCalledWith(lanesIdx);
+
+    act(() => {
+      useAppStore.setState({ activeAutocanonizerVizIndex: lanesIdx });
+    });
+    expect(document.getElementById("viz-description")?.textContent).toBe(
+      getAutocanonizerVisualizationDescription(lanesIdx),
     );
   });
 });

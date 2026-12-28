@@ -1241,6 +1241,48 @@ export class AutocanonizerController {
     this.viz.resizeNow();
   }
 
+  /**
+   * Returns the total number of available Autocanonizer visualization styles.
+   */
+  getVizCount(): number {
+    return this.viz.getVizCount?.() ?? 1;
+  }
+
+  /**
+   * Returns the currently selected Autocanonizer visualization style index.
+   */
+  getActiveVizIndex(): number {
+    return this.viz.getActiveVizIndex?.() ?? 0;
+  }
+
+  /**
+   * Switches the active Autocanonizer visualization style.
+   */
+  setActiveVizIndex(index: number): void {
+    this.viz.setActiveVizIndex?.(index);
+  }
+
+  /**
+   * Locks or unlocks 2D wheel zoom and drag panning on the Autocanonizer canvas.
+   */
+  setLock2DViewport(locked: boolean): void {
+    this.viz.setLock2DViewport?.(locked);
+  }
+
+  /**
+   * Resets 2D viewport zoom and pan back to the default framing.
+   */
+  resetViewport(): void {
+    this.viz.resetViewport?.();
+  }
+
+  /**
+   * Registers a callback notified whenever the 2D viewport moves off or returns to default.
+   */
+  setOnViewportChange(handler: ((dirty: boolean) => void) | null): void {
+    this.viz.setOnViewportChange?.(handler);
+  }
+
   setOnBeat(
     handler:
       | ((

@@ -138,6 +138,62 @@ export function getSongSyncVisualizationDescription(
   return label !== undefined ? SONG_SYNC_VISUALIZATION_DESCRIPTIONS[label] : null;
 }
 
+export const AUTOCANONIZER_VISUALIZATION_LABELS = [
+  "Classic",
+  "Voice Lanes",
+  "Canon Rings",
+  "Canon Offset",
+  "Echo Matrix",
+] as const;
+
+export const DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX = 0;
+
+type AutocanonizerVisualizationLabel =
+  (typeof AUTOCANONIZER_VISUALIZATION_LABELS)[number];
+
+export const AUTOCANONIZER_VISUALIZATION_DESCRIPTIONS: Record<
+  AutocanonizerVisualizationLabel,
+  string
+> = {
+  Classic:
+    "Original loudness waveform and section strip with colored canon jump arcs.",
+  "Voice Lanes":
+    "Stacked horizontal lanes per active voice (2–8) with individual waveforms, jump arcs, and live sync beams.",
+  "Canon Rings":
+    "Concentric circular tracks per voice with sweeping playheads, radial harmony tethers, and jump arcs.",
+  "Canon Offset":
+    "Flat Blue baseline (0s) with canon voices plotted above (+s ahead) and below (-s behind) over playback time.",
+  "Echo Matrix":
+    "2D beat-vs-beat timeline grid where each voice traces offset diagonals so canon spacing and jumps stand out.",
+};
+
+export const AUTOCANONIZER_NON_LINEAR_VISUALIZATIONS: ReadonlySet<AutocanonizerVisualizationLabel> =
+  new Set(["Canon Rings", "Echo Matrix"]);
+
+/**
+ * Returns `true` when the Autocanonizer visualization at `index` uses a
+ * non-linear layout that benefits from an inline linear timeline seek bar.
+ */
+export function isNonLinearAutocanonizerVisualization(index: number): boolean {
+  const label = AUTOCANONIZER_VISUALIZATION_LABELS[index];
+  return (
+    label !== undefined && AUTOCANONIZER_NON_LINEAR_VISUALIZATIONS.has(label)
+  );
+}
+
+/**
+ * Returns the concise UI description for the Autocanonizer visualization at `index`,
+ * or `null` when out of range.
+ */
+export function getAutocanonizerVisualizationDescription(
+  index: number,
+): string | null {
+  const label = AUTOCANONIZER_VISUALIZATION_LABELS[index];
+  return label !== undefined
+    ? AUTOCANONIZER_VISUALIZATION_DESCRIPTIONS[label]
+    : null;
+}
+
 export const MULTI_TRACK_VISUALIZATION_LABELS = [
   "Lanes",
   "Turntables",

@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
+	AUTOCANONIZER_VISUALIZATION_LABELS,
 	CANONIZER_FINISH_KEY,
 	MULTI_TRACK_VISUALIZATION_DESCRIPTION,
 	MULTI_TRACK_VISUALIZATION_LABELS,
 	SONG_SYNC_VISUALIZATION_LABELS,
 	VISUALIZATION_LABELS,
 	WUB_MACHINE_LOOP_KEY,
+	getAutocanonizerVisualizationDescription,
 	getMultiTrackVisualizationDescription,
 	getMultiTrackVisualizationDimension,
 	getSongSyncVisualizationDescription,
@@ -47,6 +49,7 @@ import type { ThreeDCameraMode } from "@forever-jukebox/shared/viz/JukeboxViz";
 import { useAppStore } from "../../store";
 import {
 	resetVisualizationViewport,
+	setActiveAutocanonizerVisualization,
 	setActiveMultiTrackVisualization,
 	setActiveSongSyncVisualization,
 	setActiveVisualization,
@@ -146,6 +149,21 @@ function getSongSyncVisualizationSelectEntries(count: number) {
 	);
 }
 
+/**
+ * Returns alphabetically sorted dropdown entries for Autocanonizer visualizers,
+ * preserving each style's canonical index.
+ */
+function getAutocanonizerVisualizationSelectEntries(count: number) {
+	return Array.from({ length: count }, (_, index) => ({
+		index,
+		label:
+			AUTOCANONIZER_VISUALIZATION_LABELS[index] ??
+			`Autocanonizer ${index + 1}`,
+	})).sort((a, b) =>
+		a.label.localeCompare(b.label, undefined, { sensitivity: "base" }),
+	);
+}
+
 // The viz-top controls: play-mode select, visualization select, the
 // autocanonizer finish-out checkbox and the Wub Machine loop checkbox. Rendered into the .viz-top container.
 // The custom anchor toolbar replaces them while it is open.
@@ -158,6 +176,9 @@ export function VizTop() {
 	);
 	const activeSongSyncVizIndex = useAppStore(
 		(s) => s.activeSongSyncVizIndex,
+	);
+	const activeAutocanonizerVizIndex = useAppStore(
+		(s) => s.activeAutocanonizerVizIndex,
 	);
 	const audioLoaded = useAppStore((s) => s.audioLoaded);
 	const analysisLoaded = useAppStore((s) => s.analysisLoaded);
@@ -244,22 +265,30 @@ export function VizTop() {
 		getAppContext().songsync?.getVizCount?.() ??
 			SONG_SYNC_VISUALIZATION_LABELS.length,
 	);
+	const autocanonizerEntries = getAutocanonizerVisualizationSelectEntries(
+		getAppContext().autocanonizer?.getVizCount?.() ??
+			AUTOCANONIZER_VISUALIZATION_LABELS.length,
+	);
 	const isActiveThreeD = isMultiTrackJukebox
 		? isThreeDMultiTrackVisualization(activeMultiTrackVizIndex)
 		: !multiTrackEnabled && isThreeDVisualization(activeVizIndex);
-	const vizDescription = isSongSync
-		? getSongSyncVisualizationDescription(activeSongSyncVizIndex)
-		: isMultiTrackJukebox
-			? (getMultiTrackVisualizationDescription(activeMultiTrackVizIndex) ??
-				MULTI_TRACK_VISUALIZATION_DESCRIPTION)
-			: multiTrackEnabled
-				? MULTI_TRACK_VISUALIZATION_DESCRIPTION
-				: getVisualizationDescription(activeVizIndex);
-	const vizKey = isSongSync
-		? `songsync:${activeSongSyncVizIndex}`
-		: isMultiTrackJukebox
-			? `multi:${activeMultiTrackVizIndex}`
-			: `${activeVizIndex}:${multiTrackEnabled}`;
+	const vizDescription = isCanonizer
+		? getAutocanonizerVisualizationDescription(activeAutocanonizerVizIndex)
+		: isSongSync
+			? getSongSyncVisualizationDescription(activeSongSyncVizIndex)
+			: isMultiTrackJukebox
+				? (getMultiTrackVisualizationDescription(activeMultiTrackVizIndex) ??
+					MULTI_TRACK_VISUALIZATION_DESCRIPTION)
+				: multiTrackEnabled
+					? MULTI_TRACK_VISUALIZATION_DESCRIPTION
+					: getVisualizationDescription(activeVizIndex);
+	const vizKey = isCanonizer
+		? `autocanonizer:${activeAutocanonizerVizIndex}`
+		: isSongSync
+			? `songsync:${activeSongSyncVizIndex}`
+			: isMultiTrackJukebox
+				? `multi:${activeMultiTrackVizIndex}`
+				: `${activeVizIndex}:${multiTrackEnabled}`;
 	const prevVizKeyRef = useRef(vizKey);
 	const [descriptionVisible, setDescriptionVisible] = useState(false);
 
@@ -270,8 +299,11 @@ export function VizTop() {
 		}
 		prevVizKeyRef.current = vizKey;
 		if (
-			(playMode !== "jukebox" && playMode !== "songsync") ||
-			(playMode === "jukebox" && !(audioLoaded && analysisLoaded))
+			(playMode !== "jukebox" &&
+				playMode !== "songsync" &&
+				playMode !== "autocanonizer") ||
+			((playMode === "jukebox" || playMode === "autocanonizer") &&
+				!(audioLoaded && analysisLoaded))
 		) {
 			setDescriptionVisible(false);
 			return;
@@ -620,7 +652,9 @@ export function VizTop() {
 				) : null}
 			</div>
 			<div className="viz-controls">
-				{((playMode === "jukebox" && audioLoaded && analysisLoaded) ||
+				{(((playMode === "jukebox" || isCanonizer) &&
+					audioLoaded &&
+					analysisLoaded) ||
 					isSongSync) &&
 				vizViewportDirty ? (
 					<button
@@ -662,7 +696,66 @@ export function VizTop() {
 						</span>
 					</span>
 				) : null}
-				{isSongSync ? (
+				{isCanonizer ? (
+					<label
+						className="viz-select-group"
+						htmlFor="autocanonizer-viz-select"
+					>
+						<span className="viz-select-wrap">
+							<select
+								id="autocanonizer-viz-select"
+								className="viz-select"
+								aria-label="Autocanonizer visualization"
+								aria-describedby={vizDescription ? "viz-description" : undefined}
+								disabled={!(audioLoaded && analysisLoaded) || audioModePreparing}
+								value={String(activeAutocanonizerVizIndex)}
+								onChange={(event) => {
+									const idx = Number(event.target.value);
+									if (Number.isFinite(idx)) {
+										trackEvent("select_autocanonizer_viz", {
+											viz:
+												AUTOCANONIZER_VISUALIZATION_LABELS[idx] ?? String(idx),
+										});
+										setActiveAutocanonizerVisualization(idx);
+									}
+								}}
+							>
+								{autocanonizerEntries.map((entry) => (
+									<option
+										key={entry.index}
+										value={String(entry.index)}
+										title={
+											getAutocanonizerVisualizationDescription(entry.index) ??
+											undefined
+										}
+									>
+										{entry.label}
+									</option>
+								))}
+							</select>
+							<span
+								className="material-symbols-outlined viz-select-arrow"
+								aria-hidden="true"
+							>
+								arrow_drop_down
+							</span>
+						</span>
+						{audioLoaded && analysisLoaded && vizDescription ? (
+							<span
+								id="viz-description"
+								role="tooltip"
+								className={
+									descriptionVisible
+										? "viz-description is-visible"
+										: "viz-description"
+								}
+								aria-live="polite"
+							>
+								{vizDescription}
+							</span>
+						) : null}
+					</label>
+				) : isSongSync ? (
 					<label
 						className="viz-select-group"
 						htmlFor="songsync-viz-select"

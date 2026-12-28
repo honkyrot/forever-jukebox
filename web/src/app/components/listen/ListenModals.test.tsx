@@ -323,17 +323,24 @@ describe("TuningModal", () => {
       roundStepBars: 4,
     });
 
-    // Verify all 5 tooltips and toggles (#1 local gate, #2 tempo spread, #3 staggered round).
-    expect(section!.querySelectorAll(".tuning-help-tip")).toHaveLength(5);
+    const similarityModeRadio = document.getElementById(
+      "autocanonizer-mode-similarity",
+    ) as HTMLInputElement;
+    const staggeredModeRadio = document.getElementById(
+      "autocanonizer-mode-staggered",
+    ) as HTMLInputElement;
+    expect(similarityModeRadio.checked).toBe(true);
+    expect(staggeredModeRadio.checked).toBe(false);
+
+    // Verify mode tooltips (2) + similarity modifier tooltips (4) = 6 total.
+    expect(section!.querySelectorAll(".tuning-help-tip")).toHaveLength(6);
     await userEvent.click(
       document.getElementById("autocanonizer-local-quality-gate-enabled")!,
     );
     await userEvent.click(
       document.getElementById("autocanonizer-tempo-spread-enabled")!,
     );
-    await userEvent.click(
-      document.getElementById("autocanonizer-staggered-round-enabled")!,
-    );
+    await userEvent.click(staggeredModeRadio);
     expect(useAppStore.getState().autocanonizerLocalQualityGateEnabled).toBe(
       true,
     );
@@ -341,6 +348,23 @@ describe("TuningModal", () => {
     expect(useAppStore.getState().autocanonizerStaggeredRoundEnabled).toBe(
       true,
     );
+
+    // Staggered round hides similarity-only controls while keeping tempo-zone lock + round step + beats/bar.
+    expect(document.getElementById("autocanonizer-bar-lock-enabled")).toBeNull();
+    expect(
+      document.getElementById("autocanonizer-phrase-match-enabled"),
+    ).toBeNull();
+    expect(
+      document.getElementById("autocanonizer-local-quality-gate-enabled"),
+    ).toBeNull();
+    expect(document.getElementById("autocanonizer-phrase-bars")).toBeNull();
+    expect(
+      document.getElementById("autocanonizer-tempo-spread-enabled"),
+    ).not.toBeNull();
+    expect(
+      document.getElementById("autocanonizer-beats-per-bar"),
+    ).not.toBeNull();
+    expect(section!.querySelectorAll(".tuning-help-tip")).toHaveLength(3);
 
     const roundStepSelect = document.getElementById(
       "autocanonizer-round-step-bars",
@@ -360,6 +384,40 @@ describe("TuningModal", () => {
       staggeredRoundEnabled: true,
       roundStepBars: 2,
     });
+
+    // Switching back to Similarity matching restores previous checkbox states intact.
+    await userEvent.click(similarityModeRadio);
+    expect(useAppStore.getState().autocanonizerStaggeredRoundEnabled).toBe(
+      false,
+    );
+    expect(
+      (
+        document.getElementById(
+          "autocanonizer-bar-lock-enabled",
+        ) as HTMLInputElement
+      ).checked,
+    ).toBe(true);
+    expect(
+      (
+        document.getElementById(
+          "autocanonizer-phrase-match-enabled",
+        ) as HTMLInputElement
+      ).checked,
+    ).toBe(true);
+    expect(
+      (
+        document.getElementById(
+          "autocanonizer-local-quality-gate-enabled",
+        ) as HTMLInputElement
+      ).checked,
+    ).toBe(true);
+    expect(
+      (
+        document.getElementById(
+          "autocanonizer-tempo-spread-enabled",
+        ) as HTMLInputElement
+      ).checked,
+    ).toBe(true);
   });
 
   it("applies extras immediately without closing the panel", async () => {

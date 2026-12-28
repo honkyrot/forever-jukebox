@@ -5,6 +5,8 @@ import type {
 } from "@forever-jukebox/shared/lyrics";
 
 const SPICY_LYRICS_URL = "https://spicylyrics.org";
+const AMLL_DB_URL = "https://github.com/amll-dev/amll-ttml-db";
+const LRCLIB_URL = "https://lrclib.net";
 
 /**
  * Formats a lyrics `source` identifier into a human-readable provider label.
@@ -12,16 +14,23 @@ const SPICY_LYRICS_URL = "https://spicylyrics.org";
 function formatSourceProviderName(
   sourceKey: string,
   manualLabel: string,
+  adminLabel: string,
 ): string {
   switch (sourceKey) {
     case "spicy_lyrics":
       return "Spicy Lyrics";
+    case "amll":
+      return "AMLL TTML DB";
+    case "lrclib":
+      return "LRCLIB";
     case "apple_music":
       return "Apple Music";
     case "spotify":
       return "Spotify";
     case "musixmatch":
       return "Musixmatch";
+    case "admin":
+      return adminLabel;
     case "manual":
       return manualLabel;
     default:
@@ -30,6 +39,22 @@ function formatSourceProviderName(
         .filter(Boolean)
         .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
         .join(" ");
+  }
+}
+
+/**
+ * Returns an external homepage URL for open/community lyrics providers.
+ */
+function providerHomepageUrl(sourceKey: string): string | null {
+  switch (sourceKey) {
+    case "spicy_lyrics":
+      return SPICY_LYRICS_URL;
+    case "amll":
+      return AMLL_DB_URL;
+    case "lrclib":
+      return LRCLIB_URL;
+    default:
+      return null;
   }
 }
 
@@ -86,12 +111,14 @@ export function LyricsAttribution({
   const providerName = formatSourceProviderName(
     sourceKey,
     t("lyrics.sourceManual"),
+    t("lyrics.sourceAdmin"),
   );
   const isCommunitySource = sourceKey === "spicy_lyrics";
-  const providerEl = isCommunitySource ? (
+  const providerHref = providerHomepageUrl(sourceKey);
+  const providerEl = providerHref ? (
     <a
       className="lyrics-attribution-link"
-      href={SPICY_LYRICS_URL}
+      href={providerHref}
       target="_blank"
       rel="noopener noreferrer"
     >

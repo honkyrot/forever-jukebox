@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { isAdminMode } from "../../admin";
 import {
   searchSpicyLyrics,
   type LyricsImportFormat,
@@ -7,7 +8,9 @@ import {
 } from "../../api";
 import {
   applyManualLyricsOverride,
+  clearAdminLyricsOverride,
   resetLyricsOverrideForCurrentTrack,
+  saveAdminLyricsOverride,
 } from "../../lyrics";
 import { useAppStore } from "../../store";
 import { showToast } from "../../ui";
@@ -37,8 +40,11 @@ export function LyricsManualModal() {
   const trackArtist = useAppStore((s) => s.trackArtist);
   const trackDurationSec = useAppStore((s) => s.trackDurationSec);
   const lyricsManualOverride = useAppStore((s) => s.lyricsManualOverride);
+  const lyricsPinned = useAppStore((s) => s.lyricsPinned);
+  const isAdmin = isAdminMode();
 
   const [activeTab, setActiveTab] = useState<ManualTab>("search");
+  const [saveAsAdmin, setSaveAsAdmin] = useState(false);
   const [titleQuery, setTitleQuery] = useState("");
   const [artistQuery, setArtistQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -68,6 +74,7 @@ export function LyricsManualModal() {
     setResults([]);
     setHasSearched(false);
     setErrorMsg(null);
+    setSaveAsAdmin(false);
     return () => {
       searchAbortRef.current?.abort();
       searchAbortRef.current = null;
@@ -121,13 +128,19 @@ export function LyricsManualModal() {
     setSubmitting(true);
     setErrorMsg(null);
     try {
-      await applyManualLyricsOverride({
+      const payload = {
         track_id: item.id,
         matched_title: item.title ?? undefined,
         matched_artist: item.artist ?? undefined,
         matched_duration: item.duration ?? undefined,
-      });
-      showToast(t("lyrics.manualSaved"));
+      };
+      if (isAdmin && saveAsAdmin) {
+        await saveAdminLyricsOverride(payload);
+        showToast(t("lyrics.adminSaved"));
+      } else {
+        await applyManualLyricsOverride(payload);
+        showToast(t("lyrics.manualSaved"));
+      }
       close();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -146,8 +159,13 @@ export function LyricsManualModal() {
     setSubmitting(true);
     setErrorMsg(null);
     try {
-      await applyManualLyricsOverride({ track_id: trimmed });
-      showToast(t("lyrics.manualSaved"));
+      if (isAdmin && saveAsAdmin) {
+        await saveAdminLyricsOverride({ track_id: trimmed });
+        showToast(t("lyrics.adminSaved"));
+      } else {
+        await applyManualLyricsOverride({ track_id: trimmed });
+        showToast(t("lyrics.manualSaved"));
+      }
       close();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -191,11 +209,17 @@ export function LyricsManualModal() {
     setSubmitting(true);
     setErrorMsg(null);
     try {
-      await applyManualLyricsOverride({
+      const payload = {
         content: importText,
         format: importFormat,
-      });
-      showToast(t("lyrics.manualSaved"));
+      };
+      if (isAdmin && saveAsAdmin) {
+        await saveAdminLyricsOverride(payload);
+        showToast(t("lyrics.adminSaved"));
+      } else {
+        await applyManualLyricsOverride(payload);
+        showToast(t("lyrics.manualSaved"));
+      }
       close();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -210,6 +234,20 @@ export function LyricsManualModal() {
     try {
       await resetLyricsOverrideForCurrentTrack();
       showToast(t("lyrics.manualResetDone"));
+      close();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleClearAdminPin = async () => {
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      await clearAdminLyricsOverride();
+      showToast(t("lyrics.adminCleared"));
       close();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -273,6 +311,19 @@ export function LyricsManualModal() {
             {t("lyrics.manualTabImport")}
           </button>
         </div>
+
+        {isAdmin ? (
+          <label className="lyrics-manual-admin-bar">
+            <input
+              id="lyrics-manual-admin-toggle"
+              type="checkbox"
+              checked={saveAsAdmin}
+              onChange={(e) => setSaveAsAdmin(e.target.checked)}
+              disabled={submitting}
+            />
+            <span>{t("lyrics.adminSaveToggle")}</span>
+          </label>
+        ) : null}
 
         {activeTab === "search" ? (
           <div className="lyrics-manual-section" role="tabpanel">
@@ -454,23 +505,35 @@ export function LyricsManualModal() {
           </div>
         ) : null}
 
-        {lyricsManualOverride ? (
+        {lyricsManualOverride || (isAdmin && lyricsPinned) ? (
           <div className="lyrics-manual-footer">
-            <button
-              type="button"
-              id="lyrics-manual-reset-btn"
-              className="btn"
-              disabled={submitting}
-              onClick={() => void handleReset()}
-            >
-              {t("lyrics.manualReset")}
-            </button>
+            {lyricsManualOverride ? (
+              <button
+                type="button"
+                id="lyrics-manual-reset-btn"
+                className="btn"
+                disabled={submitting}
+                onClick={() => void handleReset()}
+              >
+                {t("lyrics.manualReset")}
+              </button>
+            ) : null}
+            {isAdmin && lyricsPinned ? (
+              <button
+                type="button"
+                id="lyrics-manual-admin-clear-btn"
+                className="btn"
+                disabled={submitting}
+                onClick={() => void handleClearAdminPin()}
+              >
+                {t("lyrics.adminClear")}
+              </button>
+            ) : null}
           </div>
         ) : null}
       </div>
       <div>
-        <p> Disclaimer: The lyrics provided through this are pulled from Spicy Lyrics and are not guaranteed to be accurate or complete. Please verify the lyrics before using them. </p>
-        <p> Furthermore, the API key provided by me may not work in the near future unless an API key is provided. See Spicy Lyrics community news.</p>
+        <p>{t("lyrics.manualDisclaimer")}</p>
       </div>
     </Modal>
   );

@@ -113,6 +113,7 @@ export type LyricsApiResponse = {
   matched_title?: string | null;
   matched_artist?: string | null;
   matched_duration?: number | null;
+  pinned?: boolean;
   lyrics?: unknown;
 };
 
@@ -649,7 +650,7 @@ export async function searchSpicyLyrics(
 }
 
 /**
- * Statelessly resolves a manual Spicy Lyrics track ID or parses imported TTML/LRC/JSON/text lyrics.
+ * Statelessly resolves a manual track ID or parses imported TTML/LRC/JSON/text lyrics.
  */
 export async function resolveManualLyrics(
   payload: LyricsManualPayload,
@@ -659,6 +660,37 @@ export async function resolveManualLyrics(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   })) as LyricsApiResponse;
+}
+
+/**
+ * Persists admin-pinned canonical server-side lyrics for a job (TTML/LRC/JSON/text or track ID).
+ */
+export async function saveAdminLyrics(
+  jobId: string,
+  payload: LyricsManualPayload,
+  adminKey: string,
+): Promise<LyricsApiResponse> {
+  return (await fetchJson(`/api/admin/lyrics/${encodeURIComponent(jobId)}`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Admin-Key": adminKey,
+    },
+    body: JSON.stringify(payload),
+  })) as LyricsApiResponse;
+}
+
+/**
+ * Clears any admin-pinned or cached server-side lyrics for a job so it reverts to auto-matching.
+ */
+export async function clearAdminLyrics(
+  jobId: string,
+  adminKey: string,
+): Promise<void> {
+  await fetchJson(`/api/admin/lyrics/${encodeURIComponent(jobId)}`, {
+    method: "DELETE",
+    headers: { "X-Admin-Key": adminKey },
+  });
 }
 
 export async function fetchFavoritesSync(code: string) {

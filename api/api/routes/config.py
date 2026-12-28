@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from ..admin_auth import admin_key_configured
 from ..env import env_flag, env_positive_float, env_string
 from ..favorites_config import max_favorites
+from ..lyrics_open import is_lyrics_enabled
 from ..models import AppConfigResponse
 from .jobs_runtime import ALLOWED_UPLOAD_EXTS, max_upload_bytes, youtube_block_status
 
@@ -25,9 +26,7 @@ def get_app_config() -> JSONResponse:
         allow_user_url=allow_user_url,
         allow_favorites_sync=env_flag("ALLOW_FAVORITES_SYNC"),
         allow_track_reports=admin_key_configured(),
-        allow_lyrics=bool(
-            env_string("SPICY_LYRICS_CLIENT_KEY") or env_string("SPICY_LYRICS_API_KEY")
-        ),
+        allow_lyrics=is_lyrics_enabled(),
         reanalyze_admin_only=env_flag("REANALYZE_ADMIN_ONLY"),
         max_upload_size=max_upload_size,
         allowed_upload_exts=allowed_upload_exts,

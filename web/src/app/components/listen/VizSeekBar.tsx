@@ -7,35 +7,214 @@ import {
   type MouseEvent,
   type PointerEvent,
 } from "react";
+import {
+  AUTOCANONIZER_AQUA_COLOR,
+  AUTOCANONIZER_GOLD_COLOR,
+  AUTOCANONIZER_LIME_COLOR,
+  AUTOCANONIZER_OTHER_COLOR,
+  AUTOCANONIZER_PINK_COLOR,
+  AUTOCANONIZER_RED_COLOR,
+  AUTOCANONIZER_VIOLET_COLOR,
+} from "@forever-jukebox/shared/autocanonizer/AutocanonizerViz";
 import { getSectionRuns } from "@forever-jukebox/shared/viz/extraLayouts";
-import { isNonLinearVisualization } from "../../constants";
+import {
+  isNonLinearAutocanonizerVisualization,
+  isNonLinearVisualization,
+} from "../../constants";
 import { formatCursorTime } from "../../format";
-import { handleBeatSelect } from "../../playback-ui";
-import { useAppStore } from "../../store";
+import {
+  handleAutocanonizerBeatSelect,
+  handleBeatSelect,
+} from "../../playback-ui";
+import { useAppStore, type AppStoreState } from "../../store";
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+type VoicePipSpec = {
+  id: string;
+  color: string;
+  useOtherDuration: boolean;
+  readSeconds: (state: AppStoreState) => number | null;
+};
+
 /**
- * Interactive linear timeline seek bar shown above `#viz-stats` whenever a
- * non-linear jukebox visualization is active. Uses transient store subscriptions
- * so beat-rate progress updates mutate the DOM without re-rendering React.
+ * Interactive linear timeline seek bar shown inline inside `.viz-info` whenever
+ * a non-linear Jukebox or Autocanonizer visualization is active. Uses transient
+ * store subscriptions so beat-rate progress updates mutate the DOM without
+ * re-rendering React.
  */
 export function VizSeekBar() {
   const playMode = useAppStore((s) => s.playMode);
   const activeVizIndex = useAppStore((s) => s.activeVizIndex);
+  const activeAutocanonizerVizIndex = useAppStore(
+    (s) => s.activeAutocanonizerVizIndex,
+  );
   const multiTrackEnabled = useAppStore((s) => s.multiTrackEnabled);
+  const autocanonizerMixEnabled = useAppStore((s) => s.autocanonizerMixEnabled);
+  const autocanonizerQuadMode = useAppStore((s) => s.autocanonizerQuadMode);
+  const autocanonizerDualVoiceCount = useAppStore(
+    (s) => s.autocanonizerDualVoiceCount,
+  );
+  const autocanonizerTrioMode = useAppStore((s) => s.autocanonizerTrioMode);
+  const autocanonizerSingleVoiceCount = useAppStore(
+    (s) => s.autocanonizerSingleVoiceCount,
+  );
+  const autocanonizerOtherDurationSec = useAppStore(
+    (s) => s.autocanonizerOtherDurationSec,
+  );
   const vizData = useAppStore((s) => s.vizData);
   const trackDurationSec = useAppStore((s) => s.trackDurationSec);
 
   const beats = useMemo(() => vizData?.beats ?? [], [vizData]);
   const lastBranchPoint = vizData?.lastBranchPoint ?? -1;
+  const isCanonizer = playMode === "autocanonizer";
   const visible =
-    playMode === "jukebox" &&
-    !multiTrackEnabled &&
-    isNonLinearVisualization(activeVizIndex) &&
+    ((playMode === "jukebox" &&
+      !multiTrackEnabled &&
+      isNonLinearVisualization(activeVizIndex)) ||
+      (isCanonizer &&
+        isNonLinearAutocanonizerVisualization(activeAutocanonizerVizIndex))) &&
     beats.length > 0;
+
+  const dualVoiceCount =
+    autocanonizerDualVoiceCount > 2
+      ? autocanonizerDualVoiceCount
+      : autocanonizerQuadMode
+        ? 4
+        : 2;
+  const singleVoiceCount =
+    autocanonizerSingleVoiceCount > 2
+      ? autocanonizerSingleVoiceCount
+      : autocanonizerTrioMode
+        ? 3
+        : 2;
+
+  const voicePips = useMemo<VoicePipSpec[]>(() => {
+    if (!isCanonizer) {
+      return [];
+    }
+    if (autocanonizerMixEnabled) {
+      if (dualVoiceCount === 2) {
+        return [
+          {
+            id: "other",
+            color: AUTOCANONIZER_OTHER_COLOR,
+            useOtherDuration: true,
+            readSeconds: (s) => s.autocanonizerOtherSeconds,
+          },
+        ];
+      }
+      const list: VoicePipSpec[] = [
+        {
+          id: "other",
+          color: AUTOCANONIZER_OTHER_COLOR,
+          useOtherDuration: false,
+          readSeconds: (s) => s.autocanonizerOtherSeconds,
+        },
+        {
+          id: "pink",
+          color: AUTOCANONIZER_PINK_COLOR,
+          useOtherDuration: true,
+          readSeconds: (s) => s.autocanonizerPinkSeconds,
+        },
+        {
+          id: "gold",
+          color: AUTOCANONIZER_GOLD_COLOR,
+          useOtherDuration: true,
+          readSeconds: (s) => s.autocanonizerGoldSeconds,
+        },
+      ];
+      if (dualVoiceCount === 8) {
+        list.push(
+          {
+            id: "violet",
+            color: AUTOCANONIZER_VIOLET_COLOR,
+            useOtherDuration: false,
+            readSeconds: (s) => s.autocanonizerVioletSeconds,
+          },
+          {
+            id: "aqua",
+            color: AUTOCANONIZER_AQUA_COLOR,
+            useOtherDuration: false,
+            readSeconds: (s) => s.autocanonizerAquaSeconds,
+          },
+          {
+            id: "red",
+            color: AUTOCANONIZER_RED_COLOR,
+            useOtherDuration: true,
+            readSeconds: (s) => s.autocanonizerRedSeconds,
+          },
+          {
+            id: "lime",
+            color: AUTOCANONIZER_LIME_COLOR,
+            useOtherDuration: true,
+            readSeconds: (s) => s.autocanonizerLimeSeconds,
+          },
+        );
+      }
+      return list;
+    }
+
+    const list: VoicePipSpec[] = [
+      {
+        id: "other",
+        color: AUTOCANONIZER_OTHER_COLOR,
+        useOtherDuration: false,
+        readSeconds: (s) => s.autocanonizerOtherSeconds,
+      },
+    ];
+    if (singleVoiceCount >= 3) {
+      list.push({
+        id: "gold",
+        color: AUTOCANONIZER_GOLD_COLOR,
+        useOtherDuration: false,
+        readSeconds: (s) => s.autocanonizerGoldSeconds,
+      });
+    }
+    if (singleVoiceCount >= 4) {
+      list.push({
+        id: "pink",
+        color: AUTOCANONIZER_PINK_COLOR,
+        useOtherDuration: false,
+        readSeconds: (s) => s.autocanonizerPinkSeconds,
+      });
+    }
+    if (singleVoiceCount >= 5) {
+      list.push({
+        id: "violet",
+        color: AUTOCANONIZER_VIOLET_COLOR,
+        useOtherDuration: false,
+        readSeconds: (s) => s.autocanonizerVioletSeconds,
+      });
+    }
+    if (singleVoiceCount >= 6) {
+      list.push({
+        id: "red",
+        color: AUTOCANONIZER_RED_COLOR,
+        useOtherDuration: false,
+        readSeconds: (s) => s.autocanonizerRedSeconds,
+      });
+    }
+    if (singleVoiceCount >= 7) {
+      list.push({
+        id: "lime",
+        color: AUTOCANONIZER_LIME_COLOR,
+        useOtherDuration: false,
+        readSeconds: (s) => s.autocanonizerLimeSeconds,
+      });
+    }
+    if (singleVoiceCount >= 8) {
+      list.push({
+        id: "aqua",
+        color: AUTOCANONIZER_AQUA_COLOR,
+        useOtherDuration: false,
+        readSeconds: (s) => s.autocanonizerAquaSeconds,
+      });
+    }
+    return list;
+  }, [isCanonizer, autocanonizerMixEnabled, dualVoiceCount, singleVoiceCount]);
 
   const trackRef = useRef<HTMLDivElement | null>(null);
   const sliderRef = useRef<HTMLDivElement | null>(null);
@@ -43,6 +222,7 @@ export function VizSeekBar() {
   const thumbRef = useRef<HTMLSpanElement | null>(null);
   const currentTimeRef = useRef<HTMLSpanElement | null>(null);
   const tooltipRef = useRef<HTMLSpanElement | null>(null);
+  const voicePipRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const scrubRef = useRef<{ pointerId: number; beatIndex: number } | null>(null);
   const suppressClickRef = useRef(false);
 
@@ -53,6 +233,12 @@ export function VizSeekBar() {
     const lastBeat = beats[beats.length - 1];
     return lastBeat ? lastBeat.start + lastBeat.duration : 0;
   }, [trackDurationSec, beats]);
+
+  const otherDurationSec =
+    typeof autocanonizerOtherDurationSec === "number" &&
+    autocanonizerOtherDurationSec > 0
+      ? autocanonizerOtherDurationSec
+      : totalDurationSec;
 
   const sectionSegments = useMemo(() => {
     if (beats.length === 0) {
@@ -71,11 +257,16 @@ export function VizSeekBar() {
   }, [beats]);
 
   const branchPointPct = useMemo(() => {
-    if (beats.length <= 1 || lastBranchPoint < 0 || lastBranchPoint >= beats.length) {
+    if (
+      isCanonizer ||
+      beats.length <= 1 ||
+      lastBranchPoint < 0 ||
+      lastBranchPoint >= beats.length
+    ) {
       return null;
     }
     return (lastBranchPoint / (beats.length - 1)) * 100;
-  }, [beats.length, lastBranchPoint]);
+  }, [isCanonizer, beats.length, lastBranchPoint]);
 
   const applyVisualPosition = useCallback(
     (beatIndex: number | null, fallbackSeconds: number) => {
@@ -112,15 +303,64 @@ export function VizSeekBar() {
     [beats],
   );
 
+  const applyVoicePips = useCallback(
+    (state: AppStoreState) => {
+      if (!isCanonizer || voicePips.length === 0) {
+        return;
+      }
+      const hasStarted = state.lastBeatIndex !== null;
+      for (let i = 0; i < voicePips.length; i += 1) {
+        const pip = voicePips[i];
+        const el = voicePipRefs.current[i];
+        if (!el) continue;
+        const sec = pip.readSeconds(state);
+        const dur = pip.useOtherDuration ? otherDurationSec : totalDurationSec;
+        if (!hasStarted || sec === null || dur <= 0) {
+          el.style.opacity = "0";
+          continue;
+        }
+        const pct = clamp((sec / dur) * 100, 0, 100);
+        el.style.left = `${pct.toFixed(3)}%`;
+        el.style.opacity = "1";
+      }
+    },
+    [isCanonizer, voicePips, totalDurationSec, otherDurationSec],
+  );
+
   useLayoutEffect(() => {
     if (!visible) {
       return;
     }
     const seed = useAppStore.getState();
-    applyVisualPosition(seed.lastBeatIndex, seed.jukeboxCurrentSeconds);
+    applyVisualPosition(
+      seed.lastBeatIndex,
+      isCanonizer ? seed.autocanonizerMainSeconds : seed.jukeboxCurrentSeconds,
+    );
+    applyVoicePips(seed);
 
     return useAppStore.subscribe((state, prev) => {
       if (scrubRef.current !== null) {
+        return;
+      }
+      if (isCanonizer) {
+        if (
+          state.lastBeatIndex !== prev.lastBeatIndex ||
+          state.autocanonizerMainSeconds !== prev.autocanonizerMainSeconds
+        ) {
+          applyVisualPosition(state.lastBeatIndex, state.autocanonizerMainSeconds);
+        }
+        if (
+          state.lastBeatIndex !== prev.lastBeatIndex ||
+          state.autocanonizerOtherSeconds !== prev.autocanonizerOtherSeconds ||
+          state.autocanonizerGoldSeconds !== prev.autocanonizerGoldSeconds ||
+          state.autocanonizerPinkSeconds !== prev.autocanonizerPinkSeconds ||
+          state.autocanonizerVioletSeconds !== prev.autocanonizerVioletSeconds ||
+          state.autocanonizerRedSeconds !== prev.autocanonizerRedSeconds ||
+          state.autocanonizerLimeSeconds !== prev.autocanonizerLimeSeconds ||
+          state.autocanonizerAquaSeconds !== prev.autocanonizerAquaSeconds
+        ) {
+          applyVoicePips(state);
+        }
         return;
       }
       if (
@@ -130,11 +370,19 @@ export function VizSeekBar() {
         applyVisualPosition(state.lastBeatIndex, state.jukeboxCurrentSeconds);
       }
     });
-  }, [visible, applyVisualPosition]);
+  }, [visible, isCanonizer, applyVisualPosition, applyVoicePips]);
 
   if (!visible) {
     return null;
   }
+
+  const commitBeatSeek = (beatIndex: number) => {
+    if (isCanonizer) {
+      handleAutocanonizerBeatSelect(beatIndex);
+    } else {
+      handleBeatSelect(beatIndex);
+    }
+  };
 
   const resolveBeatFromClientX = (clientX: number): number => {
     const track = trackRef.current;
@@ -206,7 +454,7 @@ export function VizSeekBar() {
     }
     updatePreviewTooltip(targetBeat, false);
     applyVisualPosition(targetBeat, beats[targetBeat]?.start ?? 0);
-    handleBeatSelect(targetBeat);
+    commitBeatSeek(targetBeat);
   };
 
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
@@ -216,7 +464,12 @@ export function VizSeekBar() {
     scrubRef.current = null;
     updatePreviewTooltip(0, false);
     const current = useAppStore.getState();
-    applyVisualPosition(current.lastBeatIndex, current.jukeboxCurrentSeconds);
+    applyVisualPosition(
+      current.lastBeatIndex,
+      isCanonizer
+        ? current.autocanonizerMainSeconds
+        : current.jukeboxCurrentSeconds,
+    );
   };
 
   const handlePointerLeave = () => {
@@ -232,7 +485,7 @@ export function VizSeekBar() {
     }
     const beatIndex = resolveBeatFromClientX(event.clientX);
     applyVisualPosition(beatIndex, beats[beatIndex]?.start ?? 0);
-    handleBeatSelect(beatIndex);
+    commitBeatSeek(beatIndex);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -259,7 +512,7 @@ export function VizSeekBar() {
       event.preventDefault();
       event.stopPropagation();
       applyVisualPosition(nextBeat, beats[nextBeat]?.start ?? 0);
-      handleBeatSelect(nextBeat);
+      commitBeatSeek(nextBeat);
     }
   };
 
@@ -307,6 +560,17 @@ export function VizSeekBar() {
             ref={fillRef}
             className="viz-seek-fill"
           />
+          {voicePips.map((pip, idx) => (
+            <span
+              key={pip.id}
+              ref={(node) => {
+                voicePipRefs.current[idx] = node;
+              }}
+              className="viz-seek-voice-pip"
+              data-voice={pip.id}
+              style={{ backgroundColor: pip.color, opacity: 0 }}
+            />
+          ))}
           {branchPointPct !== null ? (
             <span
               id="viz-seek-branch-point"

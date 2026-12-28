@@ -294,6 +294,17 @@ export function initRuntime(): void {
       }
     });
     songsync?.setActiveVizIndex?.(useAppStore.getState().activeSongSyncVizIndex);
+    autocanonizer.setLock2DViewport?.(
+      Boolean(useAppStore.getState().visualPreferences.lock2DViewport),
+    );
+    autocanonizer.setOnViewportChange?.((dirty) => {
+      if (useAppStore.getState().playMode === "autocanonizer") {
+        useAppStore.setState({ vizViewportDirty: dirty });
+      }
+    });
+    autocanonizer.setActiveVizIndex?.(
+      useAppStore.getState().activeAutocanonizerVizIndex,
+    );
     initializePlayback();
     resetForNewTrack(context);
     document.addEventListener(

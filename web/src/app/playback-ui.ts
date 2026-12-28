@@ -10,6 +10,8 @@ import {
   type VisualPreferences,
 } from "@forever-jukebox/shared/viz/JukeboxViz";
 import {
+  AUTOCANONIZER_VIZ_STORAGE_KEY,
+  AUTOCANONIZER_VISUALIZATION_LABELS,
   CANONIZER_FINISH_KEY,
   MULTI_VIZ_STORAGE_KEY,
   SONG_SYNC_VIZ_STORAGE_KEY,
@@ -274,6 +276,15 @@ export function initializePlayback(): void {
       const parsedSongSync = Number.parseInt(storedSongSyncViz, 10);
       if (Number.isFinite(parsedSongSync)) {
         setActiveSongSyncVisualization(parsedSongSync);
+      }
+    }
+    const storedAutocanonizerViz = localStorage.getItem(
+      AUTOCANONIZER_VIZ_STORAGE_KEY,
+    );
+    if (storedAutocanonizerViz) {
+      const parsedCanonizer = Number.parseInt(storedAutocanonizerViz, 10);
+      if (Number.isFinite(parsedCanonizer)) {
+        setActiveAutocanonizerVisualization(parsedCanonizer);
       }
     }
     const storedCanonizerFinish = localStorage.getItem(CANONIZER_FINISH_KEY);
@@ -838,6 +849,17 @@ export function handleBeatSelect(index: number): void {
     });
   }
 
+/**
+ * Seeks Autocanonizer playback to the given main beat index from the timeline seek bar.
+ */
+export function handleAutocanonizerBeatSelect(index: number): void {
+    const context = getAttachedAppContext();
+    if (!context || useAppStore.getState().playMode !== "autocanonizer") {
+      return;
+    }
+    startAutocanonizerPlayback(context, index, { resetSession: false });
+  }
+
 export function handleEdgeSelect(edge: Edge | null): void {
     const context = getAttachedAppContext();
     if (!context) {
@@ -965,8 +987,37 @@ export function setActiveSongSyncVisualization(index: number): void {
   }
 
 /**
+ * Updates and persists the selected Autocanonizer visualization index
+ * independently from Jukebox and Song Sync dropdowns.
+ */
+export function setActiveAutocanonizerVisualization(index: number): void {
+    const context = getAttachedAppContext();
+    if (!context) {
+      return;
+    }
+    const { autocanonizer } = context;
+    const count =
+      autocanonizer.getVizCount?.() ?? AUTOCANONIZER_VISUALIZATION_LABELS.length;
+    if (index < 0 || index >= count) {
+      return;
+    }
+    if (index === useAppStore.getState().activeAutocanonizerVizIndex) {
+      return;
+    }
+    useAppStore.setState({
+      activeAutocanonizerVizIndex: index,
+      vizViewportDirty: false,
+    });
+    autocanonizer.setActiveVizIndex?.(index);
+    localStorage.setItem(
+      AUTOCANONIZER_VIZ_STORAGE_KEY,
+      String(useAppStore.getState().activeAutocanonizerVizIndex),
+    );
+  }
+
+/**
  * Updates and persists visual preferences (including 2D lock and 3D camera mode)
- * and syncs them with the active Jukebox and Song Sync visualizers.
+ * and syncs them with the active Jukebox, Song Sync, and Autocanonizer visualizers.
  */
 export function updateVisualPreferences(
   patch: Partial<VisualPreferences>,
@@ -980,14 +1031,22 @@ export function updateVisualPreferences(
   useAppStore.setState({ visualPreferences: next });
   getAppContext().jukebox?.setVisualPreferences(next);
   getAppContext().songsync?.setLock2DViewport?.(Boolean(next.lock2DViewport));
+  getAppContext().autocanonizer?.setLock2DViewport?.(
+    Boolean(next.lock2DViewport),
+  );
 }
 
 /**
  * Resets zoom, pan, and 3D camera orientation on the active visualizer.
  */
 export function resetVisualizationViewport(): void {
-  if (useAppStore.getState().playMode === "songsync") {
+  const mode = useAppStore.getState().playMode;
+  if (mode === "songsync") {
     getAppContext().songsync?.resetViewport?.();
+    return;
+  }
+  if (mode === "autocanonizer") {
+    getAppContext().autocanonizer?.resetViewport?.();
     return;
   }
   getAppContext().jukebox?.resetViewport();

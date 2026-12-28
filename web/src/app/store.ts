@@ -35,6 +35,7 @@ import type { NormalizedLyrics } from "@forever-jukebox/shared/lyrics";
 import type { MaterialSymbolIconName } from "./material-icons";
 import type { LyricsStatus } from "./lyrics";
 import {
+  DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX,
   DEFAULT_MULTI_TRACK_VISUALIZATION_INDEX,
   DEFAULT_SONG_SYNC_VISUALIZATION_INDEX,
   DEFAULT_VISUALIZATION_INDEX,
@@ -216,6 +217,7 @@ type ShellSlice = {
   lyricsJobId: string | null;
   lyricsOffsetSec: number;
   lyricsManualOverride: boolean;
+  lyricsPinned: boolean;
   lyricsManualModalOpen: boolean;
 };
 
@@ -280,6 +282,7 @@ const createUiSlice: Slice<
     | "activeVizIndex"
     | "activeMultiTrackVizIndex"
     | "activeSongSyncVizIndex"
+    | "activeAutocanonizerVizIndex"
     | "selectedEdge"
     | "theme"
     | "navigationRequest"
@@ -343,6 +346,7 @@ const createUiSlice: Slice<
     | "lyricsJobId"
     | "lyricsOffsetSec"
     | "lyricsManualOverride"
+    | "lyricsPinned"
     | "lyricsManualModalOpen"
   > &
     Actions
@@ -370,6 +374,7 @@ const createUiSlice: Slice<
     activeVizIndex: DEFAULT_VISUALIZATION_INDEX,
     activeMultiTrackVizIndex: DEFAULT_MULTI_TRACK_VISUALIZATION_INDEX,
     activeSongSyncVizIndex: DEFAULT_SONG_SYNC_VISUALIZATION_INDEX,
+    activeAutocanonizerVizIndex: DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX,
     selectedEdge: null,
     theme: "dark",
     navigationRequest: null,
@@ -442,6 +447,7 @@ const createUiSlice: Slice<
     lyricsJobId: null,
     lyricsOffsetSec: 0,
     lyricsManualOverride: false,
+    lyricsPinned: false,
     lyricsManualModalOpen: false,
     setActiveTab: (activeTabId) =>
       set((state) => ({

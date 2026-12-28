@@ -1503,6 +1503,14 @@ button.is-loading::after {
   grid-template-columns: 1fr;
 }
 
+.autocanonizer-mode-group {
+  margin-bottom: 2px;
+}
+
+.autocanonizer-mode-options {
+  gap: 10px 16px;
+}
+
 .autocanonizer-tuning-list {
   grid-template-columns: 1fr;
   gap: 6px;
@@ -3259,7 +3267,6 @@ body.theme-light .viz-bpm.is-bpm-changed {
   white-space: nowrap;
 }
 
-#jukebox-viz.is-canonizer .viz-controls .viz-select-group,
 #jukebox-viz.is-wubmachine .viz-controls .viz-select-group {
   display: none;
 }
@@ -4518,6 +4525,36 @@ body.theme-light .viz-bpm.is-bpm-changed {
   white-space: nowrap;
 }
 
+.lyrics-pinned-badge {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  white-space: nowrap;
+}
+
+.lyrics-manual-admin-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border-panel));
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.lyrics-manual-admin-bar input {
+  margin: 0;
+}
+
 .lyrics-panel-icon-btn {
   appearance: none;
   background: transparent;
@@ -4872,6 +4909,8 @@ body.theme-light .viz-bpm.is-bpm-changed {
 
 .lyrics-manual-footer {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: flex-start;
   border-top: 1px solid var(--border-panel);
   padding-top: 10px;
@@ -5731,6 +5770,19 @@ body.theme-light .viz-bpm.is-bpm-changed {
   border-radius: 999px;
   background: rgb(from var(--beat-highlight) r g b / 0.88);
   box-shadow: 0 0 8px rgb(from var(--beat-highlight) r g b / 0.45);
+  pointer-events: none;
+}
+
+.viz-seek-voice-pip {
+  position: absolute;
+  top: 50%;
+  left: 0%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 5px rgba(0, 0, 0, 0.55);
+  transition: opacity 0.15s ease;
   pointer-events: none;
 }
 
