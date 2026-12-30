@@ -272,6 +272,7 @@
     "trioModeTitle": "Enable 3-voice canon: adds a Gold runner-up match voice alongside Blue and Green",
     "singleQuadMode": "4-Voice",
     "singleQuadModeTitle": "Enable 4-voice canon: adds Gold and Pink runner-up match voices alongside Blue and Green",
+    "voiceUnavailableTitle": "Voice unavailable in this alignment",
     "balanceLeft": "Left",
     "balanceRight": "Right",
     "fullscreen": "Fullscreen",
@@ -445,7 +446,14 @@
     "autocanonizerBeatsPerBar": "Beats per bar:",
     "autocanonizerPhraseBars": "Phrase length:",
     "autocanonizerRoundStepBars": "Round stagger:",
-    "autocanonizerPhraseSummary": "{{bars}} bars ({{beats}} beats)"
+    "autocanonizerPhraseSummary": "{{bars}} bars ({{beats}} beats)",
+    "followPlayhead2D": "Follow seek bar (2D)",
+    "followPlayhead2DZoom": "2D follow zoom:",
+    "followPlayhead2DOrient": "Rotate with path",
+    "cameraTitle": "Camera",
+    "threeDCameraZoom": "3D camera zoom:",
+    "bpmBarTitle": "BPM bar",
+    "audioVisualizerTitle": "Background audio visualizer"
   },
   "settings": {
     "title": "Settings",

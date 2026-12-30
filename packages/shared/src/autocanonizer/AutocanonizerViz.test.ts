@@ -700,7 +700,7 @@ describe("AutocanonizerViz", () => {
     const viz = new AutocanonizerViz(container);
     viz.setVisible(true);
 
-    expect(viz.getVizCount()).toBe(5);
+    expect(viz.getVizCount()).toBe(9);
     expect(viz.getActiveVizIndex()).toBe(0);
 
     const makeBeats = (count: number) => {
@@ -712,6 +712,21 @@ describe("AutocanonizerViz", () => {
         median_volume: 0.75,
         color: "rgb(140, 180, 255)",
         section: Math.floor(which / 2),
+        overlappingSegments: [
+          {
+            start: which * 0.5,
+            duration: 0.5,
+            confidence: 0.9,
+            loudness_start: -10,
+            loudness_max: -5,
+            loudness_max_time: 0.1,
+            pitches: Array.from({ length: 12 }, (_, p) =>
+              p === (which * 3) % 12 ? 1 : 0.1,
+            ),
+            timbre: [0, (which - count / 2) * 12, 0],
+            which,
+          },
+        ],
         otherGain: 1,
         goldGain: 1,
         pinkGain: 1,
@@ -844,13 +859,17 @@ describe("AutocanonizerViz", () => {
     viz.setOnViewportChange(onViewportChange);
     viz.setLock2DViewport(false);
 
-    // Click-to-seek in each custom style (1..4).
+    // Click-to-seek in each custom style (1..8).
     const clickHandler = listeners.get("click")!;
     const clickPoints: Array<[number, number, number]> = [
       [1, 240, 50], // Voice Lanes
       [2, 260, 150], // Canon Rings
       [3, 220, 150], // Canon Offset
-      [4, 220, 150], // Echo Matrix
+      [4, 220, 155], // Tape Loop
+      [5, 220, 150], // Counterpoint Loom
+      [6, 260, 155], // Harmony Mandala
+      [7, 220, 180], // Stereo Soundstage
+      [8, 220, 150], // Piano Roll
     ];
     for (const [style, clientX, clientY] of clickPoints) {
       onSelect.mockClear();
@@ -910,5 +929,64 @@ describe("AutocanonizerViz", () => {
       preventDefault: vi.fn(),
     });
     expect(onViewportChange).not.toHaveBeenCalled();
+
+    // Tape Loop dual-deck clicking on Deck B (bottom half) resolves back to a valid main beat.
+    const song2Beats = Array.from({ length: 8 }, (_, which) => ({
+      which,
+      start: which,
+      duration: 1,
+      volume: 0.85,
+      median_volume: 0.85,
+      color: "rgb(255, 100, 200)",
+      section: Math.floor(which / 4),
+      otherGain: 1,
+    })) as any[];
+    beats.forEach((b, i) => {
+      b.other = song2Beats[(i + 3) % 8];
+      b.pink = song2Beats[i];
+      b.gold = song2Beats[(i + 4) % 8];
+    });
+    viz.setDualData(
+      beats,
+      8,
+      [
+        { start: 0, duration: 4 },
+        { start: 4, duration: 4 },
+      ],
+      song2Beats,
+      8,
+      [
+        { start: 0, duration: 4 },
+        { start: 4, duration: 4 },
+      ],
+      4,
+    );
+    viz.setActiveVizIndex(4); // Tape Loop
+    viz.setCurrentIndex(2, false);
+    onSelect.mockClear();
+    clickHandler({ clientX: 220, clientY: 235 });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect.mock.calls[0][0]).toBeGreaterThanOrEqual(0);
+    expect(onSelect.mock.calls[0][0]).toBeLessThan(beats.length);
+
+    // Counterpoint Loom renders cleanly in dual mode and resolves linear timeline clicks.
+    viz.setActiveVizIndex(5); // Counterpoint Loom
+    viz.setCurrentIndex(4, false);
+    onSelect.mockClear();
+    clickHandler({ clientX: 220, clientY: 150 });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect.mock.calls[0][0]).toBeGreaterThanOrEqual(0);
+    expect(onSelect.mock.calls[0][0]).toBeLessThan(beats.length);
+
+    // Stereo Soundstage responds to live pan/gain mix updates without throwing.
+    viz.setActiveVizIndex(7); // Stereo Soundstage
+    viz.setVoiceMixState(
+      { main: -0.6, other: 0.75, gold: -0.25, pink: 0.5 },
+      { main: 1.2, other: 0.85, gold: 1, pink: 1.1 },
+    );
+    viz.setCurrentIndex(3, false);
+    onSelect.mockClear();
+    clickHandler({ clientX: 220, clientY: 180 });
+    expect(onSelect).toHaveBeenCalledTimes(1);
   });
 });

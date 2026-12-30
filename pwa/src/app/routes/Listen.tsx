@@ -1125,6 +1125,9 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       autocanonizerGoldPanRef.current / 100,
     );
     autocanonizer.setVolume(playerRef.current?.getVolume() ?? 1);
+    autocanonizer.setOnVoicePresenceChange?.((presence) => {
+      counters.set({ autocanonizerVoicePresence: presence });
+    });
     autocanonizer.setOnBeat((index, beat, cursorTimes) => {
       markCanonBeat();
       lastBeatRef.current = index;

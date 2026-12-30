@@ -306,6 +306,10 @@ export function initializePlayback(): void {
       stopPlayback(context);
     });
 
+    autocanonizer.setOnVoicePresenceChange?.((presence) => {
+      useAppStore.setState({ autocanonizerVoicePresence: presence });
+    });
+
     autocanonizer.setOnBeat((index, beat, cursorTimes) => {
       markCanonBeat();
       useAppStore.setState({

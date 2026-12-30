@@ -105,6 +105,30 @@ export type AutocanonizerCursorTimes = {
   limeSeconds?: number | null;
 };
 
+/**
+ * Flags indicating whether each optional Autocanonizer voice (3–8) appears on
+ * at least one beat of the current alignment. A `false` entry means the voice
+ * never plays anywhere in the track (distinct from a voice that is merely
+ * silent on the current beat).
+ */
+export type AutocanonizerVoicePresence = {
+  gold: boolean;
+  pink: boolean;
+  violet: boolean;
+  aqua: boolean;
+  red: boolean;
+  lime: boolean;
+};
+
+export const DEFAULT_AUTOCANONIZER_VOICE_PRESENCE: AutocanonizerVoicePresence = {
+  gold: true,
+  pink: true,
+  violet: true,
+  aqua: true,
+  red: true,
+  lime: true,
+};
+
 type OctuplePlayerChannel = {
   key: AutocanonizerOctupleExtraKey;
   lane: "main" | "other";
@@ -1222,6 +1246,12 @@ export class AutocanonizerController {
         cursorTimes: AutocanonizerCursorTimes,
       ) => void)
     | null = null;
+  private onVoicePresenceChange:
+    | ((presence: AutocanonizerVoicePresence) => void)
+    | null = null;
+  private voicePresence: AutocanonizerVoicePresence = {
+    ...DEFAULT_AUTOCANONIZER_VOICE_PRESENCE,
+  };
   private onEnded: (() => void) | null = null;
   private onSelect: ((index: number) => void) | null = null;
 
@@ -1231,6 +1261,36 @@ export class AutocanonizerController {
       this.onSelect?.(index);
       this.selectIndex(index, true);
     });
+    this.syncVizMixState();
+  }
+
+  /**
+   * Pushes the current per-voice stereo pan and gain trims into the
+   * visualization layer so spatial styles (such as Stereo Soundstage) update live.
+   */
+  private syncVizMixState(): void {
+    this.viz.setVoiceMixState?.(
+      {
+        main: this.mainStreamPan,
+        other: this.otherStreamPan,
+        pink: this.pinkStreamPan,
+        gold: this.goldStreamPan,
+        violet: this.violetStreamPan,
+        aqua: this.aquaStreamPan,
+        red: this.redStreamPan,
+        lime: this.limeStreamPan,
+      },
+      {
+        main: this.mainStreamGain,
+        other: this.otherStreamGain,
+        pink: this.pinkStreamGain,
+        gold: this.goldStreamGain,
+        violet: this.violetStreamGain,
+        aqua: this.aquaStreamGain,
+        red: this.redStreamGain,
+        lime: this.limeStreamGain,
+      },
+    );
   }
 
   setVisible(visible: boolean) {
@@ -1295,6 +1355,90 @@ export class AutocanonizerController {
     this.onBeat = handler;
   }
 
+  /**
+   * Registers a callback invoked whenever an alignment pass changes which
+   * optional voices (3–8) appear anywhere in the active canon.
+   */
+  setOnVoicePresenceChange(
+    handler: ((presence: AutocanonizerVoicePresence) => void) | null,
+  ) {
+    this.onVoicePresenceChange = handler;
+  }
+
+  /**
+   * Returns a snapshot of which optional voices (3–8) are present on at least
+   * one beat in the current alignment.
+   */
+  getVoicePresence(): AutocanonizerVoicePresence {
+    return { ...this.voicePresence };
+  }
+
+  /**
+   * Recomputes track-wide presence for optional voices (3–8) from the aligned
+   * beats and notifies listeners when any flag changes.
+   */
+  private refreshVoicePresence() {
+    let next: AutocanonizerVoicePresence;
+    if (this.beats.length === 0) {
+      next = { ...DEFAULT_AUTOCANONIZER_VOICE_PRESENCE };
+    } else if (this.otherBeats.length > 0) {
+      // 2-song mix: Pink/Gold are Song 2's quad voices; Violet/Aqua/Red/Lime
+      // are the octuple extra lanes across Song 1 and Song 2.
+      next = {
+        pink: !this.quadMode || this.beats.some((b) => Boolean(b.pink)),
+        gold: !this.quadMode || this.beats.some((b) => Boolean(b.gold)),
+        violet:
+          this.dualVoiceCount < 8 ||
+          this.beats.some((b) => Boolean(b.violet) && (b.violetGain ?? 0) > 0),
+        aqua:
+          this.dualVoiceCount < 8 ||
+          this.beats.some((b) => Boolean(b.aqua) && (b.aquaGain ?? 0) > 0),
+        red:
+          this.dualVoiceCount < 8 ||
+          this.beats.some((b) => Boolean(b.red) && (b.redGain ?? 0) > 0),
+        lime:
+          this.dualVoiceCount < 8 ||
+          this.beats.some((b) => Boolean(b.lime) && (b.limeGain ?? 0) > 0),
+      };
+    } else {
+      // Single-song multi-voice canon: voices 3–8 map to Gold, Pink, Violet,
+      // Red, Lime, Aqua in that order.
+      next = {
+        gold:
+          this.singleVoiceCount < 3 ||
+          this.beats.some((b) => Boolean(b.gold) && (b.goldGain ?? 0) > 0),
+        pink:
+          this.singleVoiceCount < 4 ||
+          this.beats.some((b) => Boolean(b.pink) && (b.pinkGain ?? 0) > 0),
+        violet:
+          this.singleVoiceCount < 5 ||
+          this.beats.some((b) => Boolean(b.violet) && (b.violetGain ?? 0) > 0),
+        red:
+          this.singleVoiceCount < 6 ||
+          this.beats.some((b) => Boolean(b.red) && (b.redGain ?? 0) > 0),
+        lime:
+          this.singleVoiceCount < 7 ||
+          this.beats.some((b) => Boolean(b.lime) && (b.limeGain ?? 0) > 0),
+        aqua:
+          this.singleVoiceCount < 8 ||
+          this.beats.some((b) => Boolean(b.aqua) && (b.aquaGain ?? 0) > 0),
+      };
+    }
+    const prev = this.voicePresence;
+    if (
+      prev.gold === next.gold &&
+      prev.pink === next.pink &&
+      prev.violet === next.violet &&
+      prev.aqua === next.aqua &&
+      prev.red === next.red &&
+      prev.lime === next.lime
+    ) {
+      return;
+    }
+    this.voicePresence = next;
+    this.onVoicePresenceChange?.({ ...next });
+  }
+
   setOnEnded(handler: (() => void) | null) {
     this.onEnded = handler;
   }
@@ -1319,6 +1463,7 @@ export class AutocanonizerController {
     this.mainStreamPan = clampPan(main);
     this.otherStreamPan = clampPan(other);
     this.player?.setStreamPans(this.mainStreamPan, this.otherStreamPan);
+    this.syncVizMixState();
   }
 
   /**
@@ -1329,6 +1474,7 @@ export class AutocanonizerController {
     this.mainStreamGain = clampStreamGain(main, this.mainStreamGain);
     this.otherStreamGain = clampStreamGain(other, this.otherStreamGain);
     this.player?.setStreamGains(this.mainStreamGain, this.otherStreamGain);
+    this.syncVizMixState();
   }
 
   /**
@@ -1338,6 +1484,7 @@ export class AutocanonizerController {
     this.pinkStreamPan = clampPan(pink);
     this.goldStreamPan = clampPan(gold);
     this.player?.setQuadStreamPans(this.pinkStreamPan, this.goldStreamPan);
+    this.syncVizMixState();
   }
 
   /**
@@ -1348,6 +1495,7 @@ export class AutocanonizerController {
     this.pinkStreamGain = clampStreamGain(pink, this.pinkStreamGain);
     this.goldStreamGain = clampStreamGain(gold, this.goldStreamGain);
     this.player?.setQuadStreamGains(this.pinkStreamGain, this.goldStreamGain);
+    this.syncVizMixState();
   }
 
   /**
@@ -1370,6 +1518,7 @@ export class AutocanonizerController {
       this.redStreamPan,
       this.limeStreamPan,
     );
+    this.syncVizMixState();
   }
 
   /**
@@ -1392,6 +1541,7 @@ export class AutocanonizerController {
       this.redStreamGain,
       this.limeStreamGain,
     );
+    this.syncVizMixState();
   }
 
   /**
@@ -1551,6 +1701,7 @@ export class AutocanonizerController {
       this.mainSections,
       this.singleVoiceCount,
     );
+    this.refreshVoicePresence();
     if (this.running && !this.secondaryOnly) {
       if (this.timerId !== null) {
         backgroundClearTimeout(this.timerId);
@@ -1608,6 +1759,7 @@ export class AutocanonizerController {
       }
     }
     this.viz.setData(this.beats, this.mainDuration, this.mainSections, count);
+    this.refreshVoicePresence();
     if (this.running && !this.secondaryOnly) {
       if (this.timerId !== null) {
         backgroundClearTimeout(this.timerId);
@@ -1721,6 +1873,7 @@ export class AutocanonizerController {
       this.beats = [];
       this.mainSections = [];
       this.mainDuration = 0;
+      this.refreshVoicePresence();
       return;
     }
     const trackDuration =
@@ -1764,6 +1917,7 @@ export class AutocanonizerController {
       this.mainSections,
       this.singleVoiceCount,
     );
+    this.refreshVoicePresence();
   }
 
   /**
@@ -1796,6 +1950,7 @@ export class AutocanonizerController {
       this.otherSections = [];
       this.mainDuration = 0;
       this.otherDuration = 0;
+      this.refreshVoicePresence();
       return;
     }
 
@@ -1848,6 +2003,7 @@ export class AutocanonizerController {
       this.otherSections,
       this.dualVoiceCount,
     );
+    this.refreshVoicePresence();
   }
 
   /**
@@ -1899,6 +2055,7 @@ export class AutocanonizerController {
       this.otherSections,
       this.dualVoiceCount,
     );
+    this.refreshVoicePresence();
     if (this.running && !this.secondaryOnly) {
       if (this.timerId !== null) {
         backgroundClearTimeout(this.timerId);
@@ -1924,6 +2081,7 @@ export class AutocanonizerController {
     this.otherDuration = 0;
     this.mainDistMatrix = null;
     this.viz.reset();
+    this.refreshVoicePresence();
   }
 
   resetVisualization() {
@@ -1941,6 +2099,7 @@ export class AutocanonizerController {
     this.mainDistMatrix = null;
     this.viz.destroy();
     this.player = null;
+    this.refreshVoicePresence();
   }
 
   selectIndex(index: number, autoStart: boolean) {

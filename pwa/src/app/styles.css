@@ -1128,6 +1128,11 @@ button,
   white-space: nowrap;
 }
 
+.autocanonizer-times .is-voice-unavailable {
+  opacity: 0.55;
+  cursor: help;
+}
+
 .viz-divider {
   color: var(--muted);
 }
@@ -2007,6 +2012,49 @@ label.label-line {
   border-radius: 8px;
   padding: 10px 12px;
   background: var(--surface-control);
+}
+
+.visuals-subpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-control);
+  border-radius: 8px;
+  background: var(--surface-control);
+}
+
+.visuals-subpanel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.visuals-subpanel-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-primary);
+}
+
+.visuals-subpanel-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.visuals-subpanel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-control);
 }
 
 .visual-mode-options {

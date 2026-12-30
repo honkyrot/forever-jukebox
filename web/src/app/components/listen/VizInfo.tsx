@@ -42,6 +42,33 @@ function syncBpmDom(
   }
 }
 
+/**
+ * Writes an optional Autocanonizer voice readout directly to its DOM node:
+ * dimmed "×" with tooltip when the voice never appears in the active canon,
+ * "—" when temporarily silent on the current beat, or the formatted timestamp.
+ */
+function syncOptionalVoiceDom(
+  el: HTMLSpanElement | null,
+  seconds: number | null,
+  present: boolean,
+  unavailableTitle: string,
+) {
+  if (!el) {
+    return;
+  }
+  if (!present) {
+    el.textContent = "×";
+    el.classList.add("is-voice-unavailable");
+    el.title = unavailableTitle;
+    return;
+  }
+  el.textContent = seconds === null ? "—" : formatCursorTime(seconds);
+  el.classList.remove("is-voice-unavailable");
+  if (el.title) {
+    el.removeAttribute("title");
+  }
+}
+
 // Viz-bottom track info: marquee title, listen time and beat counters.
 // Rendered into the .viz-info container.
 export function VizInfo() {
@@ -119,6 +146,7 @@ export function VizInfo() {
   const hideBeats = playMode !== "jukebox";
   const hideBpm = playMode === "wubmachine";
   const bringHomeVisible = playMode === "jukebox" && bringItHomeMode;
+  const voiceUnavailableTitle = t("playback.voiceUnavailableTitle");
 
   // listenTimeText (~5Hz) and beatsPlayedText (engine-rate) change far too
   // often to drive React renders — each would re-run the title/marquee work
@@ -160,42 +188,42 @@ export function VizInfo() {
         seed.autocanonizerOtherSeconds,
       );
     }
-    if (pinkCursorTimeRef.current) {
-      pinkCursorTimeRef.current.textContent =
-        seed.autocanonizerPinkSeconds === null
-          ? "—"
-          : formatCursorTime(seed.autocanonizerPinkSeconds);
-    }
-    if (goldCursorTimeRef.current) {
-      goldCursorTimeRef.current.textContent =
-        seed.autocanonizerGoldSeconds === null
-          ? "—"
-          : formatCursorTime(seed.autocanonizerGoldSeconds);
-    }
-    if (violetCursorTimeRef.current) {
-      violetCursorTimeRef.current.textContent =
-        seed.autocanonizerVioletSeconds === null
-          ? "—"
-          : formatCursorTime(seed.autocanonizerVioletSeconds);
-    }
-    if (aquaCursorTimeRef.current) {
-      aquaCursorTimeRef.current.textContent =
-        seed.autocanonizerAquaSeconds === null
-          ? "—"
-          : formatCursorTime(seed.autocanonizerAquaSeconds);
-    }
-    if (redCursorTimeRef.current) {
-      redCursorTimeRef.current.textContent =
-        seed.autocanonizerRedSeconds === null
-          ? "—"
-          : formatCursorTime(seed.autocanonizerRedSeconds);
-    }
-    if (limeCursorTimeRef.current) {
-      limeCursorTimeRef.current.textContent =
-        seed.autocanonizerLimeSeconds === null
-          ? "—"
-          : formatCursorTime(seed.autocanonizerLimeSeconds);
-    }
+    syncOptionalVoiceDom(
+      pinkCursorTimeRef.current,
+      seed.autocanonizerPinkSeconds,
+      seed.autocanonizerVoicePresence.pink,
+      voiceUnavailableTitle,
+    );
+    syncOptionalVoiceDom(
+      goldCursorTimeRef.current,
+      seed.autocanonizerGoldSeconds,
+      seed.autocanonizerVoicePresence.gold,
+      voiceUnavailableTitle,
+    );
+    syncOptionalVoiceDom(
+      violetCursorTimeRef.current,
+      seed.autocanonizerVioletSeconds,
+      seed.autocanonizerVoicePresence.violet,
+      voiceUnavailableTitle,
+    );
+    syncOptionalVoiceDom(
+      aquaCursorTimeRef.current,
+      seed.autocanonizerAquaSeconds,
+      seed.autocanonizerVoicePresence.aqua,
+      voiceUnavailableTitle,
+    );
+    syncOptionalVoiceDom(
+      redCursorTimeRef.current,
+      seed.autocanonizerRedSeconds,
+      seed.autocanonizerVoicePresence.red,
+      voiceUnavailableTitle,
+    );
+    syncOptionalVoiceDom(
+      limeCursorTimeRef.current,
+      seed.autocanonizerLimeSeconds,
+      seed.autocanonizerVoicePresence.lime,
+      voiceUnavailableTitle,
+    );
     if (wubCursorTimeRef.current) {
       wubCursorTimeRef.current.textContent = formatCursorTime(
         seed.wubMachineSeconds,
@@ -264,59 +292,73 @@ export function VizInfo() {
           state.autocanonizerOtherSeconds,
         );
       }
+      const presenceChanged =
+        state.autocanonizerVoicePresence !== prev.autocanonizerVoicePresence;
       if (
-        state.autocanonizerPinkSeconds !== prev.autocanonizerPinkSeconds &&
-        pinkCursorTimeRef.current
+        state.autocanonizerPinkSeconds !== prev.autocanonizerPinkSeconds ||
+        presenceChanged
       ) {
-        pinkCursorTimeRef.current.textContent =
-          state.autocanonizerPinkSeconds === null
-            ? "—"
-            : formatCursorTime(state.autocanonizerPinkSeconds);
+        syncOptionalVoiceDom(
+          pinkCursorTimeRef.current,
+          state.autocanonizerPinkSeconds,
+          state.autocanonizerVoicePresence.pink,
+          voiceUnavailableTitle,
+        );
       }
       if (
-        state.autocanonizerGoldSeconds !== prev.autocanonizerGoldSeconds &&
-        goldCursorTimeRef.current
+        state.autocanonizerGoldSeconds !== prev.autocanonizerGoldSeconds ||
+        presenceChanged
       ) {
-        goldCursorTimeRef.current.textContent =
-          state.autocanonizerGoldSeconds === null
-            ? "—"
-            : formatCursorTime(state.autocanonizerGoldSeconds);
+        syncOptionalVoiceDom(
+          goldCursorTimeRef.current,
+          state.autocanonizerGoldSeconds,
+          state.autocanonizerVoicePresence.gold,
+          voiceUnavailableTitle,
+        );
       }
       if (
-        state.autocanonizerVioletSeconds !== prev.autocanonizerVioletSeconds &&
-        violetCursorTimeRef.current
+        state.autocanonizerVioletSeconds !== prev.autocanonizerVioletSeconds ||
+        presenceChanged
       ) {
-        violetCursorTimeRef.current.textContent =
-          state.autocanonizerVioletSeconds === null
-            ? "—"
-            : formatCursorTime(state.autocanonizerVioletSeconds);
+        syncOptionalVoiceDom(
+          violetCursorTimeRef.current,
+          state.autocanonizerVioletSeconds,
+          state.autocanonizerVoicePresence.violet,
+          voiceUnavailableTitle,
+        );
       }
       if (
-        state.autocanonizerAquaSeconds !== prev.autocanonizerAquaSeconds &&
-        aquaCursorTimeRef.current
+        state.autocanonizerAquaSeconds !== prev.autocanonizerAquaSeconds ||
+        presenceChanged
       ) {
-        aquaCursorTimeRef.current.textContent =
-          state.autocanonizerAquaSeconds === null
-            ? "—"
-            : formatCursorTime(state.autocanonizerAquaSeconds);
+        syncOptionalVoiceDom(
+          aquaCursorTimeRef.current,
+          state.autocanonizerAquaSeconds,
+          state.autocanonizerVoicePresence.aqua,
+          voiceUnavailableTitle,
+        );
       }
       if (
-        state.autocanonizerRedSeconds !== prev.autocanonizerRedSeconds &&
-        redCursorTimeRef.current
+        state.autocanonizerRedSeconds !== prev.autocanonizerRedSeconds ||
+        presenceChanged
       ) {
-        redCursorTimeRef.current.textContent =
-          state.autocanonizerRedSeconds === null
-            ? "—"
-            : formatCursorTime(state.autocanonizerRedSeconds);
+        syncOptionalVoiceDom(
+          redCursorTimeRef.current,
+          state.autocanonizerRedSeconds,
+          state.autocanonizerVoicePresence.red,
+          voiceUnavailableTitle,
+        );
       }
       if (
-        state.autocanonizerLimeSeconds !== prev.autocanonizerLimeSeconds &&
-        limeCursorTimeRef.current
+        state.autocanonizerLimeSeconds !== prev.autocanonizerLimeSeconds ||
+        presenceChanged
       ) {
-        limeCursorTimeRef.current.textContent =
-          state.autocanonizerLimeSeconds === null
-            ? "—"
-            : formatCursorTime(state.autocanonizerLimeSeconds);
+        syncOptionalVoiceDom(
+          limeCursorTimeRef.current,
+          state.autocanonizerLimeSeconds,
+          state.autocanonizerVoicePresence.lime,
+          voiceUnavailableTitle,
+        );
       }
       if (
         state.wubMachineSeconds !== prev.wubMachineSeconds &&
@@ -345,6 +387,7 @@ export function VizInfo() {
     singleVoiceCount,
     hideBpm,
     songSyncTracks.length,
+    voiceUnavailableTitle,
   ]);
 
   const displayTitle =

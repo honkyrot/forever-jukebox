@@ -143,7 +143,11 @@ export const AUTOCANONIZER_VISUALIZATION_LABELS = [
   "Voice Lanes",
   "Canon Rings",
   "Canon Offset",
-  "Echo Matrix",
+  "Tape Loop",
+  "Counterpoint Loom",
+  "Harmony Mandala",
+  "Stereo Soundstage",
+  "Piano Roll",
 ] as const;
 
 export const DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX = 0;
@@ -163,12 +167,25 @@ export const AUTOCANONIZER_VISUALIZATION_DESCRIPTIONS: Record<
     "Concentric circular tracks per voice with sweeping playheads, radial harmony tethers, and jump arcs.",
   "Canon Offset":
     "Flat Blue baseline (0s) with canon voices plotted above (+s ahead) and below (-s behind) over playback time.",
-  "Echo Matrix":
-    "2D beat-vs-beat timeline grid where each voice traces offset diagonals so canon spacing and jumps stand out.",
+  "Tape Loop":
+    "Minimal magnetic tape bar with 2–8 glowing playheads, jump snaps, and unison lock highlights.",
+  "Counterpoint Loom":
+    "Melodic pitch-register weave where each voice flows as a loudness-sculpted silk ribbon with harmonic crossover glows.",
+  "Harmony Mandala":
+    "Circle-of-Fifths chroma radar plotting each voice's live pitch profile and glowing white where chords lock in.",
+  "Stereo Soundstage":
+    "Live spatial concert stage positioning active voices by stereo L/R pan, mix gain, and canon offset.",
+  "Piano Roll":
+    "Scrolling DAW-style chromatic score highlighting each active voice's strongest chroma notes in real time.",
 };
 
 export const AUTOCANONIZER_NON_LINEAR_VISUALIZATIONS: ReadonlySet<AutocanonizerVisualizationLabel> =
-  new Set(["Canon Rings", "Echo Matrix"]);
+  new Set([
+    "Canon Rings",
+    "Harmony Mandala",
+    "Stereo Soundstage",
+    "Piano Roll",
+  ]);
 
 /**
  * Returns `true` when the Autocanonizer visualization at `index` uses a

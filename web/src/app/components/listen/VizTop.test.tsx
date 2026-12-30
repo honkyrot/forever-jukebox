@@ -681,7 +681,11 @@ describe("VizTop", () => {
       "Canon Offset",
       "Canon Rings",
       "Classic",
-      "Echo Matrix",
+      "Counterpoint Loom",
+      "Harmony Mandala",
+      "Piano Roll",
+      "Stereo Soundstage",
+      "Tape Loop",
       "Voice Lanes",
     ]);
 

@@ -552,6 +552,7 @@ const createPlaybackSlice: Slice<
     | "autocanonizerAquaSeconds"
     | "autocanonizerRedSeconds"
     | "autocanonizerLimeSeconds"
+    | "autocanonizerVoicePresence"
     | "autocanonizerMainPan"
     | "autocanonizerOtherPan"
     | "autocanonizerPinkPan"
@@ -615,6 +616,14 @@ const createPlaybackSlice: Slice<
   autocanonizerAquaSeconds: 0,
   autocanonizerRedSeconds: 0,
   autocanonizerLimeSeconds: 0,
+  autocanonizerVoicePresence: {
+    gold: true,
+    pink: true,
+    violet: true,
+    aqua: true,
+    red: true,
+    lime: true,
+  },
   autocanonizerMainPan: 0,
   autocanonizerOtherPan: 0,
   autocanonizerPinkPan: 0,

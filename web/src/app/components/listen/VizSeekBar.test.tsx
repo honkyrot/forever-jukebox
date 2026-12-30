@@ -256,8 +256,13 @@ describe("VizSeekBar", () => {
     expect(h.handleAutocanonizerBeatSelect).toHaveBeenCalledWith(16);
     expect(h.handleBeatSelect).not.toHaveBeenCalled();
 
-    // Shows for Canon Rings and Echo Matrix, hides for linear styles (Classic, Voice Lanes, Canon Offset).
-    for (const label of ["Canon Rings", "Echo Matrix"] as const) {
+    // Shows for non-linear styles, hides for linear timeline styles.
+    for (const label of [
+      "Canon Rings",
+      "Harmony Mandala",
+      "Stereo Soundstage",
+      "Piano Roll",
+    ] as const) {
       act(() => {
         useAppStore.setState({
           activeAutocanonizerVizIndex:
@@ -266,7 +271,13 @@ describe("VizSeekBar", () => {
       });
       expect(container.querySelector("#viz-seek-bar")).not.toBeNull();
     }
-    for (const label of ["Classic", "Voice Lanes", "Canon Offset"] as const) {
+    for (const label of [
+      "Classic",
+      "Voice Lanes",
+      "Canon Offset",
+      "Tape Loop",
+      "Counterpoint Loom",
+    ] as const) {
       act(() => {
         useAppStore.setState({
           activeAutocanonizerVizIndex:

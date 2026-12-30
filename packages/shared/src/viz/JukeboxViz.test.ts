@@ -1,5 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { JukeboxViz, readStoredVisualPreferences } from "./JukeboxViz";
+import {
+  DEFAULT_FOLLOW_2D_ZOOM,
+  DEFAULT_THREE_D_CAMERA_ZOOM,
+  JukeboxViz,
+  clampFollow2DZoom,
+  clampThreeDCameraZoom,
+  persistVisualPreferences,
+  readStoredVisualPreferences,
+} from "./JukeboxViz";
 import {
   MAX_EDGES_BASE,
   MULTI_TRACK_VISUALIZATION_LABELS,
@@ -2508,6 +2516,428 @@ describe("JukeboxViz", () => {
       expect(inner.camera3D.panX).toBe(0);
       expect(inner.camera3D.panY).toBe(0);
       expect(onViewportChange).toHaveBeenLastCalledWith(false);
+    });
+
+    it("zooms in and smoothly tweens the 2D camera to follow the seek bar across updates, wheel/pan offsets, Reset View, and exit", () => {
+      const cancelRaf = vi.fn();
+      let rafCb: ((t: number) => void) | undefined;
+      const takeRaf = (): ((t: number) => void) | undefined => {
+        const cb = rafCb;
+        rafCb = undefined;
+        return cb;
+      };
+      let rafId = 0;
+      (globalThis as any).window.requestAnimationFrame = vi.fn(
+        (cb: (t: number) => void) => {
+          rafCb = cb;
+          rafId += 1;
+          return rafId;
+        },
+      );
+      (globalThis as any).window.cancelAnimationFrame = cancelRaf;
+
+      const arcIdx = VISUALIZATION_LABELS.indexOf("Arc");
+      const viz = new JukeboxViz(createContainer(), { initialIndex: arcIdx });
+      const onViewportChange = vi.fn();
+      viz.setOnViewportChange(onViewportChange);
+
+      const beats = Array.from({ length: 12 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        neighbors: [],
+      }));
+      viz.setData({
+        beats,
+        beatVisits: Array(12).fill(0),
+        beatColors: Array(12).fill("#4ac7ff"),
+        edges: [],
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+
+      const inner = (viz as any).activeViz;
+      expect(inner.viewZoom).toBe(1);
+
+      // Enabling 2D follow schedules a smooth tween toward the seek bar without marking viewport dirty.
+      viz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        lock2DViewport: false,
+        followPlayhead2D: true,
+        followPlayhead2DZoom: 2.6,
+        threeDCameraMode: "orbit",
+      });
+      viz.update(9, true, 1);
+      expect((globalThis as any).window.requestAnimationFrame).toHaveBeenCalled();
+
+      let now = performance.now();
+      for (let step = 0; step < 60; step += 1) {
+        const cb = takeRaf();
+        if (!cb) {
+          break;
+        }
+        now += 32;
+        cb(now);
+      }
+
+      const targetBeat = inner.positions[9];
+      expect(inner.viewZoom).toBeCloseTo(2.6, 2);
+      // World point targetBeat maps to canvas center (width/2, height/2).
+      expect(targetBeat.x * inner.viewZoom + inner.viewPanX).toBeCloseTo(
+        inner.size.width / 2,
+        0,
+      );
+      expect(targetBeat.y * inner.viewZoom + inner.viewPanY).toBeCloseTo(
+        inner.size.height / 2,
+        0,
+      );
+      expect(onViewportChange).not.toHaveBeenCalledWith(true);
+
+      // Moving to a different beat tweens the camera smoothly toward the new beat.
+      const panBeforeJump = inner.viewPanX;
+      viz.update(2, true, 9);
+      const firstJumpCb = takeRaf();
+      expect(firstJumpCb).toBeDefined();
+      now += 20;
+      firstJumpCb!(now);
+      // Single short frame moves partway rather than teleporting.
+      expect(inner.viewPanX).not.toBe(panBeforeJump);
+      const jumpTarget = inner.positions[2];
+      const expectedSettledPanX = inner.size.width / 2 - jumpTarget.x * 2.6;
+      expect(Math.abs(inner.viewPanX - expectedSettledPanX)).toBeLessThan(
+        Math.abs(panBeforeJump - expectedSettledPanX),
+      );
+      expect(Math.abs(inner.viewPanX - expectedSettledPanX)).toBeGreaterThan(1);
+
+      // Wheel zoom and drag pan while following mark viewport dirty and preserve offsets until Reset View.
+      inner.handleWheel({
+        deltaY: -100,
+        clientX: 150,
+        clientY: 150,
+        preventDefault: vi.fn(),
+      } as unknown as WheelEvent);
+      expect(onViewportChange).toHaveBeenLastCalledWith(true);
+      expect(inner.viewZoom).toBeGreaterThan(2.6);
+
+      inner.handlePointerDown({
+        pointerId: 7,
+        button: 0,
+        clientX: 100,
+        clientY: 100,
+        pointerType: "mouse",
+      } as PointerEvent);
+      inner.handlePointerMove({
+        pointerId: 7,
+        clientX: 120,
+        clientY: 112,
+        pointerType: "mouse",
+      } as PointerEvent);
+      inner.handlePointerUp({
+        pointerId: 7,
+        clientX: 120,
+        clientY: 112,
+        pointerType: "mouse",
+      } as PointerEvent);
+      expect(inner.follow2DPanOffsetX).toBe(20);
+      expect(inner.follow2DPanOffsetY).toBe(12);
+
+      // Reset View restores the configured follow zoom and clears manual pan offsets.
+      viz.resetViewport();
+      expect(inner.viewZoom).toBeCloseTo(2.6, 2);
+      expect(inner.follow2DPanOffsetX).toBe(0);
+      expect(inner.follow2DPanOffsetY).toBe(0);
+      expect(onViewportChange).toHaveBeenLastCalledWith(false);
+
+      // Disabling follow smoothly tweens back to default 1x framing.
+      takeRaf();
+      viz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        lock2DViewport: false,
+        followPlayhead2D: false,
+        followPlayhead2DZoom: 2.6,
+        threeDCameraMode: "orbit",
+      });
+      for (let step = 0; step < 60; step += 1) {
+        const cb = takeRaf();
+        if (!cb) {
+          break;
+        }
+        now += 32;
+        cb(now);
+      }
+      expect(inner.viewZoom).toBe(1);
+      expect(inner.viewPanX).toBe(0);
+      expect(inner.viewPanY).toBe(0);
+
+      viz.destroy();
+      expect(cancelRaf).toHaveBeenCalled();
+    });
+
+    it("snaps 2D follow camera under reduced motion, skips Highway mode, and persists follow preferences", () => {
+      const storage = new Map<string, string>();
+      vi.stubGlobal("localStorage", {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value);
+        },
+        removeItem: (key: string) => {
+          storage.delete(key);
+        },
+      });
+      persistVisualPreferences({
+        followPlayhead2D: true,
+        followPlayhead2DZoom: 99,
+      });
+      const stored = readStoredVisualPreferences();
+      expect(stored.followPlayhead2D).toBe(true);
+      expect(stored.followPlayhead2DZoom).toBe(4.5);
+      expect(clampFollow2DZoom(undefined)).toBe(DEFAULT_FOLLOW_2D_ZOOM);
+      vi.unstubAllGlobals();
+
+      // Reduced motion snaps without scheduling follow RAF.
+      const prevMatchMedia = (globalThis as any).window.matchMedia;
+      (globalThis as any).window.matchMedia = vi.fn(() => ({ matches: true }));
+      const rafSpy = vi.fn(() => 1);
+      (globalThis as any).window.requestAnimationFrame = rafSpy;
+
+      const arcIdx = VISUALIZATION_LABELS.indexOf("Arc");
+      const viz = new JukeboxViz(createContainer(), { initialIndex: arcIdx });
+      const beats = Array.from({ length: 8 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        neighbors: [],
+      }));
+      viz.setData({
+        beats,
+        beatVisits: Array(8).fill(0),
+        beatColors: Array(8).fill("#4ac7ff"),
+        edges: [],
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+      viz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        lock2DViewport: true,
+        followPlayhead2D: true,
+        followPlayhead2DZoom: 2.2,
+        threeDCameraMode: "orbit",
+      });
+      rafSpy.mockClear();
+      viz.update(5, false, 4);
+      const inner = (viz as any).activeViz;
+      expect(rafSpy).not.toHaveBeenCalled();
+      expect(inner.viewZoom).toBeCloseTo(2.2, 2);
+      const beat5 = inner.positions[5];
+      expect(beat5.x * inner.viewZoom + inner.viewPanX).toBeCloseTo(
+        inner.size.width / 2,
+        1,
+      );
+
+      // Highway mode ignores 2D follow zoom so the fixed strike line stays intact.
+      const highwayIdx = VISUALIZATION_LABELS.indexOf("Highway");
+      viz.setActiveIndex(highwayIdx);
+      viz.update(3, false, 2);
+      const highwayInner = (viz as any).activeViz;
+      expect(highwayInner.viewZoom).toBe(1);
+      expect(highwayInner.viewPanX).toBe(0);
+      expect(highwayInner.viewPanY).toBe(0);
+
+      (globalThis as any).window.matchMedia = prevMatchMedia;
+      viz.destroy();
+    });
+
+    it("supports opt-in 2D follow orientation (tangent on Classic, radial center-point on Constellation) and 3D camera zoom", () => {
+      const storage = new Map<string, string>();
+      vi.stubGlobal("localStorage", {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value);
+        },
+        removeItem: (key: string) => {
+          storage.delete(key);
+        },
+      });
+      persistVisualPreferences({
+        followPlayhead2DOrient: true,
+        threeDCameraZoom: 1.9,
+      });
+      const stored = readStoredVisualPreferences();
+      expect(stored.followPlayhead2DOrient).toBe(true);
+      expect(stored.threeDCameraZoom).toBe(1.9);
+      expect(clampThreeDCameraZoom(undefined)).toBe(DEFAULT_THREE_D_CAMERA_ZOOM);
+      expect(clampThreeDCameraZoom(99)).toBe(3.2);
+      vi.unstubAllGlobals();
+
+      // Use reduced motion for deterministic snap checks.
+      const prevMatchMedia = (globalThis as any).window.matchMedia;
+      (globalThis as any).window.matchMedia = vi.fn(() => ({ matches: true }));
+
+      const beats = Array.from({ length: 16 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        neighbors: [],
+        overlappingSegments: [
+          {
+            start: which,
+            duration: 1,
+            confidence: 1,
+            loudness_start: -12,
+            loudness_max: -8,
+            loudness_max_time: 0.2,
+            pitches: Array.from({ length: 12 }, (_, p) =>
+              p === which % 12 ? 1 : 0.1,
+            ),
+            timbre: [which * 2, 10 - which, (which % 4) * 5],
+            which,
+          },
+        ],
+      }));
+      const data = {
+        beats,
+        beatVisits: Array(16).fill(0),
+        beatColors: Array(16).fill("#4ac7ff"),
+        edges: [],
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any;
+
+      // 1. Classic layout follows local ring tangent and screenToWorld inverts rotation cleanly.
+      const classicIdx = VISUALIZATION_LABELS.indexOf("Classic");
+      const classicViz = new JukeboxViz(createContainer(), {
+        initialIndex: classicIdx,
+      });
+      classicViz.setData(data);
+      classicViz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        lock2DViewport: false,
+        followPlayhead2D: true,
+        followPlayhead2DZoom: 2.4,
+        followPlayhead2DOrient: true,
+        threeDCameraMode: "orbit",
+        threeDCameraZoom: 1.0,
+      });
+      classicViz.update(4, false, 3);
+      const classicInner = (classicViz as any).activeViz;
+      const p4 = classicInner.positions[4];
+      const p5 = classicInner.positions[5];
+      const expectedTangent = Math.atan2(p5.y - p4.y, p5.x - p4.x);
+      expect(classicInner.viewRotation).toBeCloseTo(expectedTangent, 3);
+      // Center of screen must invert right back to p4 even while rotated.
+      const inverted = classicInner.screenToWorld(
+        classicInner.size.width / 2,
+        classicInner.size.height / 2,
+      );
+      expect(inverted.x).toBeCloseTo(p4.x, 1);
+      expect(inverted.y).toBeCloseTo(p4.y, 1);
+
+      // Disabling orientation resets rotation to 0 while keeping follow zoom active.
+      classicViz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        lock2DViewport: false,
+        followPlayhead2D: true,
+        followPlayhead2DZoom: 2.4,
+        followPlayhead2DOrient: false,
+        threeDCameraMode: "orbit",
+        threeDCameraZoom: 1.0,
+      });
+      expect(classicInner.viewRotation).toBe(0);
+      expect(classicInner.viewZoom).toBeCloseTo(2.4, 2);
+      classicViz.destroy();
+
+      // 2. Constellation uses radial center-point orientation rather than beat-to-beat chord angle.
+      const constIdx = VISUALIZATION_LABELS.indexOf("Constellation");
+      const constViz = new JukeboxViz(createContainer(), {
+        initialIndex: constIdx,
+      });
+      constViz.setData(data);
+      constViz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        lock2DViewport: false,
+        followPlayhead2D: true,
+        followPlayhead2DZoom: 2.4,
+        followPlayhead2DOrient: true,
+        threeDCameraMode: "orbit",
+        threeDCameraZoom: 1.0,
+      });
+      const constInner = (constViz as any).activeViz;
+      // Pick a beat clearly away from the canvas center.
+      const radialIdx = constInner.positions.findIndex(
+        (p: { x: number; y: number }) =>
+          Math.hypot(
+            p.x - constInner.size.width / 2,
+            p.y - constInner.size.height / 2,
+          ) >= 12,
+      );
+      expect(radialIdx).toBeGreaterThanOrEqual(0);
+      constViz.update(radialIdx, false, null);
+      const rp = constInner.positions[radialIdx];
+      const expectedRadial = Math.atan2(
+        Math.sin(
+          Math.atan2(
+            rp.y - constInner.size.height / 2,
+            rp.x - constInner.size.width / 2,
+          ) +
+            Math.PI / 2,
+        ),
+        Math.cos(
+          Math.atan2(
+            rp.y - constInner.size.height / 2,
+            rp.x - constInner.size.width / 2,
+          ) +
+            Math.PI / 2,
+        ),
+      );
+      expect(constInner.viewRotation).toBeCloseTo(expectedRadial, 3);
+      constViz.destroy();
+
+      // 3. 3D camera zoom scales 3D camera zoom and survives Reset View.
+      const helixIdx = VISUALIZATION_LABELS.indexOf("Helix");
+      const helixViz = new JukeboxViz(createContainer(), {
+        initialIndex: helixIdx,
+      });
+      helixViz.setData(data);
+      helixViz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        lock2DViewport: false,
+        followPlayhead2D: false,
+        threeDCameraMode: "orbit",
+        threeDCameraZoom: 2.1,
+      });
+      const helixInner = (helixViz as any).activeViz;
+      expect(helixInner.camera3D.zoom).toBeCloseTo(2.1, 2);
+
+      // Wheel zoom overrides until Reset View restores the configured 3D zoom.
+      helixInner.handleWheel({
+        deltaY: -100,
+        clientX: 150,
+        clientY: 150,
+        preventDefault: vi.fn(),
+      } as unknown as WheelEvent);
+      expect(helixInner.camera3D.zoom).not.toBeCloseTo(2.1, 2);
+      helixViz.resetViewport();
+      expect(helixInner.camera3D.zoom).toBeCloseTo(2.1, 2);
+
+      (globalThis as any).window.matchMedia = prevMatchMedia;
+      helixViz.destroy();
     });
 
     it("builds Harmonic Orrery section planets, comet transfer arcs, and supports 3D camera orbit", () => {

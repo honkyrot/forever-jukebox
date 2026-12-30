@@ -1,3 +1,4 @@
+import type { AutocanonizerVoicePresence } from "@forever-jukebox/shared/autocanonizer/AutocanonizerController";
 import type { BpmTrend } from "./liveBpm";
 
 export type PlaybackCounterValues = {
@@ -13,6 +14,7 @@ export type PlaybackCounterValues = {
   autocanonizerOtherSeconds: number;
   autocanonizerPinkSeconds: number | null;
   autocanonizerGoldSeconds: number | null;
+  autocanonizerVoicePresence: AutocanonizerVoicePresence;
   songSyncTrackSeconds: number[];
   wubMachineSeconds: number;
 };
@@ -38,6 +40,14 @@ export function createPlaybackCounters(): PlaybackCounters {
     autocanonizerOtherSeconds: 0,
     autocanonizerPinkSeconds: 0,
     autocanonizerGoldSeconds: 0,
+    autocanonizerVoicePresence: {
+      gold: true,
+      pink: true,
+      violet: true,
+      aqua: true,
+      red: true,
+      lime: true,
+    },
     songSyncTrackSeconds: [],
     wubMachineSeconds: 0,
   };

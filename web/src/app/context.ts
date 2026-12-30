@@ -15,6 +15,7 @@ import type {
   AutocanonizerQuadBranchMode,
   AutocanonizerRoundStepBars,
   AutocanonizerSingleVoiceCount,
+  AutocanonizerVoicePresence,
 } from "@forever-jukebox/shared/autocanonizer/AutocanonizerController";
 import type { SongSyncController } from "@forever-jukebox/shared/songsync/SongSyncController";
 import type { WubMachineController } from "@forever-jukebox/shared/wubmachine/WubMachineController";
@@ -67,6 +68,7 @@ export type AppState = {
   autocanonizerAquaSeconds: number | null;
   autocanonizerRedSeconds: number | null;
   autocanonizerLimeSeconds: number | null;
+  autocanonizerVoicePresence: AutocanonizerVoicePresence;
   autocanonizerMainPan: number;
   autocanonizerOtherPan: number;
   autocanonizerPinkPan: number;

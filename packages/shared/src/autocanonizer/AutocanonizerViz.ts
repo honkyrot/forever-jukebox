@@ -7,6 +7,7 @@ import { readStoredVisualPreferences } from "../viz/JukeboxViz";
 import {
   type AutocanonizerRenderState,
   type AutocanonizerVoiceDescriptor,
+  type AutocanonizerVoiceKey,
   drawAutocanonizerCustomBase,
   drawAutocanonizerCustomOverlay,
   hitTestAutocanonizerCustomViz,
@@ -211,6 +212,26 @@ export class AutocanonizerViz {
   private pinkAnimEndedAt: number | null = null;
   private rafId: number | null = null;
   private activeVizIndex = DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX;
+  private voicePans: Record<AutocanonizerVoiceKey, number> = {
+    main: 0,
+    other: 0,
+    gold: 0,
+    pink: 0,
+    violet: 0,
+    aqua: 0,
+    red: 0,
+    lime: 0,
+  };
+  private voiceGains: Record<AutocanonizerVoiceKey, number> = {
+    main: 1,
+    other: 1,
+    gold: 1,
+    pink: 1,
+    violet: 1,
+    aqua: 1,
+    red: 1,
+    lime: 1,
+  };
   private viewZoom = 1;
   private viewPanX = 0;
   private viewPanY = 0;
@@ -313,6 +334,50 @@ export class AutocanonizerViz {
     this.syncViewportDirty();
     this.drawBase();
     this.drawOverlay();
+  }
+
+  /**
+   * Updates the per-voice stereo pan (`-1..1`) and linear gain (`0..2`) trims
+   * used by spatial Autocanonizer visualizers and refreshes the overlay live.
+   */
+  setVoiceMixState(
+    pans: Partial<Record<AutocanonizerVoiceKey, number>>,
+    gains: Partial<Record<AutocanonizerVoiceKey, number>>,
+  ): void {
+    let changed = false;
+    const keys: AutocanonizerVoiceKey[] = [
+      "main",
+      "other",
+      "gold",
+      "pink",
+      "violet",
+      "aqua",
+      "red",
+      "lime",
+    ];
+    for (const key of keys) {
+      const nextPan = pans[key];
+      if (
+        typeof nextPan === "number" &&
+        Number.isFinite(nextPan) &&
+        Math.abs(nextPan - this.voicePans[key]) > 1e-4
+      ) {
+        this.voicePans[key] = Math.max(-1, Math.min(1, nextPan));
+        changed = true;
+      }
+      const nextGain = gains[key];
+      if (
+        typeof nextGain === "number" &&
+        Number.isFinite(nextGain) &&
+        Math.abs(nextGain - this.voiceGains[key]) > 1e-4
+      ) {
+        this.voiceGains[key] = Math.max(0, Math.min(2, nextGain));
+        changed = true;
+      }
+    }
+    if (changed && this.visible && this.activeVizIndex !== 0) {
+      this.drawOverlay();
+    }
   }
 
   /**
@@ -2455,6 +2520,11 @@ export class AutocanonizerViz {
   }
 
   private buildRenderState(): AutocanonizerRenderState {
+    const voices = this.buildActiveVoices().map((voice) => ({
+      ...voice,
+      pan: this.voicePans[voice.key] ?? 0,
+      gain: this.voiceGains[voice.key] ?? 1,
+    }));
     return {
       beats: this.beats,
       sections: this.sections,
@@ -2466,7 +2536,7 @@ export class AutocanonizerViz {
       quadMode: this.quadMode,
       dualVoiceCount: this.dualVoiceCount,
       singleVoiceCount: this.singleVoiceCount,
-      voices: this.buildActiveVoices(),
+      voices,
       currentIndex: this.currentIndex,
       inFinishOut: this.inFinishOut,
       width: this.layoutMetrics.width,

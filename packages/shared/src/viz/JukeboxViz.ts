@@ -204,6 +204,52 @@ type AnchorEditHandler = (state: AnchorEditState) => void;
 export type VisualEffectMode = "0" | "1" | "2" | "3" | "4";
 export type ThreeDCameraMode = "orbit" | "follow" | "still";
 
+export const DEFAULT_FOLLOW_2D_ZOOM = 2.4;
+export const MIN_FOLLOW_2D_ZOOM = 1.2;
+export const MAX_FOLLOW_2D_ZOOM = 4.5;
+export const DEFAULT_THREE_D_CAMERA_ZOOM = 1.0;
+export const MIN_THREE_D_CAMERA_ZOOM = 0.5;
+export const MAX_THREE_D_CAMERA_ZOOM = 3.2;
+const FOLLOW_2D_POS_SPEED = 7.5;
+const FOLLOW_2D_ZOOM_SPEED = 6.0;
+const FOLLOW_2D_ROT_SPEED = 7.0;
+const FOLLOW_2D_SNAP_PX = 0.25;
+const FOLLOW_2D_SNAP_ZOOM = 0.002;
+const FOLLOW_2D_SNAP_ANGLE = 0.004;
+
+/**
+ * Clamps a 2D playhead-follow zoom factor into the supported range.
+ */
+export function clampFollow2DZoom(value: number | undefined): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_FOLLOW_2D_ZOOM;
+  }
+  return Math.max(
+    MIN_FOLLOW_2D_ZOOM,
+    Math.min(MAX_FOLLOW_2D_ZOOM, Math.round(value * 10) / 10),
+  );
+}
+
+/**
+ * Clamps a 3D camera zoom multiplier into the supported range.
+ */
+export function clampThreeDCameraZoom(value: number | undefined): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_THREE_D_CAMERA_ZOOM;
+  }
+  return Math.max(
+    MIN_THREE_D_CAMERA_ZOOM,
+    Math.min(MAX_THREE_D_CAMERA_ZOOM, Math.round(value * 10) / 10),
+  );
+}
+
+/**
+ * Wraps an angle in radians into the principal range `[-PI, PI]`.
+ */
+function normalizeAngle(angle: number): number {
+  return Math.atan2(Math.sin(angle), Math.cos(angle));
+}
+
 export type PlaybackMotionState = {
   playing: boolean;
   currentTime?: number;
@@ -215,7 +261,11 @@ export type VisualPreferences = {
   useSquareBeats: boolean;
   useAltSeekShape: boolean;
   lock2DViewport?: boolean;
+  followPlayhead2D?: boolean;
+  followPlayhead2DZoom?: number;
+  followPlayhead2DOrient?: boolean;
   threeDCameraMode?: ThreeDCameraMode;
+  threeDCameraZoom?: number;
 };
 
 export function readStoredVisualPreferences(): VisualPreferences {
@@ -225,7 +275,11 @@ export function readStoredVisualPreferences(): VisualPreferences {
       useSquareBeats: false,
       useAltSeekShape: false,
       lock2DViewport: false,
+      followPlayhead2D: false,
+      followPlayhead2DZoom: DEFAULT_FOLLOW_2D_ZOOM,
+      followPlayhead2DOrient: false,
       threeDCameraMode: "orbit",
+      threeDCameraZoom: DEFAULT_THREE_D_CAMERA_ZOOM,
     };
   }
   const rawMode = localStorage.getItem("visualEffectMode");
@@ -236,12 +290,23 @@ export function readStoredVisualPreferences(): VisualPreferences {
   const rawCam = localStorage.getItem("threeDCameraMode");
   const threeDCameraMode: ThreeDCameraMode =
     rawCam === "follow" || rawCam === "still" ? rawCam : "orbit";
+  const rawFollowZoom = localStorage.getItem("followPlayhead2DZoom");
+  const parsedFollowZoom =
+    rawFollowZoom !== null ? Number.parseFloat(rawFollowZoom) : NaN;
+  const rawThreeDZoom = localStorage.getItem("threeDCameraZoom");
+  const parsedThreeDZoom =
+    rawThreeDZoom !== null ? Number.parseFloat(rawThreeDZoom) : NaN;
   return {
     visualEffectMode,
     useSquareBeats: localStorage.getItem("useSquareBeats") === "true",
     useAltSeekShape: localStorage.getItem("useAltSeekShape") === "true",
     lock2DViewport: localStorage.getItem("lock2DViewport") === "true",
+    followPlayhead2D: localStorage.getItem("followPlayhead2D") === "true",
+    followPlayhead2DZoom: clampFollow2DZoom(parsedFollowZoom),
+    followPlayhead2DOrient:
+      localStorage.getItem("followPlayhead2DOrient") === "true",
     threeDCameraMode,
+    threeDCameraZoom: clampThreeDCameraZoom(parsedThreeDZoom),
   };
 }
 
@@ -266,8 +331,29 @@ export function persistVisualPreferences(
   if (patch.lock2DViewport !== undefined) {
     localStorage.setItem("lock2DViewport", String(patch.lock2DViewport));
   }
+  if (patch.followPlayhead2D !== undefined) {
+    localStorage.setItem("followPlayhead2D", String(patch.followPlayhead2D));
+  }
+  if (patch.followPlayhead2DZoom !== undefined) {
+    localStorage.setItem(
+      "followPlayhead2DZoom",
+      String(clampFollow2DZoom(patch.followPlayhead2DZoom)),
+    );
+  }
+  if (patch.followPlayhead2DOrient !== undefined) {
+    localStorage.setItem(
+      "followPlayhead2DOrient",
+      String(patch.followPlayhead2DOrient),
+    );
+  }
   if (patch.threeDCameraMode !== undefined) {
     localStorage.setItem("threeDCameraMode", patch.threeDCameraMode);
+  }
+  if (patch.threeDCameraZoom !== undefined) {
+    localStorage.setItem(
+      "threeDCameraZoom",
+      String(clampThreeDCameraZoom(patch.threeDCameraZoom)),
+    );
   }
 }
 
@@ -293,12 +379,15 @@ type EdgeControlPointResolver = (args: {
   center: { x: number; y: number };
 }) => [number, number];
 
+type FollowOrientationMode = "tangent" | "radial";
+
 type CanvasVizOptions = {
   enableInteraction?: boolean;
   forceBendEdges?: boolean;
   edgeControlPointResolver?: EdgeControlPointResolver;
   beatTiles?: boolean;
   customMode?: CustomVizMode;
+  followOrientation?: FollowOrientationMode;
   background?: { inner: string; outer: string };
 };
 
@@ -349,6 +438,7 @@ class CanvasViz {
   private readonly forceBendEdges: boolean;
   private readonly edgeControlPointResolver: EdgeControlPointResolver | null;
   private readonly customMode: CustomVizMode | null;
+  private readonly followOrientation: FollowOrientationMode;
   private visible = true;
   private anchorHighlightEnabled = false;
   private visualPreferences: VisualPreferences = readStoredVisualPreferences();
@@ -372,6 +462,14 @@ class CanvasViz {
   private viewZoom = 1;
   private viewPanX = 0;
   private viewPanY = 0;
+  private viewRotation = 0;
+  private follow2DRafId: number | null = null;
+  private lastFollow2DAt = 0;
+  private follow2DPanOffsetX = 0;
+  private follow2DPanOffsetY = 0;
+  private userZoomed2DFollow = false;
+  private manualFollowZoom2D: number | null = null;
+  private follow2DReturning = false;
   private panDrag: {
     pointerId: number;
     startX: number;
@@ -419,8 +517,10 @@ class CanvasViz {
     this.forceBendEdges = options.forceBendEdges ?? false;
     this.edgeControlPointResolver = options.edgeControlPointResolver ?? null;
     this.customMode = options.customMode ?? null;
+    this.followOrientation = options.followOrientation ?? "tangent";
     if (isThreeDVizMode(this.customMode)) {
       this.camera3D = getDefaultCamera3D(this.customMode);
+      this.camera3D.zoom = this.resolveDesired3DZoom(this.camera3D.zoom);
     }
     this.background = options.background;
     this.baseCanvas = document.createElement("canvas");
@@ -479,8 +579,45 @@ class CanvasViz {
     return this.visualPreferences.threeDCameraMode ?? "orbit";
   }
 
+  /**
+   * Scales a 3D base zoom level by the configured 3D camera zoom multiplier,
+   * clamped to the supported 3D zoom bounds.
+   */
+  private resolveDesired3DZoom(baseZoom: number): number {
+    const mult = clampThreeDCameraZoom(this.visualPreferences.threeDCameraZoom);
+    return Math.max(
+      MIN_THREE_D_CAMERA_ZOOM,
+      Math.min(MAX_THREE_D_CAMERA_ZOOM, baseZoom * mult),
+    );
+  }
+
   private get has2DViewportTransform(): boolean {
-    return !this.threeDMode && (this.viewZoom !== 1 || this.viewPanX !== 0 || this.viewPanY !== 0);
+    return (
+      !this.threeDMode &&
+      (this.viewZoom !== 1 ||
+        this.viewPanX !== 0 ||
+        this.viewPanY !== 0 ||
+        Math.abs(this.viewRotation) > 1e-5)
+    );
+  }
+
+  /**
+   * Returns true for 2D layouts that have a spatial beat path suitable for
+   * follow-camera zoom/pan tracking (excludes 3D and fixed-strikeline Highway modes).
+   */
+  private get isFollow2DSupported(): boolean {
+    return !this.threeDMode && !this.isHighwayMode;
+  }
+
+  private get isFollow2DActive(): boolean {
+    return this.isFollow2DSupported && Boolean(this.visualPreferences.followPlayhead2D);
+  }
+
+  private get desiredFollow2DZoom(): number {
+    if (this.userZoomed2DFollow && this.manualFollowZoom2D !== null) {
+      return this.manualFollowZoom2D;
+    }
+    return clampFollow2DZoom(this.visualPreferences.followPlayhead2DZoom);
   }
 
   setVisible(visible: boolean) {
@@ -493,6 +630,9 @@ class CanvasViz {
       canvas.style.display = display;
     }
     if (visible && this.data) {
+      if (this.isFollow2DActive) {
+        this.snapFollow2DToTarget();
+      }
       this.drawBase();
       this.drawTiles();
       this.drawOverlay();
@@ -502,6 +642,7 @@ class CanvasViz {
       this.clearHoveredBeat();
       this.cancelOverlayAnimation();
       this.cancelAutoOrbit();
+      this.cancelFollow2D();
     }
   }
 
@@ -516,6 +657,11 @@ class CanvasViz {
     this.clearHoveredBeat();
     this.computePositions();
     this.computeEdgeGeometry();
+    if (this.isFollow2DActive) {
+      this.cancelFollow2D();
+      this.follow2DReturning = false;
+      this.snapFollow2DToTarget();
+    }
     this.drawBase();
     this.drawTiles();
     this.drawOverlay();
@@ -699,8 +845,10 @@ class CanvasViz {
             this.camera3D.pitch = target.pitch;
             this.camera3D.target = { ...target.target };
             this.camera3D.focusPlanetIndex = target.focusPlanetIndex ?? null;
-            if (!this.userZoomed3D && target.zoom !== undefined) {
-              this.camera3D.zoom = target.zoom;
+            if (!this.userZoomed3D) {
+              const baseZoom =
+                target.zoom ?? getDefaultCamera3D(this.threeDMode).zoom;
+              this.camera3D.zoom = this.resolveDesired3DZoom(baseZoom);
             }
             this.computePositions();
             this.computeEdgeGeometry();
@@ -713,6 +861,16 @@ class CanvasViz {
             this.scheduleAutoOrbitFrame();
           }
         }
+      }
+    } else if (this.isFollow2DActive && this.visible && this.data) {
+      this.follow2DReturning = false;
+      if (this.prefersReducedMotion()) {
+        if (this.snapFollow2DToTarget()) {
+          this.drawBase();
+          this.drawTiles();
+        }
+      } else {
+        this.startFollow2DAnimation();
       }
     }
     this.drawOverlay();
@@ -736,6 +894,13 @@ class CanvasViz {
     };
     this.cancelOverlayAnimation();
     this.cancelAutoOrbit();
+    this.cancelFollow2D();
+    this.follow2DReturning = false;
+    if (this.isFollow2DActive && this.data) {
+      this.snapFollow2DToTarget();
+      this.drawBase();
+      this.drawTiles();
+    }
     this.syncTiles();
     this.drawOverlay();
   }
@@ -783,6 +948,7 @@ class CanvasViz {
     this.bendCache.clear();
     this.cancelOverlayAnimation();
     this.cancelAutoOrbit();
+    this.cancelFollow2D();
   }
 
   setOnSelect(handler: (index: number) => void) {
@@ -804,19 +970,34 @@ class CanvasViz {
    * Resets 2D zoom/pan or 3D camera zoom/pan/orbit back to the layout default.
    */
   resetViewport() {
-    this.viewZoom = 1;
-    this.viewPanX = 0;
-    this.viewPanY = 0;
+    this.cancelFollow2D();
+    this.follow2DReturning = false;
+    this.follow2DPanOffsetX = 0;
+    this.follow2DPanOffsetY = 0;
+    this.userZoomed2DFollow = false;
+    this.manualFollowZoom2D = null;
     this.userOrbited3D = false;
     this.userZoomed3D = false;
     this.panDrag = null;
     this.orbitDrag = null;
     if (this.threeDMode) {
+      this.viewZoom = 1;
+      this.viewPanX = 0;
+      this.viewPanY = 0;
+      this.viewRotation = 0;
       this.camera3D = getDefaultCamera3D(this.threeDMode);
+      this.camera3D.zoom = this.resolveDesired3DZoom(this.camera3D.zoom);
       if (this.data) {
         this.computePositions();
         this.computeEdgeGeometry();
       }
+    } else if (this.isFollow2DActive && this.data) {
+      this.snapFollow2DToTarget();
+    } else {
+      this.viewZoom = 1;
+      this.viewPanX = 0;
+      this.viewPanY = 0;
+      this.viewRotation = 0;
     }
     this.drawBase();
     this.drawTiles();
@@ -833,10 +1014,18 @@ class CanvasViz {
         Math.abs(this.camera3D.panY ?? 0) > 0.5
       );
     }
+    if (this.isFollow2DActive) {
+      return (
+        this.userZoomed2DFollow ||
+        Math.abs(this.follow2DPanOffsetX) > 0.5 ||
+        Math.abs(this.follow2DPanOffsetY) > 0.5
+      );
+    }
     return (
       Math.abs(this.viewZoom - 1) > 1e-3 ||
       Math.abs(this.viewPanX) > 0.5 ||
-      Math.abs(this.viewPanY) > 0.5
+      Math.abs(this.viewPanY) > 0.5 ||
+      Math.abs(this.viewRotation) > 1e-3
     );
   }
 
@@ -855,17 +1044,50 @@ class CanvasViz {
       typeof ctx.scale === "function"
     ) {
       ctx.translate(this.viewPanX, this.viewPanY);
+      if (
+        Math.abs(this.viewRotation) > 1e-5 &&
+        typeof ctx.rotate === "function"
+      ) {
+        ctx.rotate(-this.viewRotation);
+      }
       ctx.scale(this.viewZoom, this.viewZoom);
     }
+  }
+
+  /**
+   * Sets 2D viewport pan, zoom, and rotation so `(worldX, worldY)` maps directly
+   * onto screen anchor `(anchorX, anchorY)`.
+   */
+  private set2DViewFromAnchor(
+    worldX: number,
+    worldY: number,
+    anchorX: number,
+    anchorY: number,
+    zoom: number,
+    rotation: number,
+  ): void {
+    const c = Math.cos(rotation);
+    const s = Math.sin(rotation);
+    this.viewZoom = zoom;
+    this.viewRotation = rotation;
+    this.viewPanX = anchorX - zoom * (worldX * c + worldY * s);
+    this.viewPanY = anchorY - zoom * (-worldX * s + worldY * c);
   }
 
   private screenToWorld(sx: number, sy: number): Point {
     if (!this.has2DViewportTransform) {
       return { x: sx, y: sy };
     }
+    const dx = (sx - this.viewPanX) / this.viewZoom;
+    const dy = (sy - this.viewPanY) / this.viewZoom;
+    if (Math.abs(this.viewRotation) <= 1e-5) {
+      return { x: dx, y: dy };
+    }
+    const c = Math.cos(this.viewRotation);
+    const s = Math.sin(this.viewRotation);
     return {
-      x: (sx - this.viewPanX) / this.viewZoom,
-      y: (sy - this.viewPanY) / this.viewZoom,
+      x: dx * c - dy * s,
+      y: dx * s + dy * c,
     };
   }
 
@@ -978,6 +1200,9 @@ class CanvasViz {
     if (this.data) {
       this.computePositions();
       this.computeEdgeGeometry();
+      if (this.isFollow2DActive) {
+        this.snapFollow2DToTarget();
+      }
       this.drawBase();
       this.drawTiles();
       this.drawOverlay();
@@ -1162,12 +1387,51 @@ class CanvasViz {
   }
 
   setVisualPreferences(prefs: VisualPreferences) {
+    const wasFollow2D = this.isFollow2DActive;
+    const prevFollowZoom = clampFollow2DZoom(
+      this.visualPreferences.followPlayhead2DZoom,
+    );
+    const prevThreeDZoom = clampThreeDCameraZoom(
+      this.visualPreferences.threeDCameraZoom,
+    );
     this.visualPreferences = prefs;
     if (!this.threeDMode && prefs.lock2DViewport) {
       this.panDrag = null;
     }
+    if (this.isFollow2DSupported) {
+      const nowFollow2D = this.isFollow2DActive;
+      const nextFollowZoom = clampFollow2DZoom(prefs.followPlayhead2DZoom);
+      if (nextFollowZoom !== prevFollowZoom) {
+        // Explicit preference slider changes supersede any prior wheel override.
+        this.userZoomed2DFollow = false;
+        this.manualFollowZoom2D = null;
+      }
+      if (nowFollow2D) {
+        this.follow2DReturning = false;
+        if (this.data) {
+          if (this.prefersReducedMotion() || !this.visible) {
+            this.cancelFollow2D();
+            this.snapFollow2DToTarget();
+          } else {
+            this.startFollow2DAnimation();
+          }
+        }
+      } else if (wasFollow2D) {
+        this.follow2DPanOffsetX = 0;
+        this.follow2DPanOffsetY = 0;
+        this.userZoomed2DFollow = false;
+        this.manualFollowZoom2D = null;
+        this.triggerFollow2DReturn();
+      }
+      this.syncViewportDirty();
+    }
     if (this.threeDMode) {
       const camMode = this.threeDCameraMode;
+      const nextThreeDZoom = clampThreeDCameraZoom(prefs.threeDCameraZoom);
+      if (nextThreeDZoom !== prevThreeDZoom) {
+        // Explicit 3D zoom slider changes supersede any prior wheel override.
+        this.userZoomed3D = false;
+      }
       const focusIndex =
         this.currentIndex >= 0
           ? this.currentIndex
@@ -1178,7 +1442,9 @@ class CanvasViz {
         this.camera3D.focusPlanetIndex = null;
         this.camera3D.target = { x: 0, y: 0, z: 0 };
         if (!this.userZoomed3D) {
-          this.camera3D.zoom = getDefaultCamera3D(this.threeDMode).zoom;
+          this.camera3D.zoom = this.resolveDesired3DZoom(
+            getDefaultCamera3D(this.threeDMode).zoom,
+          );
         }
         if (this.data) {
           this.computePositions();
@@ -1207,8 +1473,10 @@ class CanvasViz {
             this.camera3D.pitch = target.pitch;
             this.camera3D.target = { ...target.target };
             this.camera3D.focusPlanetIndex = target.focusPlanetIndex ?? null;
-            if (!this.userZoomed3D && target.zoom !== undefined) {
-              this.camera3D.zoom = target.zoom;
+            if (!this.userZoomed3D) {
+              const baseZoom =
+                target.zoom ?? getDefaultCamera3D(this.threeDMode).zoom;
+              this.camera3D.zoom = this.resolveDesired3DZoom(baseZoom);
             }
             this.computePositions();
             this.computeEdgeGeometry();
@@ -1220,7 +1488,16 @@ class CanvasViz {
             this.scheduleAutoOrbitFrame();
           }
         }
+      } else if (camMode === "follow" && this.camera3D && !this.userZoomed3D) {
+        this.camera3D.zoom = this.resolveDesired3DZoom(
+          getDefaultCamera3D(this.threeDMode).zoom,
+        );
+        if (this.data) {
+          this.computePositions();
+          this.computeEdgeGeometry();
+        }
       }
+      this.syncViewportDirty();
     }
     this.drawBase();
     this.drawTiles();
@@ -2288,8 +2565,9 @@ class CanvasViz {
 
           let zoomDiff = 0;
           if (!this.userZoomed3D) {
-            const desiredZoom =
+            const baseZoom =
               target.zoom ?? getDefaultCamera3D(this.threeDMode).zoom;
+            const desiredZoom = this.resolveDesired3DZoom(baseZoom);
             zoomDiff = desiredZoom - this.camera3D.zoom;
             this.camera3D.zoom += zoomDiff * alpha;
           }
@@ -2322,6 +2600,301 @@ class CanvasViz {
         window.cancelAnimationFrame(this.autoOrbitRafId);
       }
       this.autoOrbitRafId = null;
+    }
+  }
+
+  /**
+   * Computes the target camera heading angle (in radians) for 2D follow orientation.
+   * Center-anchored layouts (Constellation, Soundscape, Fingerprint, Galaxy, Random)
+   * orient radially around the canvas center so the core stays beneath the seek bar;
+   * path layouts follow the local beat tangent while guarding against row/ring wraps.
+   */
+  private resolveFollow2DAngle(focusIndex: number): number {
+    if (!this.visualPreferences.followPlayhead2DOrient || !this.data) {
+      return 0;
+    }
+    const pt = this.positions[focusIndex];
+    if (!pt) {
+      return this.viewRotation;
+    }
+    if (this.followOrientation === "radial") {
+      const dx = pt.x - this.size.width / 2;
+      const dy = pt.y - this.size.height / 2;
+      if (Math.hypot(dx, dy) < 8) {
+        return this.viewRotation;
+      }
+      // Keep the layout center directly below the seek bar (tangent +90° from radial outward).
+      return normalizeAngle(Math.atan2(dy, dx) + Math.PI / 2);
+    }
+
+    const beats = this.data.beats;
+    const trackIdx = beats[focusIndex]?.trackIndex;
+    const prevPt =
+      focusIndex > 0 && beats[focusIndex - 1]?.trackIndex === trackIdx
+        ? this.positions[focusIndex - 1]
+        : undefined;
+    const nextPt =
+      focusIndex + 1 < this.positions.length &&
+      beats[focusIndex + 1]?.trackIndex === trackIdx
+        ? this.positions[focusIndex + 1]
+        : undefined;
+
+    const dPrev = prevPt ? Math.hypot(pt.x - prevPt.x, pt.y - prevPt.y) : 0;
+    const dNext = nextPt ? Math.hypot(nextPt.x - pt.x, nextPt.y - pt.y) : 0;
+
+    if (nextPt && dNext > 1e-3) {
+      // Guard against sudden row wraps (Grid) or ring jumps (Rings) by holding incoming tangent.
+      if (prevPt && dPrev > 1e-3 && dNext > dPrev * 3.5) {
+        return normalizeAngle(Math.atan2(pt.y - prevPt.y, pt.x - prevPt.x));
+      }
+      return normalizeAngle(Math.atan2(nextPt.y - pt.y, nextPt.x - pt.x));
+    }
+    if (prevPt && dPrev > 1e-3) {
+      return normalizeAngle(Math.atan2(pt.y - prevPt.y, pt.x - prevPt.x));
+    }
+    return 0;
+  }
+
+  /**
+   * Resolves the current world point, target zoom, and target heading for 2D playhead follow mode.
+   */
+  private resolveFollow2DTarget(): {
+    x: number;
+    y: number;
+    zoom: number;
+    angle: number;
+  } | null {
+    if (
+      !this.data ||
+      this.positions.length === 0 ||
+      this.size.width <= 0 ||
+      this.size.height <= 0
+    ) {
+      return null;
+    }
+    const focusIndex = this.currentIndex >= 0 ? this.currentIndex : 0;
+    const pt = this.positions[focusIndex];
+    if (!pt) {
+      return null;
+    }
+    return {
+      x: pt.x,
+      y: pt.y,
+      zoom: this.desiredFollow2DZoom,
+      angle: this.resolveFollow2DAngle(focusIndex),
+    };
+  }
+
+  /**
+   * Immediately snaps the 2D viewport camera onto the active playhead target.
+   */
+  private snapFollow2DToTarget(): boolean {
+    const target = this.resolveFollow2DTarget();
+    if (!target) {
+      return false;
+    }
+    const ax = this.size.width / 2 + this.follow2DPanOffsetX;
+    const ay = this.size.height / 2 + this.follow2DPanOffsetY;
+    this.set2DViewFromAnchor(
+      target.x,
+      target.y,
+      ax,
+      ay,
+      target.zoom,
+      target.angle,
+    );
+    return true;
+  }
+
+  /**
+   * Starts the 60fps 2D camera tween loop if it is not already scheduled.
+   */
+  private startFollow2DAnimation(): void {
+    if (!this.visible) {
+      return;
+    }
+    if (this.follow2DRafId === null) {
+      this.lastFollow2DAt = performance.now();
+      this.scheduleFollow2DFrame();
+    }
+  }
+
+  /**
+   * Smoothly returns the 2D viewport to the default full framing when follow mode
+   * is turned off (or snaps immediately when reduced motion is preferred).
+   */
+  private triggerFollow2DReturn(): void {
+    if (!this.isFollow2DSupported) {
+      return;
+    }
+    if (
+      Math.abs(this.viewZoom - 1) < FOLLOW_2D_SNAP_ZOOM &&
+      Math.abs(this.viewPanX) < FOLLOW_2D_SNAP_PX &&
+      Math.abs(this.viewPanY) < FOLLOW_2D_SNAP_PX &&
+      Math.abs(this.viewRotation) < FOLLOW_2D_SNAP_ANGLE
+    ) {
+      this.viewZoom = 1;
+      this.viewPanX = 0;
+      this.viewPanY = 0;
+      this.viewRotation = 0;
+      this.follow2DReturning = false;
+      this.cancelFollow2D();
+      return;
+    }
+    if (this.prefersReducedMotion() || !this.visible) {
+      this.viewZoom = 1;
+      this.viewPanX = 0;
+      this.viewPanY = 0;
+      this.viewRotation = 0;
+      this.follow2DReturning = false;
+      this.cancelFollow2D();
+      return;
+    }
+    this.follow2DReturning = true;
+    this.startFollow2DAnimation();
+  }
+
+  /**
+   * Advances the 2D camera tween one frame toward the active seek bar position
+   * (or back to default full view when exiting follow mode).
+   */
+  private scheduleFollow2DFrame(): void {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.requestAnimationFrame === "function"
+    ) {
+      this.follow2DRafId = window.requestAnimationFrame((frameTime) => {
+        this.follow2DRafId = null;
+        const now = typeof frameTime === "number" ? frameTime : performance.now();
+        if (
+          !this.visible ||
+          !this.data ||
+          !this.isFollow2DSupported ||
+          this.panDrag?.moved ||
+          this.anchorDrag
+        ) {
+          return;
+        }
+        const dt = Math.min(0.05, Math.max(0, (now - this.lastFollow2DAt) / 1000));
+        this.lastFollow2DAt = now;
+        let keepRunning = false;
+
+        if (this.isFollow2DActive) {
+          const target = this.resolveFollow2DTarget();
+          if (!target) {
+            return;
+          }
+          const ax = this.size.width / 2 + this.follow2DPanOffsetX;
+          const ay = this.size.height / 2 + this.follow2DPanOffsetY;
+          // Interpolate the focused world point, zoom, and shortest-arc heading separately
+          // so the camera glides straight onto the seek bar without curved drift.
+          const curWorld = this.screenToWorld(ax, ay);
+          const alphaPos = 1 - Math.exp(-dt * FOLLOW_2D_POS_SPEED);
+          const alphaZoom = 1 - Math.exp(-dt * FOLLOW_2D_ZOOM_SPEED);
+          const alphaRot = 1 - Math.exp(-dt * FOLLOW_2D_ROT_SPEED);
+          const nextWorldX = curWorld.x + (target.x - curWorld.x) * alphaPos;
+          const nextWorldY = curWorld.y + (target.y - curWorld.y) * alphaPos;
+          const nextZoom =
+            this.viewZoom + (target.zoom - this.viewZoom) * alphaZoom;
+          const diffAngle = normalizeAngle(target.angle - this.viewRotation);
+          const nextAngle = normalizeAngle(
+            this.viewRotation + diffAngle * alphaRot,
+          );
+
+          const screenErrX = Math.abs((target.x - nextWorldX) * nextZoom);
+          const screenErrY = Math.abs((target.y - nextWorldY) * nextZoom);
+          const zoomErr = Math.abs(target.zoom - nextZoom);
+          const angleErr = Math.abs(normalizeAngle(target.angle - nextAngle));
+          if (
+            dt > 0 &&
+            screenErrX < FOLLOW_2D_SNAP_PX &&
+            screenErrY < FOLLOW_2D_SNAP_PX &&
+            zoomErr < FOLLOW_2D_SNAP_ZOOM &&
+            angleErr < FOLLOW_2D_SNAP_ANGLE
+          ) {
+            this.set2DViewFromAnchor(
+              target.x,
+              target.y,
+              ax,
+              ay,
+              target.zoom,
+              target.angle,
+            );
+            keepRunning = false;
+          } else {
+            this.set2DViewFromAnchor(
+              nextWorldX,
+              nextWorldY,
+              ax,
+              ay,
+              nextZoom,
+              nextAngle,
+            );
+            keepRunning = true;
+          }
+        } else if (this.follow2DReturning) {
+          const cx = this.size.width / 2;
+          const cy = this.size.height / 2;
+          const curCenter = this.screenToWorld(cx, cy);
+          const alpha = 1 - Math.exp(-dt * FOLLOW_2D_ZOOM_SPEED);
+          const alphaRot = 1 - Math.exp(-dt * FOLLOW_2D_ROT_SPEED);
+          const nextCenterX = curCenter.x + (cx - curCenter.x) * alpha;
+          const nextCenterY = curCenter.y + (cy - curCenter.y) * alpha;
+          const nextZoom = this.viewZoom + (1 - this.viewZoom) * alpha;
+          const diffAngle = normalizeAngle(0 - this.viewRotation);
+          const nextAngle = normalizeAngle(
+            this.viewRotation + diffAngle * alphaRot,
+          );
+          this.set2DViewFromAnchor(
+            nextCenterX,
+            nextCenterY,
+            cx,
+            cy,
+            nextZoom,
+            nextAngle,
+          );
+          if (
+            dt > 0 &&
+            Math.abs(this.viewZoom - 1) < FOLLOW_2D_SNAP_ZOOM &&
+            Math.abs(this.viewPanX) < FOLLOW_2D_SNAP_PX &&
+            Math.abs(this.viewPanY) < FOLLOW_2D_SNAP_PX &&
+            Math.abs(this.viewRotation) < FOLLOW_2D_SNAP_ANGLE
+          ) {
+            this.viewZoom = 1;
+            this.viewPanX = 0;
+            this.viewPanY = 0;
+            this.viewRotation = 0;
+            this.follow2DReturning = false;
+            keepRunning = false;
+          } else {
+            keepRunning = true;
+          }
+        } else {
+          return;
+        }
+
+        this.drawBase();
+        this.drawTiles();
+        this.drawOverlay();
+        if (keepRunning) {
+          this.scheduleFollow2DFrame();
+        }
+      });
+    }
+  }
+
+  /**
+   * Cancels any scheduled 2D follow-camera animation frame.
+   */
+  private cancelFollow2D(): void {
+    if (this.follow2DRafId !== null) {
+      if (
+        typeof window !== "undefined" &&
+        typeof window.cancelAnimationFrame === "function"
+      ) {
+        window.cancelAnimationFrame(this.follow2DRafId);
+      }
+      this.follow2DRafId = null;
     }
   }
 
@@ -2567,6 +3140,35 @@ class CanvasViz {
       return;
     }
 
+    if (this.follow2DReturning) {
+      this.follow2DReturning = false;
+      this.cancelFollow2D();
+    }
+
+    if (this.isFollow2DActive) {
+      // Zoom around the active follow anchor so scrolling adjusts magnification
+      // without shifting the playhead off-center (preserving any active rotation).
+      const nextZoom = Math.max(0.5, Math.min(4.5, this.viewZoom * factor));
+      const ax = this.size.width / 2 + this.follow2DPanOffsetX;
+      const ay = this.size.height / 2 + this.follow2DPanOffsetY;
+      const curWorld = this.screenToWorld(ax, ay);
+      this.set2DViewFromAnchor(
+        curWorld.x,
+        curWorld.y,
+        ax,
+        ay,
+        nextZoom,
+        this.viewRotation,
+      );
+      this.userZoomed2DFollow = true;
+      this.manualFollowZoom2D = nextZoom;
+      this.drawBase();
+      this.drawTiles();
+      this.drawOverlay();
+      this.syncViewportDirty();
+      return;
+    }
+
     const screen = this.screenPointerPosition(event);
     const nextZoom = Math.max(0.5, Math.min(4.5, this.viewZoom * factor));
     const scaleRatio = nextZoom / this.viewZoom;
@@ -2615,12 +3217,16 @@ class CanvasViz {
       return;
     }
     if (this.panDrag && event.pointerId === this.panDrag.pointerId) {
-      if (this.panDrag.moved) {
+      const wasMoved = this.panDrag.moved;
+      if (wasMoved) {
         this.suppressNextClick = true;
         this.releaseAnchorPointer(event.pointerId);
         this.overlayCanvas.style.cursor = "";
       }
       this.panDrag = null;
+      if (wasMoved && this.isFollow2DActive && !this.prefersReducedMotion()) {
+        this.startFollow2DAnimation();
+      }
       return;
     }
     if (!this.anchorDrag || event.pointerId !== this.anchorDrag.pointerId || !this.anchorEdit) {
@@ -2641,11 +3247,15 @@ class CanvasViz {
       this.overlayCanvas.style.cursor = "";
     }
     if (this.panDrag && event.pointerId === this.panDrag.pointerId) {
-      if (this.panDrag.moved) {
+      const wasMoved = this.panDrag.moved;
+      if (wasMoved) {
         this.releaseAnchorPointer(event.pointerId);
       }
       this.panDrag = null;
       this.overlayCanvas.style.cursor = "";
+      if (wasMoved && this.isFollow2DActive && !this.prefersReducedMotion()) {
+        this.startFollow2DAnimation();
+      }
     }
     if (this.anchorDrag && event.pointerId === this.anchorDrag.pointerId) {
       this.releaseAnchorPointer(event.pointerId);
@@ -2864,8 +3474,16 @@ class CanvasViz {
       const dy = pos.y - this.panDrag.lastY;
       this.panDrag.lastX = pos.x;
       this.panDrag.lastY = pos.y;
+      if (this.follow2DReturning) {
+        this.follow2DReturning = false;
+        this.cancelFollow2D();
+      }
       this.viewPanX += dx;
       this.viewPanY += dy;
+      if (this.isFollow2DActive) {
+        this.follow2DPanOffsetX += dx;
+        this.follow2DPanOffsetY += dy;
+      }
       this.drawBase();
       this.drawTiles();
       this.drawOverlay();
@@ -3788,12 +4406,18 @@ function getDefaultVisualizationDefinitions(): VisualizationDefinition[] {
       positioner: JukeboxViz.createClassicPositioner(),
       options: { beatTiles: true },
     },
-    { positioner: createGalaxyPositioner() },
+    {
+      positioner: createGalaxyPositioner(),
+      options: { followOrientation: "radial" },
+    },
     { positioner: createGridPositioner() },
     { positioner: createInfinitePositioner() },
     { positioner: createWavePositioner() },
     { positioner: createSpiralPositioner() },
-    { positioner: createRandomPositioner() },
+    {
+      positioner: createRandomPositioner(),
+      options: { followOrientation: "radial" },
+    },
     { positioner: createRingsPositioner() },
     { positioner: createRosePositioner() },
     {
@@ -3810,6 +4434,7 @@ function getDefaultVisualizationDefinitions(): VisualizationDefinition[] {
         forceBendEdges: true,
         edgeControlPointResolver: createSoundscapeControlPointResolver(),
         customMode: "soundscape",
+        followOrientation: "radial",
       },
     },
     {
@@ -3826,6 +4451,7 @@ function getDefaultVisualizationDefinitions(): VisualizationDefinition[] {
         forceBendEdges: true,
         edgeControlPointResolver: createFingerprintControlPointResolver(),
         customMode: "fingerprint",
+        followOrientation: "radial",
       },
     },
     {
@@ -3834,6 +4460,7 @@ function getDefaultVisualizationDefinitions(): VisualizationDefinition[] {
         forceBendEdges: true,
         edgeControlPointResolver: createConstellationControlPointResolver(),
         customMode: "constellation",
+        followOrientation: "radial",
       },
     },
     {

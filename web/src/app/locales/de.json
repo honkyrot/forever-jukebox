@@ -272,6 +272,7 @@
     "trioModeTitle": "3-stimmigen Kanon aktivieren: fügt eine goldene Zweitstimme zu Blau und Grün hinzu",
     "singleQuadMode": "4-stimmig",
     "singleQuadModeTitle": "4-stimmigen Kanon aktivieren: fügt goldene und pinke Zweitstimmen zu Blau und Grün hinzu",
+    "voiceUnavailableTitle": "Stimme in dieser Ausrichtung nicht verfügbar",
     "balanceLeft": "Links",
     "balanceRight": "Rechts",
     "fullscreen": "Vollbild",
@@ -445,7 +446,14 @@
     "autocanonizerBeatsPerBar": "Schläge pro Takt:",
     "autocanonizerPhraseBars": "Phrasenlänge:",
     "autocanonizerRoundStepBars": "Kanon-Staffelung:",
-    "autocanonizerPhraseSummary": "{{bars}} Takte ({{beats}} Schläge)"
+    "autocanonizerPhraseSummary": "{{bars}} Takte ({{beats}} Schläge)",
+    "followPlayhead2D": "Suchbalken folgen (2D)",
+    "followPlayhead2DZoom": "2D-Verfolgungszoom:",
+    "followPlayhead2DOrient": "Mit Pfad rotieren",
+    "cameraTitle": "Kamera",
+    "threeDCameraZoom": "3D-Kamerazoom:",
+    "bpmBarTitle": "BPM-Leiste",
+    "audioVisualizerTitle": "Hintergrund-Audiovisualisierer"
   },
   "settings": {
     "title": "Einstellungen",

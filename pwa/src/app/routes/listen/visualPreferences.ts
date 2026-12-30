@@ -1,4 +1,6 @@
 import {
+  clampFollow2DZoom,
+  clampThreeDCameraZoom,
   readStoredVisualPreferences,
   type VisualPreferences,
 } from "@forever-jukebox/shared/viz/JukeboxViz";
@@ -12,7 +14,11 @@ const VISUAL_EFFECT_MODE_KEY = "visualEffectMode";
 const USE_SQUARE_BEATS_KEY = "useSquareBeats";
 const USE_ALT_SEEK_SHAPE_KEY = "useAltSeekShape";
 const LOCK_2D_VIEWPORT_KEY = "lock2DViewport";
+const FOLLOW_PLAYHEAD_2D_KEY = "followPlayhead2D";
+const FOLLOW_PLAYHEAD_2D_ZOOM_KEY = "followPlayhead2DZoom";
+const FOLLOW_PLAYHEAD_2D_ORIENT_KEY = "followPlayhead2DOrient";
 const THREE_D_CAMERA_MODE_KEY = "threeDCameraMode";
+const THREE_D_CAMERA_ZOOM_KEY = "threeDCameraZoom";
 
 /**
  * Reads persisted Jukebox visualization preferences from localStorage.
@@ -37,8 +43,29 @@ export function storeVisualPreferences(patch: Partial<VisualPreferences>): void 
   if (patch.lock2DViewport !== undefined) {
     safeLocalStorageSet(LOCK_2D_VIEWPORT_KEY, String(patch.lock2DViewport));
   }
+  if (patch.followPlayhead2D !== undefined) {
+    safeLocalStorageSet(FOLLOW_PLAYHEAD_2D_KEY, String(patch.followPlayhead2D));
+  }
+  if (patch.followPlayhead2DZoom !== undefined) {
+    safeLocalStorageSet(
+      FOLLOW_PLAYHEAD_2D_ZOOM_KEY,
+      String(clampFollow2DZoom(patch.followPlayhead2DZoom)),
+    );
+  }
+  if (patch.followPlayhead2DOrient !== undefined) {
+    safeLocalStorageSet(
+      FOLLOW_PLAYHEAD_2D_ORIENT_KEY,
+      String(patch.followPlayhead2DOrient),
+    );
+  }
   if (patch.threeDCameraMode !== undefined) {
     safeLocalStorageSet(THREE_D_CAMERA_MODE_KEY, patch.threeDCameraMode);
+  }
+  if (patch.threeDCameraZoom !== undefined) {
+    safeLocalStorageSet(
+      THREE_D_CAMERA_ZOOM_KEY,
+      String(clampThreeDCameraZoom(patch.threeDCameraZoom)),
+    );
   }
 }
 

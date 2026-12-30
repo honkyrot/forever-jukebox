@@ -13,10 +13,16 @@ import {
   resolveTimeSignatureBranchStepBeats,
   type TimeSignatureBranchMode,
 } from "@forever-jukebox/shared";
-import type {
-  ThreeDCameraMode,
-  VisualEffectMode,
-  VisualPreferences,
+import {
+  MAX_FOLLOW_2D_ZOOM,
+  MAX_THREE_D_CAMERA_ZOOM,
+  MIN_FOLLOW_2D_ZOOM,
+  MIN_THREE_D_CAMERA_ZOOM,
+  clampFollow2DZoom,
+  clampThreeDCameraZoom,
+  type ThreeDCameraMode,
+  type VisualEffectMode,
+  type VisualPreferences,
 } from "@forever-jukebox/shared/viz/JukeboxViz";
 import type { PlayMode } from "@forever-jukebox/shared/constants/playback";
 import {
@@ -1098,20 +1104,9 @@ export function TuningModal({
 
           <div id="tuning-panel-visuals" className="tuning-visuals-section">
             <h3>{t("tuning.visuals")}</h3>
-            <div className="checkbox-row visuals-checkbox-row">
-              <label>
-                <input
-                  id="bpm-bar-toggle"
-                  type="checkbox"
-                  checked={visuals.bpmBarEnabled}
-                  onChange={(event) =>
-                    visuals.onBpmBarEnabledChange(event.target.checked)
-                  }
-                />
-                <span>{t("tuning.showBpmBar")}</span>
-              </label>
-              {isJukeboxMode ? (
-                <>
+            {isJukeboxMode ? (
+              <>
+                <div className="checkbox-row visuals-checkbox-row">
                   <label>
                     <input
                       id="use-square-beats"
@@ -1151,47 +1146,163 @@ export function TuningModal({
                     />
                     <span>{t("tuning.showUpcomingBranches")}</span>
                   </label>
-                  <label>
-                    <input
-                      id="lock-2d-viewport"
-                      type="checkbox"
-                      checked={Boolean(visuals.visualPreferences.lock2DViewport)}
-                      onChange={(event) =>
+                </div>
+                {visuals.branchLookaheadEnabled ? (
+                  <RangeRow
+                    id="branch-lookahead-count"
+                    label={t("tuning.upcomingBranches")}
+                    valueText={String(visuals.branchLookaheadCount)}
+                    min={MIN_BRANCH_LOOKAHEAD_COUNT}
+                    max={MAX_BRANCH_LOOKAHEAD_COUNT}
+                    step={1}
+                    value={visuals.branchLookaheadCount}
+                    onChange={visuals.onBranchLookaheadCountChange}
+                  />
+                ) : null}
+
+                <div className="visuals-subpanel">
+                  <div className="visuals-subpanel-header">
+                    <h4 className="visuals-subpanel-title">
+                      {t("tuning.cameraTitle")}
+                    </h4>
+                  </div>
+                  <div className="checkbox-row visuals-checkbox-row">
+                    <label>
+                      <input
+                        id="follow-playhead-2d"
+                        type="checkbox"
+                        checked={Boolean(
+                          visuals.visualPreferences.followPlayhead2D,
+                        )}
+                        onChange={(event) =>
+                          visuals.onVisualPreferencesChange({
+                            followPlayhead2D: event.target.checked,
+                          })
+                        }
+                      />
+                      <span>{t("tuning.followPlayhead2D")}</span>
+                    </label>
+                    <label>
+                      <input
+                        id="lock-2d-viewport"
+                        type="checkbox"
+                        checked={Boolean(
+                          visuals.visualPreferences.lock2DViewport,
+                        )}
+                        onChange={(event) =>
+                          visuals.onVisualPreferencesChange({
+                            lock2DViewport: event.target.checked,
+                          })
+                        }
+                      />
+                      <span>{t("tuning.lock2DViewport")}</span>
+                    </label>
+                  </div>
+                  {visuals.visualPreferences.followPlayhead2D ? (
+                    <>
+                      <RangeRow
+                        id="follow-playhead-2d-zoom"
+                        label={t("tuning.followPlayhead2DZoom")}
+                        valueText={`${clampFollow2DZoom(visuals.visualPreferences.followPlayhead2DZoom).toFixed(1)}×`}
+                        min={MIN_FOLLOW_2D_ZOOM}
+                        max={MAX_FOLLOW_2D_ZOOM}
+                        step={0.1}
+                        value={clampFollow2DZoom(
+                          visuals.visualPreferences.followPlayhead2DZoom,
+                        )}
+                        onChange={(value) =>
+                          visuals.onVisualPreferencesChange({
+                            followPlayhead2DZoom: value,
+                          })
+                        }
+                      />
+                      <div className="checkbox-row">
+                        <label>
+                          <input
+                            id="follow-playhead-2d-orient"
+                            type="checkbox"
+                            checked={Boolean(
+                              visuals.visualPreferences.followPlayhead2DOrient,
+                            )}
+                            onChange={(event) =>
+                              visuals.onVisualPreferencesChange({
+                                followPlayhead2DOrient: event.target.checked,
+                              })
+                            }
+                          />
+                          <span>{t("tuning.followPlayhead2DOrient")}</span>
+                        </label>
+                      </div>
+                    </>
+                  ) : null}
+                  <div className="visuals-subpanel-body">
+                    <div className="multi-time-sig-mode">
+                      <label htmlFor="three-d-camera-mode">
+                        {t("tuning.threeDCameraMode")}
+                      </label>
+                      <select
+                        id="three-d-camera-mode"
+                        value={
+                          visuals.visualPreferences.threeDCameraMode ?? "orbit"
+                        }
+                        onChange={(event) =>
+                          visuals.onVisualPreferencesChange({
+                            threeDCameraMode: event.target
+                              .value as ThreeDCameraMode,
+                          })
+                        }
+                      >
+                        <option value="orbit">
+                          {t("tuning.threeDCameraOrbit")}
+                        </option>
+                        <option value="follow">
+                          {t("tuning.threeDCameraFollow")}
+                        </option>
+                        <option value="still">
+                          {t("tuning.threeDCameraStill")}
+                        </option>
+                      </select>
+                    </div>
+                    <RangeRow
+                      id="three-d-camera-zoom"
+                      label={t("tuning.threeDCameraZoom")}
+                      valueText={`${clampThreeDCameraZoom(visuals.visualPreferences.threeDCameraZoom).toFixed(1)}×`}
+                      min={MIN_THREE_D_CAMERA_ZOOM}
+                      max={MAX_THREE_D_CAMERA_ZOOM}
+                      step={0.1}
+                      value={clampThreeDCameraZoom(
+                        visuals.visualPreferences.threeDCameraZoom,
+                      )}
+                      onChange={(value) =>
                         visuals.onVisualPreferencesChange({
-                          lock2DViewport: event.target.checked,
+                          threeDCameraZoom: value,
                         })
                       }
                     />
-                    <span>{t("tuning.lock2DViewport")}</span>
-                  </label>
-                </>
-              ) : null}
-            </div>
-            {isJukeboxMode ? (
-              <div className="multi-time-sig-mode">
-                <label htmlFor="three-d-camera-mode">
-                  {t("tuning.threeDCameraMode")}
-                </label>
-                <select
-                  id="three-d-camera-mode"
-                  value={visuals.visualPreferences.threeDCameraMode ?? "orbit"}
-                  onChange={(event) =>
-                    visuals.onVisualPreferencesChange({
-                      threeDCameraMode: event.target.value as ThreeDCameraMode,
-                    })
-                  }
-                >
-                  <option value="orbit">{t("tuning.threeDCameraOrbit")}</option>
-                  <option value="follow">{t("tuning.threeDCameraFollow")}</option>
-                  <option value="still">{t("tuning.threeDCameraStill")}</option>
-                </select>
-              </div>
+                  </div>
+                </div>
+              </>
             ) : null}
-            {showBpmBarPanel ? (
-              <div
-                id="bpm-bar-time-sig-controls"
-                className="multi-time-sig-controls"
-              >
+
+            <div className="visuals-subpanel">
+              <div className="visuals-subpanel-header">
+                <label className="visuals-subpanel-toggle">
+                  <input
+                    id="bpm-bar-toggle"
+                    type="checkbox"
+                    checked={visuals.bpmBarEnabled}
+                    onChange={(event) =>
+                      visuals.onBpmBarEnabledChange(event.target.checked)
+                    }
+                  />
+                  <span>{t("tuning.bpmBarTitle")}</span>
+                </label>
+              </div>
+              {showBpmBarPanel ? (
+                <div
+                  id="bpm-bar-time-sig-controls"
+                  className="visuals-subpanel-body"
+                >
                 {visuals.bpmBarEnabled ? (
                   <>
                     <div className="multi-time-sig-mode">
@@ -1383,20 +1494,9 @@ export function TuningModal({
                     </div>
                   </div>
                 ) : null}
-              </div>
-            ) : null}
-            {isJukeboxMode && visuals.branchLookaheadEnabled ? (
-              <RangeRow
-                id="branch-lookahead-count"
-                label={t("tuning.upcomingBranches")}
-                valueText={String(visuals.branchLookaheadCount)}
-                min={MIN_BRANCH_LOOKAHEAD_COUNT}
-                max={MAX_BRANCH_LOOKAHEAD_COUNT}
-                step={1}
-                value={visuals.branchLookaheadCount}
-                onChange={visuals.onBranchLookaheadCountChange}
-              />
-            ) : null}
+                </div>
+              ) : null}
+            </div>
             {isJukeboxMode ? (
               <div className="visual-mode-group">
                 <div className="label-line">{t("tuning.coloring")}</div>

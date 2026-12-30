@@ -31,6 +31,14 @@ export interface AutocanonizerVoiceDescriptor {
    * Current active beat index in `sourceBeats`, or `null` when silent or not started.
    */
   activeBeatIndex: number | null;
+  /**
+   * Stereo pan trim (-1 left to +1 right) for spatial visualizations.
+   */
+  pan?: number;
+  /**
+   * Linear stream gain trim (0..2) for spatial visualizations.
+   */
+  gain?: number;
 }
 
 export interface AutocanonizerRenderState {
@@ -1268,293 +1276,1099 @@ function hitTestCanonOffset(
 }
 
 // ============================================================================
-// 4. Echo Matrix (2D Beat-vs-Beat offset grid with live voice diagonals)
+// 4. Tape Loop (Minimal magnetic tape bar with 2–8 glowing playheads)
 // ============================================================================
 
-function computeEchoMatrixBounds(state: AutocanonizerRenderState): PlotBounds {
+interface TapeBarGeometry {
+  sourceIndex: 0 | 1;
+  bandTop: number;
+  bandBottom: number;
+  tapeLeft: number;
+  tapeRight: number;
+  tapeSpan: number;
+  tapeY: number;
+  tapeH: number;
+  sourceBeats: readonly CanonizerBeat[];
+  sourceDuration: number;
+  sourceSections: readonly CanonizerSection[];
+  label: string | null;
+}
+
+/**
+ * Computes geometry for one single-song magnetic tape bar or two stacked
+ * dual-song tape bars.
+ */
+function computeTapeBarGeometries(
+  state: AutocanonizerRenderState,
+): TapeBarGeometry[] {
+  if (state.beats.length === 0 || state.width <= 0 || state.height <= 0) {
+    return [];
+  }
+  const hasSecondBar =
+    state.isDual && state.otherBeats.length > 0 && state.otherDuration > 0;
+  const padX = clamp(state.width * 0.045, 18, 36);
   const padTop = 36;
-  const padBottom = 26;
-  const padSide = 28;
-  const maxW = Math.max(60, state.width - padSide * 2);
-  const maxH = Math.max(60, state.height - padTop - padBottom);
-  const size = Math.min(maxW, maxH);
-  const left = (state.width - size) * 0.5;
-  const top = padTop + (maxH - size) * 0.5;
+  const padBottom = 18;
+  const tapeLeft = padX;
+  const tapeRight = Math.max(tapeLeft + 80, state.width - padX);
+  const tapeSpan = Math.max(24, tapeRight - tapeLeft);
+  const availH = Math.max(80, state.height - padTop - padBottom);
+
+  const specs: Array<{
+    sourceIndex: 0 | 1;
+    sourceBeats: readonly CanonizerBeat[];
+    sourceDuration: number;
+    sourceSections: readonly CanonizerSection[];
+    label: string | null;
+  }> = [
+    {
+      sourceIndex: 0,
+      sourceBeats: state.beats,
+      sourceDuration: Math.max(0.001, state.trackDuration),
+      sourceSections: state.sections,
+      label: hasSecondBar ? "SONG 1" : null,
+    },
+  ];
+  if (hasSecondBar) {
+    specs.push({
+      sourceIndex: 1,
+      sourceBeats: state.otherBeats,
+      sourceDuration: Math.max(0.001, state.otherDuration),
+      sourceSections: state.otherSections,
+      label: "SONG 2",
+    });
+  }
+
+  const bandH = availH / specs.length;
+  return specs.map((spec, idx) => {
+    const bandTop = padTop + idx * bandH;
+    const bandBottom = bandTop + bandH;
+    const tapeH = clamp(bandH * 0.16, 16, hasSecondBar ? 26 : 34);
+    const tapeY = bandTop + bandH * 0.46;
+    return {
+      sourceIndex: spec.sourceIndex,
+      bandTop,
+      bandBottom,
+      tapeLeft,
+      tapeRight,
+      tapeSpan,
+      tapeY,
+      tapeH,
+      sourceBeats: spec.sourceBeats,
+      sourceDuration: spec.sourceDuration,
+      sourceSections: spec.sourceSections,
+      label: spec.label,
+    };
+  });
+}
+
+/**
+ * Renders the minimal horizontal magnetic tape bar(s), mirrored oxide
+ * waveform, section edge trim, and subtle canon jump routing arcs.
+ */
+function drawTapeLoopBase(
+  ctx: CanvasRenderingContext2D,
+  state: AutocanonizerRenderState,
+): void {
+  const bars = computeTapeBarGeometries(state);
+  if (bars.length === 0) {
+    return;
+  }
+
+  ctx.save();
+
+  for (const bar of bars) {
+    const barVoices = state.voices.filter(
+      (v) => v.sourceIndex === bar.sourceIndex,
+    );
+    const tapeTop = bar.tapeY - bar.tapeH * 0.5;
+    const tapeBottom = bar.tapeY + bar.tapeH * 0.5;
+
+    if (bar.label && typeof ctx.fillText === "function") {
+      ctx.font = "700 10px system-ui, sans-serif";
+      ctx.fillStyle = "rgba(196, 214, 238, 0.58)";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(bar.label, bar.tapeLeft, tapeTop - 22);
+    }
+
+    // Horizontal magnetic oxide tape bar body.
+    ctx.fillStyle = "rgba(28, 22, 24, 0.9)";
+    ctx.fillRect(bar.tapeLeft, tapeTop, bar.tapeSpan, bar.tapeH);
+
+    // Subtle colored section strips along the top and bottom edges of the bar.
+    for (let s = 0; s < bar.sourceSections.length; s += 1) {
+      const sec = bar.sourceSections[s];
+      const sx = bar.tapeLeft + (bar.tapeSpan * sec.start) / bar.sourceDuration;
+      const sw = Math.max(
+        1,
+        (bar.tapeSpan * sec.duration) / bar.sourceDuration,
+      );
+      ctx.fillStyle = sectionHueColor(s, 0.5);
+      ctx.fillRect(sx, tapeTop, sw, 2.5);
+      ctx.fillRect(sx, tapeBottom - 2.5, sw, 2.5);
+    }
+
+    // Mirrored magnetic flux waveform centered inside the tape bar.
+    const maxWaveHalf = Math.max(4, bar.tapeH * 0.4);
+    for (let i = 0; i < bar.sourceBeats.length; i += 1) {
+      const beat = bar.sourceBeats[i];
+      const bx = bar.tapeLeft + (bar.tapeSpan * beat.start) / bar.sourceDuration;
+      const bw = Math.max(
+        1,
+        (bar.tapeSpan * beat.duration) / bar.sourceDuration,
+      );
+      const halfH = Math.max(
+        1,
+        maxWaveHalf * Math.pow(clamp(beat.median_volume, 0, 1), 2.4) * 0.95,
+      );
+      ctx.fillStyle = "rgba(224, 162, 102, 0.36)";
+      ctx.fillRect(bx, bar.tapeY - halfH, bw, halfH * 2);
+    }
+
+    // Crisp top and bottom metallic guide rails.
+    ctx.strokeStyle = "rgba(210, 224, 245, 0.3)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bar.tapeLeft, tapeTop, bar.tapeSpan, bar.tapeH);
+
+    // Subtle jump routing arcs tucked underneath the tape bar.
+    const arcAvailDrop = Math.max(14, bar.bandBottom - tapeBottom - 24);
+    for (const voice of barVoices) {
+      if (voice.isMain || state.beats.length < 2) continue;
+      let maxDelta = 1;
+      for (let i = 0; i < state.beats.length - 1; i += 1) {
+        const cur = voice.targetAt(i);
+        const next = voice.targetAt(i + 1);
+        if (!cur || !next) continue;
+        const delta = Math.abs(next.which - cur.which);
+        if (delta > maxDelta) maxDelta = delta;
+      }
+      ctx.strokeStyle = colorWithAlpha(voice.color, 0.24);
+      ctx.lineWidth = 1.3;
+      for (let i = 1; i < state.beats.length - 1; i += 1) {
+        const cur = voice.targetAt(i);
+        const next = voice.targetAt(i + 1);
+        if (!cur || !next || next.which - cur.which === 1) continue;
+        const fromX =
+          bar.tapeLeft + (bar.tapeSpan * cur.start) / bar.sourceDuration;
+        const toX =
+          bar.tapeLeft + (bar.tapeSpan * next.start) / bar.sourceDuration;
+        const cx = (fromX + toX) * 0.5;
+        const drop = Math.max(
+          Math.min(10, arcAvailDrop),
+          (Math.abs(next.which - cur.which) / maxDelta) * arcAvailDrop,
+        );
+        const cy = tapeBottom + drop * 1.65;
+        ctx.beginPath();
+        ctx.moveTo(fromX, tapeBottom + 1);
+        ctx.quadraticCurveTo(cx, cy, toX, tapeBottom + 1);
+        ctx.stroke();
+      }
+    }
+
+    // Minimal time ruler ticks along the bottom of each bar band.
+    if (typeof ctx.fillText === "function") {
+      ctx.font = "500 9.5px system-ui, sans-serif";
+      ctx.fillStyle = "rgba(186, 204, 232, 0.52)";
+      ctx.textBaseline = "bottom";
+      for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
+        const tx = bar.tapeLeft + bar.tapeSpan * frac;
+        ctx.textAlign =
+          frac === 0 ? "left" : frac === 1 ? "right" : "center";
+        ctx.fillText(
+          formatTimeLabel(bar.sourceDuration * frac),
+          tx,
+          bar.bandBottom - 2,
+        );
+      }
+    }
+  }
+
+  drawVoiceLegend(ctx, state.voices, 18, 18, Math.max(120, state.width - 36));
+  ctx.restore();
+}
+
+/**
+ * Renders the live glowing playheads, jump-snap sparks, unison lock ring,
+ * and dual-bar sync tether along the simplified Tape Loop bar(s).
+ */
+function drawTapeLoopOverlay(
+  ctx: CanvasRenderingContext2D,
+  state: AutocanonizerRenderState,
+): void {
+  const bars = computeTapeBarGeometries(state);
+  if (bars.length === 0 || state.currentIndex < 0) {
+    return;
+  }
+
+  const mainBeat = state.beats[state.currentIndex];
+  const mainTime = mainBeat?.start ?? 0;
+
+  ctx.save();
+
+  const barLeadAnchors: Array<{ x: number; y: number; color: string } | null> =
+    [];
+
+  for (const bar of bars) {
+    const barVoices = state.voices.filter(
+      (v) => v.sourceIndex === bar.sourceIndex,
+    );
+    const tapeTop = bar.tapeY - bar.tapeH * 0.5;
+    const tapeBottom = bar.tapeY + bar.tapeH * 0.5;
+    const mainActiveIdx =
+      bar.sourceIndex === 0 && !state.inFinishOut ? state.currentIndex : null;
+    let unisonDetected = false;
+    let leadAnchor: { x: number; y: number; color: string } | null = null;
+    let aboveTier = 0;
+    let belowTier = 0;
+
+    for (let vIdx = 0; vIdx < barVoices.length; vIdx += 1) {
+      const voice = barVoices[vIdx];
+      if (voice.activeBeatIndex === null) continue;
+      const activeBeat = voice.sourceBeats[voice.activeBeatIndex];
+      if (!activeBeat) continue;
+
+      const headX =
+        bar.tapeLeft + (bar.tapeSpan * activeBeat.start) / bar.sourceDuration;
+      const sliceW = Math.max(
+        3,
+        (bar.tapeSpan * activeBeat.duration) / bar.sourceDuration,
+      );
+
+      if (!leadAnchor) {
+        leadAnchor = { x: headX, y: bar.tapeY, color: voice.color };
+      }
+
+      if (
+        !voice.isMain &&
+        mainActiveIdx !== null &&
+        voice.activeBeatIndex === mainActiveIdx
+      ) {
+        unisonDetected = true;
+      }
+
+      // Live electric jump snap arc when this voice just leaped across the tape.
+      if (!voice.isMain && !state.inFinishOut && state.currentIndex > 0) {
+        const prevTarget = voice.targetAt(state.currentIndex - 1);
+        const curTarget = voice.targetAt(state.currentIndex);
+        if (
+          prevTarget &&
+          curTarget &&
+          curTarget.which !== prevTarget.which + 1
+        ) {
+          const prevX =
+            bar.tapeLeft +
+            (bar.tapeSpan * prevTarget.start) / bar.sourceDuration;
+          const jumpSpan = Math.abs(headX - prevX);
+          const arcLift = clamp(jumpSpan * 0.22, 14, 40);
+          const mountAbove = vIdx % 2 === 0;
+          const anchorY = mountAbove ? tapeTop : tapeBottom;
+          const ctrlY = mountAbove ? anchorY - arcLift : anchorY + arcLift;
+
+          ctx.strokeStyle = colorWithAlpha(voice.color, 0.85);
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(prevX, anchorY);
+          ctx.quadraticCurveTo((prevX + headX) * 0.5, ctrlY, headX, anchorY);
+          ctx.stroke();
+
+          ctx.fillStyle = colorWithAlpha(voice.color, 0.34);
+          ctx.beginPath();
+          ctx.arc(headX, bar.tapeY, 13, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Illuminated tape slice and glowing vertical read-gap beam.
+      ctx.fillStyle = colorWithAlpha(voice.color, 0.58);
+      ctx.fillRect(headX, tapeTop + 1, sliceW, bar.tapeH - 2);
+
+      ctx.strokeStyle = voice.color;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(headX, tapeTop - 2);
+      ctx.lineTo(headX, tapeBottom + 2);
+      ctx.stroke();
+
+      // Alternate playhead markers above and below the bar so 2–8 voices stay legible.
+      const mountAbove = vIdx % 2 === 0;
+      const tier = mountAbove ? aboveTier++ : belowTier++;
+      const stemLen = 8 + (tier % 2) * 12;
+      const headH = 11;
+      const headW = 14;
+      const carriageY = mountAbove
+        ? tapeTop - stemLen - headH
+        : tapeBottom + stemLen;
+
+      ctx.strokeStyle = colorWithAlpha(voice.color, 0.78);
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(headX, mountAbove ? tapeTop : tapeBottom);
+      ctx.lineTo(headX, mountAbove ? carriageY + headH : carriageY);
+      ctx.stroke();
+
+      ctx.fillStyle = "rgba(18, 24, 38, 0.94)";
+      ctx.fillRect(headX - headW * 0.5, carriageY, headW, headH);
+      ctx.strokeStyle = voice.color;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(headX - headW * 0.5, carriageY, headW, headH);
+
+      const ledY = carriageY + headH * 0.5;
+      ctx.fillStyle = colorWithAlpha(voice.color, 0.32);
+      ctx.beginPath();
+      ctx.arc(headX, ledY, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = voice.color;
+      ctx.beginPath();
+      ctx.arc(headX, ledY, 3.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(headX, ledY, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (typeof ctx.fillText === "function" && barVoices.length <= 6) {
+        const tag = voice.isMain
+          ? formatTimeLabel(activeBeat.start)
+          : state.isDual && voice.sourceIndex === 1
+            ? formatTimeLabel(activeBeat.start)
+            : formatSignedTimeDelta(activeBeat.start - mainTime);
+        const drawLeft = headX > bar.tapeRight - 56;
+        ctx.font = "600 9.5px system-ui, sans-serif";
+        ctx.textAlign = drawLeft ? "right" : "left";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = colorWithAlpha(voice.color, 0.95);
+        ctx.fillText(
+          tag,
+          drawLeft ? headX - headW * 0.5 - 4 : headX + headW * 0.5 + 4,
+          ledY,
+        );
+      }
+    }
+
+    if (unisonDetected && mainBeat) {
+      const unisonX =
+        bar.tapeLeft + (bar.tapeSpan * mainBeat.start) / bar.sourceDuration;
+      ctx.strokeStyle = "rgba(255, 245, 196, 0.85)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(unisonX, bar.tapeY, bar.tapeH * 0.65, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    barLeadAnchors.push(leadAnchor);
+  }
+
+  // Dual-bar sync tether linking Song 1 and Song 2 active lead heads.
+  if (bars.length === 2 && barLeadAnchors[0] && barLeadAnchors[1]) {
+    const a = barLeadAnchors[0];
+    const b = barLeadAnchors[1];
+    ctx.save();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.34)";
+    ctx.lineWidth = 1.6;
+    if (typeof ctx.setLineDash === "function") {
+      ctx.setLineDash([4, 4]);
+    }
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Resolves a click on a Tape Loop bar directly to the target main beat.
+ */
+function hitTestTapeLoop(
+  wx: number,
+  wy: number,
+  state: AutocanonizerRenderState,
+): number | null {
+  const bars = computeTapeBarGeometries(state);
+  if (bars.length === 0 || state.beats.length === 0) {
+    return null;
+  }
+
+  let bestBar = bars[0];
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const bar of bars) {
+    const dist = Math.abs(wy - bar.tapeY);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestBar = bar;
+    }
+  }
+
+  if (
+    wx < bestBar.tapeLeft - 14 ||
+    wx > bestBar.tapeRight + 14 ||
+    wy < bestBar.bandTop - 8 ||
+    wy > bestBar.bandBottom + 8
+  ) {
+    return null;
+  }
+
+  const frac = clamp((wx - bestBar.tapeLeft) / bestBar.tapeSpan, 0, 1);
+  const targetTime = frac * bestBar.sourceDuration;
+  const localIdx = findBeatIndexByTime(bestBar.sourceBeats, targetTime);
+
+  if (bestBar.sourceIndex === 0) {
+    return clamp(localIdx, 0, state.beats.length - 1);
+  }
+  const bar2Voice = state.voices.find((v) => v.sourceIndex === 1);
+  if (bar2Voice) {
+    return findMainBeatForVoiceTarget(bar2Voice, localIdx, state.beats.length);
+  }
+  return clamp(
+    Math.round(frac * (state.beats.length - 1)),
+    0,
+    state.beats.length - 1,
+  );
+}
+
+// ============================================================================
+// 5. Counterpoint Loom (Pitch-register silk ribbons weaving across playback)
+// ============================================================================
+
+const LOOM_PITCH_NAMES = [
+  "C",
+  "C#",
+  "D",
+  "D#",
+  "E",
+  "F",
+  "F#",
+  "G",
+  "G#",
+  "A",
+  "A#",
+  "B",
+] as const;
+
+interface LoomBeatContour {
+  register: number;
+  pitchClass: number | null;
+}
+
+/**
+ * Computes a normalized melodic pitch-register contour (`0..1`) and dominant
+ * chroma pitch class (`0..11`) for each beat, smoothing gently within sections
+ * and falling back cleanly when segment pitch metadata is absent.
+ */
+function computeLoomContours(
+  beats: readonly CanonizerBeat[],
+): LoomBeatContour[] {
+  const n = beats.length;
+  if (n === 0) {
+    return [];
+  }
+
+  const rawRegisters = new Array<number>(n).fill(0.5);
+  const pitchClasses = new Array<number | null>(n).fill(null);
+  const brightnessVals: number[] = [];
+  const rawBrightness = new Array<number | null>(n).fill(null);
+
+  for (let i = 0; i < n; i += 1) {
+    const beat = beats[i];
+    const segs =
+      Array.isArray(beat.overlappingSegments) &&
+      beat.overlappingSegments.length > 0
+        ? beat.overlappingSegments
+        : beat.oseg
+          ? [beat.oseg]
+          : [];
+
+    if (segs.length > 0) {
+      const chroma = new Array<number>(12).fill(0);
+      let chromaSum = 0;
+      let brightSum = 0;
+      let brightCount = 0;
+
+      for (const seg of segs) {
+        if (Array.isArray(seg.pitches) && seg.pitches.length >= 12) {
+          for (let p = 0; p < 12; p += 1) {
+            const val = Math.max(0, Number(seg.pitches[p]) || 0);
+            chroma[p] += val;
+            chromaSum += val;
+          }
+        }
+        if (
+          Array.isArray(seg.timbre) &&
+          seg.timbre.length > 1 &&
+          Number.isFinite(seg.timbre[1])
+        ) {
+          brightSum += seg.timbre[1];
+          brightCount += 1;
+        }
+      }
+
+      if (chromaSum > 1e-4) {
+        let weightedPitch = 0;
+        let bestClass = 0;
+        let bestEnergy = -1;
+        for (let p = 0; p < 12; p += 1) {
+          weightedPitch += (p / 11) * chroma[p];
+          if (chroma[p] > bestEnergy) {
+            bestEnergy = chroma[p];
+            bestClass = p;
+          }
+        }
+        rawRegisters[i] = weightedPitch / chromaSum;
+        pitchClasses[i] = bestClass;
+      } else {
+        rawRegisters[i] = clamp(beat.median_volume, 0, 1);
+      }
+
+      if (brightCount > 0) {
+        const avgBright = brightSum / brightCount;
+        rawBrightness[i] = avgBright;
+        brightnessVals.push(avgBright);
+      }
+    } else {
+      // Deterministic melodic fallback when test or minimal beats lack segments.
+      const vol = clamp(beat.median_volume, 0, 1);
+      const secWave = Math.sin((beat.section + 1) * 1.35 + beat.which * 0.42);
+      rawRegisters[i] = clamp(0.45 * vol + 0.35 + 0.2 * secWave, 0.05, 0.95);
+    }
+  }
+
+  // Blend normalized spectral brightness (timbre[1]) into chroma register so
+  // bass vs. treble passages separate clearly across the vertical loom.
+  if (brightnessVals.length >= 2) {
+    let minB = Number.POSITIVE_INFINITY;
+    let maxB = Number.NEGATIVE_INFINITY;
+    for (const b of brightnessVals) {
+      if (b < minB) minB = b;
+      if (b > maxB) maxB = b;
+    }
+    const spanB = maxB - minB;
+    if (spanB > 1e-4) {
+      for (let i = 0; i < n; i += 1) {
+        const b = rawBrightness[i];
+        if (b !== null) {
+          const normB = (b - minB) / spanB;
+          rawRegisters[i] = rawRegisters[i] * 0.48 + normB * 0.52;
+        }
+      }
+    }
+  }
+
+  // Light 3-beat triangular smoothing within each section for silk-like flow.
+  const smoothed = new Array<number>(n);
+  for (let i = 0; i < n; i += 1) {
+    const sec = beats[i].section;
+    let sum = rawRegisters[i] * 0.5;
+    let weight = 0.5;
+    if (i > 0 && beats[i - 1].section === sec) {
+      sum += rawRegisters[i - 1] * 0.25;
+      weight += 0.25;
+    }
+    if (i + 1 < n && beats[i + 1].section === sec) {
+      sum += rawRegisters[i + 1] * 0.25;
+      weight += 0.25;
+    }
+    smoothed[i] = sum / weight;
+  }
+
+  // Normalize song contour cleanly into [0.08, 0.92] so ribbons fill the loom.
+  let minR = Number.POSITIVE_INFINITY;
+  let maxR = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < n; i += 1) {
+    if (smoothed[i] < minR) minR = smoothed[i];
+    if (smoothed[i] > maxR) maxR = smoothed[i];
+  }
+  const spanR = maxR - minR;
+
+  return smoothed.map((val, i) => ({
+    register:
+      spanR > 1e-4 ? 0.08 + ((val - minR) / spanR) * 0.84 : 0.5,
+    pitchClass: pitchClasses[i],
+  }));
+}
+
+function computeLoomBounds(state: AutocanonizerRenderState): PlotBounds {
+  const left = 54;
+  const right = Math.max(left + 60, state.width - 24);
+  const top = 42;
+  const bottom = Math.max(top + 64, state.height - 28);
   return {
     left,
     top,
-    right: left + size,
-    bottom: top + size,
-    width: size,
-    height: size,
+    right,
+    bottom,
+    width: right - left,
+    height: bottom - top,
   };
 }
 
-function getMatrixPoint(
+function getLoomX(
   bounds: PlotBounds,
   mainIdx: number,
-  mainTotal: number,
-  targetIdx: number,
-  targetTotal: number,
-): { x: number; y: number } {
-  const xFrac = clamp(mainIdx / Math.max(1, mainTotal - 1), 0, 1);
-  const yFrac = clamp(targetIdx / Math.max(1, targetTotal - 1), 0, 1);
-  return {
-    x: bounds.left + xFrac * bounds.width,
-    y: bounds.bottom - yFrac * bounds.height,
-  };
+  totalBeats: number,
+): number {
+  const denom = Math.max(1, totalBeats - 1);
+  return bounds.left + (clamp(mainIdx, 0, denom) / denom) * bounds.width;
 }
 
-function drawEchoMatrixBase(
+function getLoomY(bounds: PlotBounds, register: number): number {
+  return bounds.bottom - clamp(register, 0, 1) * bounds.height;
+}
+
+interface LoomRibbonSample {
+  x: number;
+  y: number;
+  halfW: number;
+}
+
+/**
+ * Strokes and fills a single contiguous variable-width silk ribbon segment
+ * with subtle dark over/under weave casing so voice crossings read with depth.
+ */
+function drawLoomRibbonRun(
+  ctx: CanvasRenderingContext2D,
+  samples: readonly LoomRibbonSample[],
+  color: string,
+  fillAlpha: number,
+  coreAlpha: number,
+  coreWidth: number,
+  withCasing: boolean,
+): void {
+  if (samples.length < 2) {
+    return;
+  }
+
+  // Variable-width translucent silk body polygon.
+  ctx.fillStyle = colorWithAlpha(color, fillAlpha);
+  ctx.beginPath();
+  ctx.moveTo(samples[0].x, samples[0].y - samples[0].halfW);
+  for (let i = 1; i < samples.length; i += 1) {
+    const prev = samples[i - 1];
+    const cur = samples[i];
+    const mx = (prev.x + cur.x) * 0.5;
+    const my = (prev.y - prev.halfW + (cur.y - cur.halfW)) * 0.5;
+    ctx.quadraticCurveTo(prev.x, prev.y - prev.halfW, mx, my);
+  }
+  const last = samples[samples.length - 1];
+  ctx.lineTo(last.x, last.y - last.halfW);
+  ctx.lineTo(last.x, last.y + last.halfW);
+  for (let i = samples.length - 2; i >= 0; i -= 1) {
+    const next = samples[i + 1];
+    const cur = samples[i];
+    const mx = (next.x + cur.x) * 0.5;
+    const my = (next.y + next.halfW + (cur.y + cur.halfW)) * 0.5;
+    ctx.quadraticCurveTo(next.x, next.y + next.halfW, mx, my);
+  }
+  ctx.lineTo(samples[0].x, samples[0].y + samples[0].halfW);
+  if (typeof ctx.closePath === "function") {
+    ctx.closePath();
+  }
+  ctx.fill();
+
+  const traceCenterline = () => {
+    ctx.beginPath();
+    ctx.moveTo(samples[0].x, samples[0].y);
+    for (let i = 1; i < samples.length; i += 1) {
+      const prev = samples[i - 1];
+      const cur = samples[i];
+      ctx.quadraticCurveTo(
+        prev.x,
+        prev.y,
+        (prev.x + cur.x) * 0.5,
+        (prev.y + cur.y) * 0.5,
+      );
+    }
+    ctx.lineTo(last.x, last.y);
+    ctx.stroke();
+  };
+
+  // Dark weave shadow casing makes pitch crossings clearly read as over/under.
+  if (withCasing) {
+    ctx.strokeStyle = "rgba(6, 10, 18, 0.5)";
+    ctx.lineWidth = coreWidth + 2.2;
+    traceCenterline();
+  }
+
+  // Luminous silk core filament.
+  ctx.strokeStyle = colorWithAlpha(color, coreAlpha);
+  ctx.lineWidth = coreWidth;
+  traceCenterline();
+}
+
+/**
+ * Renders the static Counterpoint Loom pitch-register warp grid and all
+ * voice silk ribbons with shuttle-jump stitch arcs.
+ */
+function drawCounterpointLoomBase(
   ctx: CanvasRenderingContext2D,
   state: AutocanonizerRenderState,
 ): void {
   if (state.beats.length === 0 || state.width <= 0 || state.height <= 0) {
     return;
   }
-  const bounds = computeEchoMatrixBounds(state);
-  const mainCount = state.beats.length;
-  const yBeats =
-    state.isDual && !state.quadMode && state.otherBeats.length > 0
-      ? state.otherBeats
-      : state.beats;
-  const yCount = yBeats.length;
+  const bounds = computeLoomBounds(state);
+  const totalBeats = state.beats.length;
+  const mainDur = Math.max(0.001, state.trackDuration);
+  const mainContours = computeLoomContours(state.beats);
+  const otherContours =
+    state.otherBeats.length > 0 ? computeLoomContours(state.otherBeats) : [];
 
   ctx.save();
 
-  // Dark matrix panel backdrop.
-  ctx.fillStyle = "rgba(8, 12, 22, 0.58)";
-  ctx.fillRect(bounds.left, bounds.top, bounds.width, bounds.height);
+  // Alternating vertical section cloth bands.
+  for (let s = 0; s < state.sections.length; s += 1) {
+    const sec = state.sections[s];
+    const x1 = bounds.left + (sec.start / mainDur) * bounds.width;
+    const x2 =
+      bounds.left + ((sec.start + sec.duration) / mainDur) * bounds.width;
+    ctx.fillStyle =
+      s % 2 === 0
+        ? "rgba(255, 255, 255, 0.02)"
+        : "rgba(255, 255, 255, 0.045)";
+    ctx.fillRect(x1, bounds.top, Math.max(1, x2 - x1), bounds.height);
+  }
 
-  // Downsampled section & loudness self-similarity heatmap backdrop.
-  const gridN = Math.min(48, Math.max(12, Math.min(mainCount, yCount)));
-  const cellW = bounds.width / gridN;
-  const cellH = bounds.height / gridN;
-  for (let gx = 0; gx < gridN; gx += 1) {
-    const bx =
-      state.beats[Math.min(mainCount - 1, Math.floor((gx / gridN) * mainCount))];
-    if (!bx) continue;
-    for (let gy = 0; gy < gridN; gy += 1) {
-      const by =
-        yBeats[Math.min(yCount - 1, Math.floor((gy / gridN) * yCount))];
-      if (!by) continue;
-      const volDiff = Math.abs(bx.median_volume - by.median_volume);
-      const sameSection = !state.isDual && bx.section === by.section;
-      const sim = clamp((sameSection ? 0.55 : 0.25) * (1 - volDiff), 0, 0.65);
-      if (sim < 0.14) continue;
-      ctx.fillStyle = sameSection
-        ? sectionHueColor(bx.section, sim * 0.26)
-        : `rgba(120, 165, 255, ${(sim * 0.18).toFixed(3)})`;
-      ctx.fillRect(
-        bounds.left + gx * cellW,
-        bounds.bottom - (gy + 1) * cellH,
-        cellW + 0.5,
-        cellH + 0.5,
-      );
+  // Horizontal warp threads representing harmonic pitch register bands.
+  const warpTicks: ReadonlyArray<{ frac: number; label: string }> = [
+    { frac: 0.9, label: "High ↑" },
+    { frac: 0.7, label: "Upper" },
+    { frac: 0.5, label: "Mid" },
+    { frac: 0.3, label: "Lower" },
+    { frac: 0.1, label: "Low ↓" },
+  ];
+  for (const tick of warpTicks) {
+    const y = getLoomY(bounds, tick.frac);
+    ctx.strokeStyle =
+      tick.frac === 0.5
+        ? "rgba(255, 255, 255, 0.12)"
+        : "rgba(255, 255, 255, 0.06)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(bounds.left, y);
+    ctx.lineTo(bounds.right, y);
+    ctx.stroke();
+
+    if (typeof ctx.fillText === "function") {
+      ctx.font = "500 10px system-ui, sans-serif";
+      ctx.fillStyle = "rgba(200, 214, 235, 0.62)";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(tick.label, bounds.left - 8, y);
     }
   }
 
-  // Border & main unison diagonal (y = x).
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+  // Draw voice ribbons from background branches forward so Blue weaves on top.
+  const maxHalfW = state.voices.length >= 6 ? 5.5 : 8.5;
+  const minHalfW = state.voices.length >= 6 ? 1.2 : 1.7;
+
+  for (let vIdx = state.voices.length - 1; vIdx >= 0; vIdx -= 1) {
+    const voice = state.voices[vIdx];
+    const contours = voice.sourceIndex === 1 ? otherContours : mainContours;
+    if (contours.length === 0) continue;
+
+    let currentRun: LoomRibbonSample[] = [];
+    let prevWhich: number | null = null;
+    let prevPt: LoomRibbonSample | null = null;
+
+    const flushRun = () => {
+      if (currentRun.length >= 2) {
+        drawLoomRibbonRun(
+          ctx,
+          currentRun,
+          voice.color,
+          voice.isMain ? 0.22 : 0.17,
+          voice.isMain ? 0.86 : 0.72,
+          voice.isMain ? 2.1 : 1.5,
+          true,
+        );
+      }
+      currentRun = [];
+    };
+
+    for (let i = 0; i < totalBeats; i += 1) {
+      const target = voice.targetAt(i);
+      if (!target) {
+        flushRun();
+        prevWhich = null;
+        prevPt = null;
+        continue;
+      }
+      const contour =
+        contours[clamp(target.which, 0, contours.length - 1)] ?? contours[0];
+      const vol = Math.pow(clamp(target.median_volume, 0, 1), 1.6);
+      const sample: LoomRibbonSample = {
+        x: getLoomX(bounds, i, totalBeats),
+        y: getLoomY(bounds, contour.register),
+        halfW: minHalfW + vol * (maxHalfW - minHalfW),
+      };
+
+      const isJump =
+        !voice.isMain &&
+        prevWhich !== null &&
+        target.which !== prevWhich + 1;
+      if (isJump) {
+        flushRun();
+        // Delicate dashed shuttle-jump stitch linking cut to new melodic entry.
+        if (prevPt) {
+          ctx.save();
+          ctx.strokeStyle = colorWithAlpha(voice.color, 0.34);
+          ctx.lineWidth = 1.1;
+          if (typeof ctx.setLineDash === "function") {
+            ctx.setLineDash([3, 3]);
+          }
+          ctx.beginPath();
+          ctx.moveTo(prevPt.x, prevPt.y);
+          ctx.quadraticCurveTo(
+            (prevPt.x + sample.x) * 0.5,
+            Math.min(prevPt.y, sample.y) - 10,
+            sample.x,
+            sample.y,
+          );
+          ctx.stroke();
+          ctx.restore();
+
+          // Tiny shuttle knot diamond at the entry beat.
+          ctx.fillStyle = colorWithAlpha(voice.color, 0.65);
+          ctx.beginPath();
+          ctx.moveTo(sample.x, sample.y - 3);
+          ctx.lineTo(sample.x + 3, sample.y);
+          ctx.lineTo(sample.x, sample.y + 3);
+          ctx.lineTo(sample.x - 3, sample.y);
+          if (typeof ctx.closePath === "function") {
+            ctx.closePath();
+          }
+          ctx.fill();
+        }
+      }
+
+      currentRun.push(sample);
+      prevWhich = target.which;
+      prevPt = sample;
+    }
+    flushRun();
+  }
+
+  // Loom frame border, axis caption, and voice legend.
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.1)";
   ctx.lineWidth = 1;
   ctx.strokeRect(bounds.left, bounds.top, bounds.width, bounds.height);
 
-  ctx.save();
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
-  ctx.lineWidth = 1;
-  if (typeof ctx.setLineDash === "function") {
-    ctx.setLineDash([4, 4]);
-  }
-  ctx.beginPath();
-  ctx.moveTo(bounds.left, bounds.bottom);
-  ctx.lineTo(bounds.right, bounds.top);
-  ctx.stroke();
-  ctx.restore();
-
-  // Translucent canon voice diagonal traces across the matrix.
-  for (let vIdx = state.voices.length - 1; vIdx >= 0; vIdx -= 1) {
-    const voice = state.voices[vIdx];
-    const targetTotal = Math.max(1, voice.sourceBeats.length);
-    let prev: { x: number; y: number } | null = null;
-    let prevWhich: number | null = null;
-
-    for (let i = 0; i < mainCount; i += 1) {
-      const target = voice.targetAt(i);
-      if (!target) {
-        prev = null;
-        prevWhich = null;
-        continue;
-      }
-      const pt = getMatrixPoint(bounds, i, mainCount, target.which, targetTotal);
-      if (prev && prevWhich !== null) {
-        const isJump = !voice.isMain && target.which !== prevWhich + 1;
-        if (isJump) {
-          ctx.save();
-          ctx.strokeStyle = colorWithAlpha(voice.color, 0.24);
-          ctx.lineWidth = 1;
-          if (typeof ctx.setLineDash === "function") {
-            ctx.setLineDash([2, 3]);
-          }
-          ctx.beginPath();
-          ctx.moveTo(prev.x, prev.y);
-          ctx.lineTo(pt.x, pt.y);
-          ctx.stroke();
-          ctx.restore();
-        } else {
-          ctx.strokeStyle = colorWithAlpha(
-            voice.color,
-            voice.isMain ? 0.65 : 0.72,
-          );
-          ctx.lineWidth = voice.isMain ? 2 : 1.8;
-          ctx.beginPath();
-          ctx.moveTo(prev.x, prev.y);
-          ctx.lineTo(pt.x, pt.y);
-          ctx.stroke();
-        }
-      }
-      prev = pt;
-      prevWhich = target.which;
-    }
-  }
-
-  // Axis captions & legend.
   if (typeof ctx.fillText === "function") {
-    ctx.font = "500 10px system-ui, sans-serif";
-    ctx.fillStyle = "rgba(200, 214, 235, 0.65)";
-    ctx.textAlign = "center";
+    ctx.font = "600 10px system-ui, sans-serif";
+    ctx.fillStyle = "rgba(200, 214, 235, 0.55)";
+    ctx.textAlign = "right";
     ctx.textBaseline = "top";
-    ctx.fillText(
-      "Main Beat →",
-      bounds.left + bounds.width * 0.5,
-      bounds.bottom + 8,
-    );
+    ctx.fillText("Playback Timeline →", bounds.right, bounds.bottom + 8);
   }
-  drawVoiceLegend(ctx, state.voices, 18, 18, Math.max(120, state.width - 36));
+  drawVoiceLegend(ctx, state.voices, bounds.left, 18, bounds.width);
 
   ctx.restore();
 }
 
-function drawEchoMatrixOverlay(
+/**
+ * Renders the live Counterpoint Loom shuttle reed bar, glowing recent weave
+ * trails, harmonic convergence shimmers, and staggered pitch-class badges.
+ */
+function drawCounterpointLoomOverlay(
   ctx: CanvasRenderingContext2D,
   state: AutocanonizerRenderState,
 ): void {
   if (state.beats.length === 0 || state.currentIndex < 0) {
     return;
   }
-  const bounds = computeEchoMatrixBounds(state);
-  const mainCount = state.beats.length;
-  const diagPt = getMatrixPoint(
-    bounds,
-    state.currentIndex,
-    mainCount,
-    state.currentIndex,
-    mainCount,
-  );
+  const bounds = computeLoomBounds(state);
+  const totalBeats = state.beats.length;
+  const scanX = getLoomX(bounds, state.currentIndex, totalBeats);
+  const mainContours = computeLoomContours(state.beats);
+  const otherContours =
+    state.otherBeats.length > 0 ? computeLoomContours(state.otherBeats) : [];
 
   ctx.save();
 
-  // Live scan column at current main beat + horizontal reference through main diagonal.
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
-  ctx.lineWidth = 1.2;
+  // Vertical live loom shuttle reed bar.
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.32)";
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(diagPt.x, bounds.top);
-  ctx.lineTo(diagPt.x, bounds.bottom);
+  ctx.moveTo(scanX, bounds.top);
+  ctx.lineTo(scanX, bounds.bottom);
   ctx.stroke();
 
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(bounds.left, diagPt.y);
-  ctx.lineTo(bounds.right, diagPt.y);
-  ctx.stroke();
+  const trailLen = 22;
+  const maxHalfW = state.voices.length >= 6 ? 6.2 : 9.4;
+  const minHalfW = state.voices.length >= 6 ? 1.5 : 2.1;
 
-  const tailLen = 18;
+  const activeNodes: Array<{
+    x: number;
+    y: number;
+    color: string;
+    pitchClass: number | null;
+    label: string;
+    isMain: boolean;
+  }> = [];
+
   for (const voice of state.voices) {
-    const targetTotal = Math.max(1, voice.sourceBeats.length);
+    const contours = voice.sourceIndex === 1 ? otherContours : mainContours;
+    if (contours.length === 0) continue;
 
-    // Glowing diagonal comet tail leading up to the current beat.
+    // Brightly illuminate the recently woven ribbon tail behind the shuttle bar.
     if (!state.inFinishOut) {
-      const startTail = Math.max(0, state.currentIndex - tailLen);
-      let prev: { x: number; y: number } | null = null;
+      const startTrail = Math.max(0, state.currentIndex - trailLen);
+      let run: LoomRibbonSample[] = [];
       let prevWhich: number | null = null;
-      for (let i = startTail; i <= state.currentIndex; i += 1) {
+
+      const flushGlowRun = () => {
+        if (run.length >= 2) {
+          drawLoomRibbonRun(
+            ctx,
+            run,
+            voice.color,
+            0.34,
+            0.96,
+            voice.isMain ? 3.2 : 2.5,
+            false,
+          );
+        }
+        run = [];
+      };
+
+      for (let i = startTrail; i <= state.currentIndex; i += 1) {
         const target = voice.targetAt(i);
         if (!target) {
-          prev = null;
+          flushGlowRun();
           prevWhich = null;
           continue;
         }
-        const pt = getMatrixPoint(
-          bounds,
-          i,
-          mainCount,
-          target.which,
-          targetTotal,
-        );
         if (
-          prev &&
+          !voice.isMain &&
           prevWhich !== null &&
-          (voice.isMain || target.which === prevWhich + 1)
+          target.which !== prevWhich + 1
         ) {
-          const frac =
-            (i - startTail) / Math.max(1, state.currentIndex - startTail);
-          ctx.strokeStyle = colorWithAlpha(voice.color, 0.2 + frac * 0.78);
-          ctx.lineWidth = 3.2;
-          ctx.beginPath();
-          ctx.moveTo(prev.x, prev.y);
-          ctx.lineTo(pt.x, pt.y);
-          ctx.stroke();
+          flushGlowRun();
         }
-        prev = pt;
+        const contour =
+          contours[clamp(target.which, 0, contours.length - 1)] ?? contours[0];
+        const vol = Math.pow(clamp(target.median_volume, 0, 1), 1.6);
+        run.push({
+          x: getLoomX(bounds, i, totalBeats),
+          y: getLoomY(bounds, contour.register),
+          halfW: minHalfW + vol * (maxHalfW - minHalfW),
+        });
         prevWhich = target.which;
       }
+      flushGlowRun();
     }
 
     if (voice.activeBeatIndex !== null) {
-      const pt = getMatrixPoint(
-        bounds,
-        state.currentIndex,
-        mainCount,
-        voice.activeBeatIndex,
-        targetTotal,
-      );
+      const contour =
+        contours[clamp(voice.activeBeatIndex, 0, contours.length - 1)] ??
+        contours[0];
+      const y = getLoomY(bounds, contour.register);
+      const noteName =
+        contour.pitchClass !== null
+          ? LOOM_PITCH_NAMES[contour.pitchClass]
+          : null;
+      const activeBeat = voice.sourceBeats[voice.activeBeatIndex];
+      const label = noteName
+        ? `${voice.shortLabel} · ${noteName}`
+        : activeBeat
+          ? formatTimeLabel(activeBeat.start)
+          : voice.shortLabel;
+      activeNodes.push({
+        x: scanX,
+        y,
+        color: voice.color,
+        pitchClass: contour.pitchClass,
+        label,
+        isMain: voice.isMain,
+      });
+    }
+  }
 
-      // Dashed offset connector back to the main diagonal so canon lag/lead stands out.
-      if (!voice.isMain) {
-        ctx.save();
-        ctx.strokeStyle = colorWithAlpha(voice.color, 0.45);
-        ctx.lineWidth = 1.2;
-        if (typeof ctx.setLineDash === "function") {
-          ctx.setLineDash([3, 3]);
-        }
+  // Luminous vertical chord thread linking all active voices on the shuttle bar.
+  if (activeNodes.length >= 2) {
+    const minY = Math.min(...activeNodes.map((n) => n.y));
+    const maxY = Math.max(...activeNodes.map((n) => n.y));
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(scanX, minY);
+    ctx.lineTo(scanX, maxY);
+    ctx.stroke();
+
+    // Harmonic convergence shimmers when two active voices share chroma or cross tightly.
+    for (let i = 0; i < activeNodes.length; i += 1) {
+      for (let j = i + 1; j < activeNodes.length; j += 1) {
+        const a = activeNodes[i];
+        const b = activeNodes[j];
+        const sameChroma =
+          a.pitchClass !== null && a.pitchClass === b.pitchClass;
+        const tightCrossing = Math.abs(a.y - b.y) <= 14;
+        if (!sameChroma && !tightCrossing) continue;
+        const midY = (a.y + b.y) * 0.5;
+        ctx.fillStyle = "rgba(255, 244, 198, 0.24)";
         ctx.beginPath();
-        ctx.moveTo(diagPt.x, diagPt.y);
-        ctx.lineTo(pt.x, pt.y);
+        ctx.arc(scanX, midY, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255, 246, 210, 0.78)";
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(scanX, midY - 6);
+        ctx.lineTo(scanX + 6, midY);
+        ctx.lineTo(scanX, midY + 6);
+        ctx.lineTo(scanX - 6, midY);
+        if (typeof ctx.closePath === "function") {
+          ctx.closePath();
+        }
         ctx.stroke();
-        ctx.restore();
       }
+    }
+  }
 
-      ctx.fillStyle = colorWithAlpha(voice.color, 0.3);
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, 9.5, 0, Math.PI * 2);
-      ctx.fill();
+  // Sort active nodes vertically to stagger pitch labels cleanly without collisions.
+  const sortedNodes = [...activeNodes].sort((a, b) => a.y - b.y);
+  const drawLeft = scanX > bounds.right - 92;
+  let lastLabelY = Number.NEGATIVE_INFINITY;
 
-      ctx.fillStyle = voice.color;
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, 5, 0, Math.PI * 2);
-      ctx.fill();
+  for (const node of sortedNodes) {
+    ctx.fillStyle = colorWithAlpha(node.color, 0.3);
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, node.isMain ? 11 : 9, 0, Math.PI * 2);
+    ctx.fill();
 
-      ctx.fillStyle = "#ffffff";
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, 2.1, 0, Math.PI * 2);
-      ctx.fill();
+    ctx.fillStyle = node.color;
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, node.isMain ? 5.8 : 4.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, 2.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (typeof ctx.fillText === "function") {
+      const labelY = clamp(
+        Math.max(node.y, lastLabelY + 13),
+        bounds.top + 8,
+        bounds.bottom - 8,
+      );
+      lastLabelY = labelY;
+      ctx.font = "600 10px system-ui, sans-serif";
+      ctx.textAlign = drawLeft ? "right" : "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = colorWithAlpha(node.color, 0.95);
+      ctx.fillText(node.label, drawLeft ? node.x - 10 : node.x + 10, labelY);
     }
   }
 
   ctx.restore();
 }
 
-function hitTestEchoMatrix(
+/**
+ * Resolves a click on the Counterpoint Loom linearly to the target main beat.
+ */
+function hitTestCounterpointLoom(
   wx: number,
   wy: number,
   state: AutocanonizerRenderState,
@@ -1562,10 +2376,10 @@ function hitTestEchoMatrix(
   if (state.beats.length === 0) {
     return null;
   }
-  const bounds = computeEchoMatrixBounds(state);
+  const bounds = computeLoomBounds(state);
   if (
-    wx < bounds.left - 12 ||
-    wx > bounds.right + 12 ||
+    wx < bounds.left - 16 ||
+    wx > bounds.right + 16 ||
     wy < bounds.top - 12 ||
     wy > bounds.bottom + 12
   ) {
@@ -1576,11 +2390,1121 @@ function hitTestEchoMatrix(
 }
 
 // ============================================================================
+// 6. Harmony Mandala (Circle-of-Fifths 12-spoke chroma radar)
+// ============================================================================
+
+const CIRCLE_OF_FIFTHS_ORDER = [0, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10, 5] as const;
+
+interface MandalaGeometry {
+  cx: number;
+  cy: number;
+  outerR: number;
+  innerR: number;
+}
+
+function computeMandalaGeometry(
+  state: AutocanonizerRenderState,
+): MandalaGeometry | null {
+  if (state.width <= 0 || state.height <= 0 || state.beats.length === 0) {
+    return null;
+  }
+  const cx = state.width * 0.5;
+  const cy = state.height * 0.53;
+  const outerR = Math.max(
+    44,
+    Math.min(state.width * 0.36, state.height * 0.39),
+  );
+  return {
+    cx,
+    cy,
+    outerR,
+    innerR: Math.max(18, outerR * 0.24),
+  };
+}
+
+/**
+ * Extracts a normalized 12-bin chroma vector (`0..1` per pitch class `C..B`)
+ * from a beat's segments, falling back to a clean synthetic triad when segment
+ * pitch arrays are absent.
+ */
+function extractBeatChromaVector(beat: CanonizerBeat): number[] {
+  const chroma = new Array<number>(12).fill(0);
+  const segs =
+    Array.isArray(beat.overlappingSegments) &&
+    beat.overlappingSegments.length > 0
+      ? beat.overlappingSegments
+      : beat.oseg
+        ? [beat.oseg]
+        : [];
+  let maxVal = 0;
+
+  if (segs.length > 0) {
+    for (const seg of segs) {
+      if (Array.isArray(seg.pitches) && seg.pitches.length >= 12) {
+        for (let p = 0; p < 12; p += 1) {
+          chroma[p] += Math.max(0, Number(seg.pitches[p]) || 0);
+        }
+      }
+    }
+    for (let p = 0; p < 12; p += 1) {
+      if (chroma[p] > maxVal) maxVal = chroma[p];
+    }
+  }
+
+  if (maxVal > 1e-4) {
+    for (let p = 0; p < 12; p += 1) {
+      chroma[p] = clamp(chroma[p] / maxVal, 0, 1);
+    }
+    return chroma;
+  }
+
+  // Deterministic triad fallback when beats lack segment chroma data.
+  const root = (beat.section * 5 + beat.which * 2) % 12;
+  const vol = clamp(beat.median_volume, 0.25, 1);
+  chroma[root] = vol;
+  chroma[(root + 4) % 12] = vol * 0.72;
+  chroma[(root + 7) % 12] = vol * 0.85;
+  return chroma;
+}
+
+/**
+ * Computes cosine similarity (`0..1`) between two 12-bin chroma vectors.
+ */
+function chromaCosineSimilarity(a: readonly number[], b: readonly number[]): number {
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < 12; i += 1) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  const denom = Math.sqrt(normA * normB);
+  return denom > 1e-5 ? clamp(dot / denom, 0, 1) : 0;
+}
+
+/**
+ * Renders the static Circle-of-Fifths radar grid, pitch-class labels, and a
+ * faint track-wide average harmonic footprint.
+ */
+function drawHarmonyMandalaBase(
+  ctx: CanvasRenderingContext2D,
+  state: AutocanonizerRenderState,
+): void {
+  const geo = computeMandalaGeometry(state);
+  if (!geo) {
+    return;
+  }
+  const { cx, cy, outerR, innerR } = geo;
+
+  ctx.save();
+
+  // Concentric radar rings.
+  ctx.fillStyle = "rgba(8, 12, 22, 0.45)";
+  ctx.beginPath();
+  ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+  ctx.fill();
+
+  for (const frac of [0.25, 0.5, 0.75, 1]) {
+    const r = innerR + (outerR - innerR) * frac;
+    ctx.strokeStyle =
+      frac === 1 ? "rgba(255, 255, 255, 0.18)" : "rgba(255, 255, 255, 0.08)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // 12 radial spokes arranged in Circle-of-Fifths order.
+  for (let spoke = 0; spoke < 12; spoke += 1) {
+    const angle = -Math.PI / 2 + (spoke / 12) * Math.PI * 2;
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.09)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx + cosA * innerR, cy + sinA * innerR);
+    ctx.lineTo(cx + cosA * outerR, cy + sinA * outerR);
+    ctx.stroke();
+
+    if (typeof ctx.fillText === "function") {
+      const pitchIdx = CIRCLE_OF_FIFTHS_ORDER[spoke];
+      const labelR = outerR + 14;
+      ctx.font = "600 10.5px system-ui, sans-serif";
+      ctx.fillStyle = "rgba(210, 224, 246, 0.72)";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(
+        LOOM_PITCH_NAMES[pitchIdx],
+        cx + cosA * labelR,
+        cy + sinA * labelR,
+      );
+    }
+  }
+
+  // Song-wide average chroma footprint ghost polygon.
+  const avgChroma = new Array<number>(12).fill(0);
+  const sampleStep = Math.max(1, Math.floor(state.beats.length / 120));
+  let sampleCount = 0;
+  for (let i = 0; i < state.beats.length; i += sampleStep) {
+    const vec = extractBeatChromaVector(state.beats[i]);
+    for (let p = 0; p < 12; p += 1) {
+      avgChroma[p] += vec[p];
+    }
+    sampleCount += 1;
+  }
+  if (sampleCount > 0) {
+    let maxAvg = 0;
+    for (let p = 0; p < 12; p += 1) {
+      avgChroma[p] /= sampleCount;
+      if (avgChroma[p] > maxAvg) maxAvg = avgChroma[p];
+    }
+    if (maxAvg > 1e-4) {
+      ctx.fillStyle = "rgba(170, 206, 255, 0.08)";
+      ctx.strokeStyle = "rgba(170, 206, 255, 0.18)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let spoke = 0; spoke < 12; spoke += 1) {
+        const pitchIdx = CIRCLE_OF_FIFTHS_ORDER[spoke];
+        const angle = -Math.PI / 2 + (spoke / 12) * Math.PI * 2;
+        const r = innerR + (avgChroma[pitchIdx] / maxAvg) * (outerR - innerR) * 0.85;
+        const px = cx + Math.cos(angle) * r;
+        const py = cy + Math.sin(angle) * r;
+        if (spoke === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      if (typeof ctx.closePath === "function") {
+        ctx.closePath();
+      }
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  drawVoiceLegend(ctx, state.voices, 18, 20, Math.max(120, state.width * 0.34));
+  ctx.restore();
+}
+
+/**
+ * Renders live per-voice chroma polygons, white-gold consonance petals where
+ * active voices lock onto shared pitch classes, and a center harmony readout.
+ */
+function drawHarmonyMandalaOverlay(
+  ctx: CanvasRenderingContext2D,
+  state: AutocanonizerRenderState,
+): void {
+  const geo = computeMandalaGeometry(state);
+  if (!geo || state.currentIndex < 0) {
+    return;
+  }
+  const { cx, cy, outerR, innerR } = geo;
+  const spanR = outerR - innerR;
+
+  ctx.save();
+
+  const activeProfiles: Array<{
+    voice: AutocanonizerVoiceDescriptor;
+    chroma: number[];
+    dominantSpoke: number;
+    dominantPitch: number;
+  }> = [];
+
+  for (const voice of state.voices) {
+    if (voice.activeBeatIndex === null) continue;
+    const beat = voice.sourceBeats[voice.activeBeatIndex];
+    if (!beat) continue;
+    const chroma = extractBeatChromaVector(beat);
+    let dominantPitch = 0;
+    let bestVal = -1;
+    for (let p = 0; p < 12; p += 1) {
+      if (chroma[p] > bestVal) {
+        bestVal = chroma[p];
+        dominantPitch = p;
+      }
+    }
+    const dominantSpoke = CIRCLE_OF_FIFTHS_ORDER.indexOf(
+      dominantPitch as (typeof CIRCLE_OF_FIFTHS_ORDER)[number],
+    );
+    activeProfiles.push({
+      voice,
+      chroma,
+      dominantSpoke: dominantSpoke >= 0 ? dominantSpoke : 0,
+      dominantPitch,
+    });
+  }
+
+  // Draw secondary polygons first so Blue's harmonic contour remains crisp on top.
+  const orderedProfiles = [...activeProfiles].reverse();
+  for (const entry of orderedProfiles) {
+    const fillAlpha = activeProfiles.length >= 5 ? 0.12 : 0.18;
+    ctx.fillStyle = colorWithAlpha(entry.voice.color, fillAlpha);
+    ctx.strokeStyle = colorWithAlpha(
+      entry.voice.color,
+      entry.voice.isMain ? 0.94 : 0.78,
+    );
+    ctx.lineWidth = entry.voice.isMain ? 2.4 : 1.7;
+    ctx.beginPath();
+    for (let spoke = 0; spoke < 12; spoke += 1) {
+      const pitchIdx = CIRCLE_OF_FIFTHS_ORDER[spoke];
+      const angle = -Math.PI / 2 + (spoke / 12) * Math.PI * 2;
+      const r = innerR + entry.chroma[pitchIdx] * spanR;
+      const px = cx + Math.cos(angle) * r;
+      const py = cy + Math.sin(angle) * r;
+      if (spoke === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    if (typeof ctx.closePath === "function") {
+      ctx.closePath();
+    }
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Highlight shared harmonic lock spokes where 2+ voices strongly reinforce a pitch.
+  if (activeProfiles.length >= 2) {
+    const overlapSpokes: number[] = [];
+    for (let spoke = 0; spoke < 12; spoke += 1) {
+      const pitchIdx = CIRCLE_OF_FIFTHS_ORDER[spoke];
+      const energies = activeProfiles
+        .map((p) => p.chroma[pitchIdx])
+        .sort((a, b) => b - a);
+      const secondStrongest = energies[1] ?? 0;
+      overlapSpokes.push(secondStrongest);
+      if (secondStrongest >= 0.45) {
+        const angle = -Math.PI / 2 + (spoke / 12) * Math.PI * 2;
+        const r = innerR + secondStrongest * spanR;
+        const x1 = cx + Math.cos(angle) * innerR;
+        const y1 = cy + Math.sin(angle) * innerR;
+        const x2 = cx + Math.cos(angle) * r;
+        const y2 = cy + Math.sin(angle) * r;
+        ctx.strokeStyle = `rgba(255, 248, 214, ${(0.28 + secondStrongest * 0.62).toFixed(3)})`;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      }
+    }
+
+    // Translucent white-gold consonance inner polygon showing shared harmonic mass.
+    ctx.fillStyle = "rgba(255, 250, 224, 0.16)";
+    ctx.beginPath();
+    for (let spoke = 0; spoke < 12; spoke += 1) {
+      const angle = -Math.PI / 2 + (spoke / 12) * Math.PI * 2;
+      const r = innerR + overlapSpokes[spoke] * spanR;
+      const px = cx + Math.cos(angle) * r;
+      const py = cy + Math.sin(angle) * r;
+      if (spoke === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    if (typeof ctx.closePath === "function") {
+      ctx.closePath();
+    }
+    ctx.fill();
+  }
+
+  // Peak-pitch glowing orbs on each active voice's strongest spoke.
+  for (const entry of activeProfiles) {
+    const angle = -Math.PI / 2 + (entry.dominantSpoke / 12) * Math.PI * 2;
+    const r = innerR + entry.chroma[entry.dominantPitch] * spanR;
+    const px = cx + Math.cos(angle) * r;
+    const py = cy + Math.sin(angle) * r;
+
+    ctx.fillStyle = colorWithAlpha(entry.voice.color, 0.3);
+    ctx.beginPath();
+    ctx.arc(px, py, 9.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = entry.voice.color;
+    ctx.beginPath();
+    ctx.arc(px, py, 4.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(px, py, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Center hub consonance score and dominant pitch readout.
+  ctx.fillStyle = "rgba(10, 14, 24, 0.9)";
+  ctx.beginPath();
+  ctx.arc(cx, cy, innerR - 1, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (typeof ctx.fillText === "function" && innerR >= 20) {
+    const mainProfile = activeProfiles.find((p) => p.voice.isMain) ?? activeProfiles[0];
+    const others = activeProfiles.filter((p) => p !== mainProfile);
+    let syncPct: number | null = null;
+    if (mainProfile && others.length > 0) {
+      let sum = 0;
+      for (const other of others) {
+        sum += chromaCosineSimilarity(mainProfile.chroma, other.chroma);
+      }
+      syncPct = Math.round((sum / others.length) * 100);
+    }
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgba(240, 246, 255, 0.92)";
+    ctx.font = "700 12px system-ui, sans-serif";
+    ctx.fillText(
+      mainProfile ? LOOM_PITCH_NAMES[mainProfile.dominantPitch] : "—",
+      cx,
+      cy - 5,
+    );
+    ctx.fillStyle = "rgba(186, 206, 236, 0.76)";
+    ctx.font = "600 9.5px system-ui, sans-serif";
+    ctx.fillText(
+      syncPct !== null ? `${syncPct}% SYNC` : `${activeProfiles.length} ACTIVE`,
+      cx,
+      cy + 8,
+    );
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Resolves a click on the Harmony Mandala wheel by clock angle to the main beat.
+ */
+function hitTestHarmonyMandala(
+  wx: number,
+  wy: number,
+  state: AutocanonizerRenderState,
+): number | null {
+  const geo = computeMandalaGeometry(state);
+  if (!geo || state.beats.length === 0) {
+    return null;
+  }
+  const dist = Math.hypot(wx - geo.cx, wy - geo.cy);
+  if (dist < 8 || dist > geo.outerR + 30) {
+    return null;
+  }
+  let angle = Math.atan2(wy - geo.cy, wx - geo.cx) + Math.PI / 2;
+  if (angle < 0) angle += Math.PI * 2;
+  const targetTime = clamp(
+    (angle / (Math.PI * 2)) * Math.max(0.001, state.trackDuration),
+    0,
+    state.trackDuration,
+  );
+  return findBeatIndexByTime(state.beats, targetTime);
+}
+
+// ============================================================================
+// 7. Stereo Soundstage (Spatial concert stage driven by live pan, gain & offset)
+// ============================================================================
+
+interface SoundstageGeometry {
+  cx: number;
+  listenerY: number;
+  minR: number;
+  maxR: number;
+  maxSpreadAngle: number;
+  maxAbsOffsetSec: number;
+}
+
+function computeSoundstageGeometry(
+  state: AutocanonizerRenderState,
+): SoundstageGeometry | null {
+  if (state.width <= 0 || state.height <= 0 || state.beats.length === 0) {
+    return null;
+  }
+  const cx = state.width * 0.5;
+  const listenerY = state.height - 34;
+  const maxR = Math.max(
+    56,
+    Math.min(state.width * 0.44, state.height - 78),
+  );
+  const minR = Math.max(28, maxR * 0.24);
+
+  let maxAbs = 10;
+  for (const voice of state.voices) {
+    if (voice.isMain) continue;
+    const step = Math.max(1, Math.floor(state.beats.length / 80));
+    for (let i = 0; i < state.beats.length; i += step) {
+      const mb = state.beats[i];
+      const target = voice.targetAt(i);
+      if (!mb || !target) continue;
+      const absDelta = Math.abs(target.start - mb.start);
+      if (absDelta > maxAbs) maxAbs = absDelta;
+    }
+  }
+
+  return {
+    cx,
+    listenerY,
+    minR,
+    maxR,
+    maxSpreadAngle: (72 * Math.PI) / 180,
+    maxAbsOffsetSec: Math.max(10, Math.ceil(maxAbs / 10) * 10),
+  };
+}
+
+function formatPanBadge(pan: number): string {
+  const pct = Math.round(Math.abs(pan) * 100);
+  if (pct < 4) return "C";
+  return pan < 0 ? `L${pct}` : `R${pct}`;
+}
+
+/**
+ * Renders the semicircular Stereo Soundstage floor arcs, L/C/R stereo rays,
+ * and bottom-center listener marker.
+ */
+function drawStereoSoundstageBase(
+  ctx: CanvasRenderingContext2D,
+  state: AutocanonizerRenderState,
+): void {
+  const geo = computeSoundstageGeometry(state);
+  if (!geo) {
+    return;
+  }
+  const { cx, listenerY, minR, maxR, maxSpreadAngle } = geo;
+  const startAngle = -Math.PI / 2 - maxSpreadAngle;
+  const endAngle = -Math.PI / 2 + maxSpreadAngle;
+
+  ctx.save();
+
+  // Semicircular concert stage floor fill.
+  ctx.fillStyle = "rgba(8, 13, 24, 0.5)";
+  ctx.beginPath();
+  ctx.moveTo(cx, listenerY);
+  ctx.arc(cx, listenerY, maxR, startAngle, endAngle);
+  if (typeof ctx.closePath === "function") {
+    ctx.closePath();
+  }
+  ctx.fill();
+
+  // Concentric acoustic depth rings (foreground -> deep stage).
+  for (const frac of [0, 0.33, 0.66, 1]) {
+    const r = minR + (maxR - minR) * frac;
+    ctx.strokeStyle =
+      frac === 1 ? "rgba(255, 255, 255, 0.18)" : "rgba(255, 255, 255, 0.08)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, listenerY, r, startAngle, endAngle);
+    ctx.stroke();
+  }
+
+  // Stereo pan angle rays (L, L50, C, R50, R).
+  const raySpecs: ReadonlyArray<{ pan: number; label: string }> = [
+    { pan: -1, label: "L" },
+    { pan: -0.5, label: "L50" },
+    { pan: 0, label: "C" },
+    { pan: 0.5, label: "R50" },
+    { pan: 1, label: "R" },
+  ];
+  for (const spec of raySpecs) {
+    const angle = -Math.PI / 2 + spec.pan * maxSpreadAngle;
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    ctx.strokeStyle =
+      spec.pan === 0
+        ? "rgba(255, 255, 255, 0.14)"
+        : "rgba(255, 255, 255, 0.07)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx + cosA * minR, listenerY + sinA * minR);
+    ctx.lineTo(cx + cosA * maxR, listenerY + sinA * maxR);
+    ctx.stroke();
+
+    if (typeof ctx.fillText === "function") {
+      const labelR = maxR + 13;
+      ctx.font = "600 10px system-ui, sans-serif";
+      ctx.fillStyle = "rgba(200, 216, 240, 0.68)";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(spec.label, cx + cosA * labelR, listenerY + sinA * labelR);
+    }
+  }
+
+  // Bottom-center listener head & headphone arc icon.
+  ctx.fillStyle = "rgba(200, 218, 245, 0.2)";
+  ctx.beginPath();
+  ctx.arc(cx, listenerY, 10, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(220, 234, 255, 0.72)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(cx, listenerY, 14, -Math.PI * 0.85, -Math.PI * 0.15);
+  ctx.stroke();
+  if (typeof ctx.fillText === "function") {
+    ctx.font = "600 9.5px system-ui, sans-serif";
+    ctx.fillStyle = "rgba(190, 208, 236, 0.62)";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillText("LISTENER", cx, listenerY + 13);
+  }
+
+  drawVoiceLegend(ctx, state.voices, 18, 18, Math.max(120, state.width - 36));
+  ctx.restore();
+}
+
+/**
+ * Renders live spatial voice orbs on the Stereo Soundstage positioned by
+ * real stereo pan, mix gain, and canon time offset, with loudness ripples and
+ * unison beams.
+ */
+function drawStereoSoundstageOverlay(
+  ctx: CanvasRenderingContext2D,
+  state: AutocanonizerRenderState,
+): void {
+  const geo = computeSoundstageGeometry(state);
+  if (!geo) {
+    return;
+  }
+  const { cx, listenerY, minR, maxR, maxSpreadAngle, maxAbsOffsetSec } = geo;
+  const mainBeat =
+    state.currentIndex >= 0 ? state.beats[state.currentIndex] : undefined;
+  const mainTime = mainBeat?.start ?? 0;
+
+  ctx.save();
+
+  const placed: Array<{
+    voice: AutocanonizerVoiceDescriptor;
+    x: number;
+    y: number;
+    pan: number;
+    gain: number;
+    vol: number;
+    active: boolean;
+    inUnison: boolean;
+    offsetSec: number;
+  }> = [];
+
+  const totalVoices = Math.max(1, state.voices.length);
+  for (let vIdx = 0; vIdx < state.voices.length; vIdx += 1) {
+    const voice = state.voices[vIdx];
+    const pan = clamp(voice.pan ?? 0, -1, 1);
+    const gain = clamp(voice.gain ?? 1, 0, 2);
+    const activeBeat =
+      state.currentIndex >= 0 && voice.activeBeatIndex !== null
+        ? voice.sourceBeats[voice.activeBeatIndex]
+        : null;
+    const active = Boolean(activeBeat) && gain > 0;
+    const offsetSec =
+      activeBeat && !voice.isMain ? activeBeat.start - mainTime : 0;
+    const inUnison =
+      active &&
+      !voice.isMain &&
+      voice.sourceIndex === 0 &&
+      !state.inFinishOut &&
+      voice.activeBeatIndex === state.currentIndex;
+
+    // Gentle fan offset only when pan is dead-center so stacked mono voices stay distinguishable.
+    const centeredFan =
+      Math.abs(pan) < 0.03 && totalVoices > 1
+        ? ((vIdx / (totalVoices - 1)) - 0.5) * 0.24
+        : 0;
+    const effectivePan = clamp(pan + centeredFan, -1, 1);
+    const angle = -Math.PI / 2 + effectivePan * maxSpreadAngle;
+
+    // Depth: louder gain pulls forward; larger canon offset pushes deeper into the room.
+    const offsetNorm = voice.isMain
+      ? 0.08
+      : clamp(Math.abs(offsetSec) / maxAbsOffsetSec, 0.14, 0.94);
+    const gainPull = clamp((gain - 1) * 0.18, -0.15, 0.18);
+    const depthFrac = active
+      ? clamp(offsetNorm - gainPull, 0.08, 0.96)
+      : 0.96;
+    const r = minR + depthFrac * (maxR - minR);
+    const x = cx + Math.cos(angle) * r;
+    const y = listenerY + Math.sin(angle) * r;
+
+    placed.push({
+      voice,
+      x,
+      y,
+      pan,
+      gain,
+      vol: activeBeat ? clamp(activeBeat.median_volume, 0.1, 1) : 0.15,
+      active,
+      inUnison,
+      offsetSec,
+    });
+  }
+
+  const mainNode = placed.find((p) => p.voice.isMain && p.active);
+
+  // Sightline rays from listener and stereo tethers between Blue and active canon voices.
+  for (const node of placed) {
+    if (!node.active) continue;
+    ctx.strokeStyle = colorWithAlpha(
+      node.voice.color,
+      clamp(0.14 + node.gain * 0.14, 0.1, 0.42),
+    );
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(cx, listenerY);
+    ctx.lineTo(node.x, node.y);
+    ctx.stroke();
+
+    if (mainNode && node !== mainNode) {
+      ctx.strokeStyle = node.inUnison
+        ? "rgba(255, 248, 206, 0.82)"
+        : colorWithAlpha(node.voice.color, 0.36);
+      ctx.lineWidth = node.inUnison ? 2.4 : 1.3;
+      ctx.beginPath();
+      ctx.moveTo(mainNode.x, mainNode.y);
+      ctx.lineTo(node.x, node.y);
+      ctx.stroke();
+    }
+  }
+
+  // Pulsing wavefront ripples + glowing voice orbs + pan/offset tags.
+  for (const node of placed) {
+    const baseR = node.active
+      ? clamp(6 + node.vol * 7 * Math.sqrt(Math.max(0.25, node.gain)), 6, 17)
+      : 5;
+
+    if (node.active) {
+      // Two acoustic wavefront ripples scaling with live beat loudness.
+      for (const mult of [1.75, 2.5]) {
+        ctx.strokeStyle = colorWithAlpha(
+          node.voice.color,
+          mult < 2 ? 0.36 : 0.16,
+        );
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, baseR * mult, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    ctx.fillStyle = colorWithAlpha(
+      node.voice.color,
+      node.active ? 0.32 : 0.12,
+    );
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, baseR * 1.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = node.active
+      ? node.voice.color
+      : colorWithAlpha(node.voice.color, 0.35);
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, baseR, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (node.active) {
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, Math.max(2, baseR * 0.34), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (typeof ctx.fillText === "function") {
+      const panTag = formatPanBadge(node.pan);
+      const detail = !node.active
+        ? `${node.voice.shortLabel} · ${panTag}`
+        : node.voice.isMain
+          ? `${node.voice.shortLabel} · ${panTag}`
+          : `${node.voice.shortLabel} · ${panTag} (${formatSignedTimeDelta(node.offsetSec)})`;
+      ctx.font = "600 9.5px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillStyle = node.active
+        ? colorWithAlpha(node.voice.color, 0.96)
+        : "rgba(180, 196, 224, 0.45)";
+      ctx.fillText(detail, node.x, node.y - baseR - 5);
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Resolves a click on the Stereo Soundstage horizontally to a main beat.
+ */
+function hitTestStereoSoundstage(
+  wx: number,
+  wy: number,
+  state: AutocanonizerRenderState,
+): number | null {
+  const geo = computeSoundstageGeometry(state);
+  if (!geo || state.beats.length === 0) {
+    return null;
+  }
+  const stageLeft = geo.cx - geo.maxR;
+  const stageRight = geo.cx + geo.maxR;
+  if (
+    wx < stageLeft - 14 ||
+    wx > stageRight + 14 ||
+    wy < geo.listenerY - geo.maxR - 18 ||
+    wy > geo.listenerY + 18
+  ) {
+    return null;
+  }
+  const frac = clamp((wx - stageLeft) / Math.max(1, stageRight - stageLeft), 0, 1);
+  return Math.round(frac * (state.beats.length - 1));
+}
+
+// ============================================================================
+// 8. Piano Roll (Scrolling DAW chromatic score across 2–8 active voices)
+// ============================================================================
+
+const PIANO_ROLL_BEATS_BEHIND = 18;
+const PIANO_ROLL_BEATS_AHEAD = 30;
+const BLACK_KEY_PITCH_CLASSES: ReadonlySet<number> = new Set([1, 3, 6, 8, 10]);
+
+interface PianoRollBounds extends PlotBounds {
+  keyW: number;
+  rowH: number;
+  playheadX: number;
+  beatW: number;
+}
+
+function computePianoRollBounds(
+  state: AutocanonizerRenderState,
+): PianoRollBounds {
+  const keyW = 42;
+  const left = 16 + keyW;
+  const right = Math.max(left + 80, state.width - 18);
+  const top = 38;
+  const bottom = Math.max(top + 72, state.height - 22);
+  const width = right - left;
+  const height = bottom - top;
+  const totalWindow = PIANO_ROLL_BEATS_BEHIND + PIANO_ROLL_BEATS_AHEAD;
+  const beatW = width / totalWindow;
+  const playheadX = left + PIANO_ROLL_BEATS_BEHIND * beatW;
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    width,
+    height,
+    keyW,
+    rowH: height / 12,
+    playheadX,
+    beatW,
+  };
+}
+
+/**
+ * Extracts the top 1–2 dominant pitch classes (`0..11`) from a beat for Piano Roll rendering.
+ */
+function extractBeatTopNotes(beat: CanonizerBeat): number[] {
+  const chroma = extractBeatChromaVector(beat);
+  let bestIdx = 0;
+  let bestVal = -1;
+  let secondIdx = -1;
+  let secondVal = -1;
+  for (let p = 0; p < 12; p += 1) {
+    const v = chroma[p];
+    if (v > bestVal) {
+      secondVal = bestVal;
+      secondIdx = bestIdx;
+      bestVal = v;
+      bestIdx = p;
+    } else if (v > secondVal) {
+      secondVal = v;
+      secondIdx = p;
+    }
+  }
+  if (secondIdx >= 0 && secondVal >= bestVal * 0.76 && secondVal >= 0.55) {
+    return [bestIdx, secondIdx];
+  }
+  return [bestIdx];
+}
+
+/**
+ * Renders the static 12-row chromatic Piano Roll grid and left keyboard strip.
+ */
+function drawPianoRollBase(
+  ctx: CanvasRenderingContext2D,
+  state: AutocanonizerRenderState,
+): void {
+  if (state.beats.length === 0 || state.width <= 0 || state.height <= 0) {
+    return;
+  }
+  const bounds = computePianoRollBounds(state);
+  const keyLeft = bounds.left - bounds.keyW;
+
+  ctx.save();
+
+  for (let row = 0; row < 12; row += 1) {
+    // Row 0 at top = B (11), Row 11 at bottom = C (0).
+    const pitchClass = 11 - row;
+    const isBlack = BLACK_KEY_PITCH_CLASSES.has(pitchClass);
+    const y = bounds.top + row * bounds.rowH;
+
+    // Chromatic lane background shading.
+    ctx.fillStyle = isBlack
+      ? "rgba(8, 12, 22, 0.58)"
+      : "rgba(255, 255, 255, 0.032)";
+    ctx.fillRect(bounds.left, y, bounds.width, bounds.rowH);
+
+    // Subtle horizontal lane divider.
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.07)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(bounds.left, y);
+    ctx.lineTo(bounds.right, y);
+    ctx.stroke();
+
+    // Left piano keycap.
+    ctx.fillStyle = isBlack
+      ? "rgba(18, 22, 34, 0.95)"
+      : "rgba(220, 230, 245, 0.14)";
+    ctx.fillRect(keyLeft, y + 0.5, bounds.keyW - 2, Math.max(1, bounds.rowH - 1));
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+    ctx.lineWidth = 0.8;
+    ctx.strokeRect(
+      keyLeft,
+      y + 0.5,
+      bounds.keyW - 2,
+      Math.max(1, bounds.rowH - 1),
+    );
+
+    if (typeof ctx.fillText === "function" && bounds.rowH >= 10) {
+      ctx.font = isBlack
+        ? "600 9px system-ui, sans-serif"
+        : "700 9.5px system-ui, sans-serif";
+      ctx.fillStyle = isBlack
+        ? "rgba(185, 200, 225, 0.72)"
+        : "rgba(235, 244, 255, 0.86)";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(
+        LOOM_PITCH_NAMES[pitchClass],
+        bounds.left - 7,
+        y + bounds.rowH * 0.5,
+      );
+    }
+  }
+
+  // Outer roll border and voice legend.
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(bounds.left, bounds.top, bounds.width, bounds.height);
+  drawVoiceLegend(ctx, state.voices, keyLeft, 18, bounds.width + bounds.keyW);
+
+  ctx.restore();
+}
+
+/**
+ * Renders the scrolling polyphonic MIDI note bars, measure grid, active
+ * playhead bar, and illuminated piano keys.
+ */
+function drawPianoRollOverlay(
+  ctx: CanvasRenderingContext2D,
+  state: AutocanonizerRenderState,
+): void {
+  if (state.beats.length === 0) {
+    return;
+  }
+  const bounds = computePianoRollBounds(state);
+  const focusIndex = state.currentIndex >= 0 ? state.currentIndex : 0;
+  const startBeat = focusIndex - PIANO_ROLL_BEATS_BEHIND;
+  const endBeat = focusIndex + PIANO_ROLL_BEATS_AHEAD;
+  const voiceCount = Math.max(1, state.voices.length);
+
+  ctx.save();
+
+  // Scrolling beat & 4-beat bar gridlines.
+  for (let b = startBeat; b <= endBeat; b += 1) {
+    if (b < 0 || b >= state.beats.length) continue;
+    const x = bounds.playheadX + (b - focusIndex) * bounds.beatW;
+    const isBar = b % 4 === 0;
+    ctx.strokeStyle = isBar
+      ? "rgba(255, 255, 255, 0.14)"
+      : "rgba(255, 255, 255, 0.045)";
+    ctx.lineWidth = isBar ? 1.1 : 0.8;
+    ctx.beginPath();
+    ctx.moveTo(x, bounds.top);
+    ctx.lineTo(x, bounds.bottom);
+    ctx.stroke();
+  }
+
+  // Track which voices hit each piano key right at the playhead.
+  const activeKeyColors = new Map<number, string[]>();
+
+  // Draw voices from background branches forward so Blue stays prominent.
+  const subLaneH = Math.max(
+    3,
+    Math.min(bounds.rowH * 0.68, (bounds.rowH - 2) / Math.min(voiceCount, 4)),
+  );
+
+  for (let vIdx = state.voices.length - 1; vIdx >= 0; vIdx -= 1) {
+    const voice = state.voices[vIdx];
+    const laneSlot = vIdx % Math.min(voiceCount, 4);
+    const laneSpan = Math.max(0, bounds.rowH - subLaneH - 2);
+    const laneOffset =
+      Math.min(voiceCount, 4) <= 1
+        ? (bounds.rowH - subLaneH) * 0.5
+        : 1 + (laneSlot / (Math.min(voiceCount, 4) - 1)) * laneSpan;
+
+    // Collect note occurrences across the visible window and merge contiguous sustained notes.
+    const activeRuns = new Map<
+      number,
+      { startIdx: number; endIdx: number; lastTargetWhich: number; vol: number }
+    >();
+
+    const drawNoteBar = (
+      pitchClass: number,
+      runStart: number,
+      runEnd: number,
+      vol: number,
+    ) => {
+      const row = 11 - pitchClass;
+      const x1 = Math.max(
+        bounds.left,
+        bounds.playheadX + (runStart - focusIndex) * bounds.beatW,
+      );
+      const x2 = Math.min(
+        bounds.right,
+        bounds.playheadX + (runEnd + 1 - focusIndex) * bounds.beatW - 1.5,
+      );
+      if (x2 <= x1) return;
+
+      const y = bounds.top + row * bounds.rowH + laneOffset;
+      const isNow =
+        state.currentIndex >= 0 &&
+        runStart <= state.currentIndex &&
+        runEnd >= state.currentIndex;
+      const isPast = state.currentIndex >= 0 && runEnd < state.currentIndex;
+      const alpha = isNow ? 0.94 : isPast ? 0.42 : 0.68;
+
+      ctx.fillStyle = colorWithAlpha(
+        voice.color,
+        clamp(alpha * (0.65 + vol * 0.35), 0.25, 0.98),
+      );
+      ctx.fillRect(x1, y, x2 - x1, subLaneH);
+
+      if (isNow) {
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(x1, y, x2 - x1, subLaneH);
+      }
+    };
+
+    for (let b = Math.max(0, startBeat); b <= Math.min(state.beats.length - 1, endBeat); b += 1) {
+      const target =
+        state.inFinishOut && b === state.currentIndex
+          ? voice.activeBeatIndex !== null
+            ? voice.sourceBeats[voice.activeBeatIndex]
+            : null
+          : voice.targetAt(b);
+
+      const notes = target ? extractBeatTopNotes(target) : [];
+      const noteSet = new Set(notes);
+
+      // Flush any sustained notes that ended or were interrupted by a canon jump.
+      for (const [pc, run] of Array.from(activeRuns.entries())) {
+        const jumped =
+          target && !voice.isMain && target.which !== run.lastTargetWhich + 1;
+        if (!noteSet.has(pc) || jumped) {
+          drawNoteBar(pc, run.startIdx, run.endIdx, run.vol);
+          activeRuns.delete(pc);
+        }
+      }
+
+      if (target) {
+        const vol = clamp(target.median_volume, 0.2, 1);
+        for (const pc of notes) {
+          const existing = activeRuns.get(pc);
+          if (existing) {
+            existing.endIdx = b;
+            existing.lastTargetWhich = target.which;
+            existing.vol = Math.max(existing.vol, vol);
+          } else {
+            activeRuns.set(pc, {
+              startIdx: b,
+              endIdx: b,
+              lastTargetWhich: target.which,
+              vol,
+            });
+          }
+
+          if (b === state.currentIndex) {
+            const list = activeKeyColors.get(pc) ?? [];
+            list.push(voice.color);
+            activeKeyColors.set(pc, list);
+          }
+        }
+      }
+    }
+
+    for (const [pc, run] of activeRuns.entries()) {
+      drawNoteBar(pc, run.startIdx, run.endIdx, run.vol);
+    }
+  }
+
+  // Illuminate active piano keys on the left keyboard strip.
+  const keyLeft = bounds.left - bounds.keyW;
+  for (const [pc, colors] of activeKeyColors.entries()) {
+    const row = 11 - pc;
+    const y = bounds.top + row * bounds.rowH;
+    ctx.fillStyle = colorWithAlpha(colors[0], 0.42);
+    ctx.fillRect(keyLeft + 1, y + 1, bounds.keyW - 3, Math.max(1, bounds.rowH - 2));
+    for (let c = 0; c < Math.min(colors.length, 4); c += 1) {
+      ctx.fillStyle = colors[c];
+      ctx.beginPath();
+      ctx.arc(
+        keyLeft + 6 + c * 6,
+        y + bounds.rowH * 0.5,
+        2.4,
+        0,
+        Math.PI * 2,
+      );
+      ctx.fill();
+    }
+  }
+
+  // Glowing vertical live playhead bar.
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.78)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(bounds.playheadX, bounds.top);
+  ctx.lineTo(bounds.playheadX, bounds.bottom);
+  ctx.stroke();
+
+  if (typeof ctx.fillText === "function" && state.currentIndex >= 0) {
+    const mainBeat = state.beats[state.currentIndex];
+    ctx.font = "700 10px system-ui, sans-serif";
+    ctx.fillStyle = "rgba(240, 246, 255, 0.9)";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(
+      mainBeat ? formatTimeLabel(mainBeat.start) : "0:00",
+      bounds.playheadX,
+      bounds.top - 4,
+    );
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Resolves a click inside the scrolling Piano Roll window to the beat under `wx`.
+ */
+function hitTestPianoRoll(
+  wx: number,
+  wy: number,
+  state: AutocanonizerRenderState,
+): number | null {
+  if (state.beats.length === 0) {
+    return null;
+  }
+  const bounds = computePianoRollBounds(state);
+  if (
+    wx < bounds.left ||
+    wx > bounds.right ||
+    wy < bounds.top ||
+    wy > bounds.bottom
+  ) {
+    return null;
+  }
+  const focusIndex = state.currentIndex >= 0 ? state.currentIndex : 0;
+  const deltaBeats = Math.round((wx - bounds.playheadX) / bounds.beatW);
+  return clamp(focusIndex + deltaBeats, 0, state.beats.length - 1);
+}
+
+// ============================================================================
 // Dispatcher API used by AutocanonizerViz
 // ============================================================================
 
 /**
- * Renders the static base canvas layer for non-Classic Autocanonizer styles (1..4).
+ * Renders the static base canvas layer for non-Classic Autocanonizer styles (1..8).
  */
 export function drawAutocanonizerCustomBase(
   vizIndex: number,
@@ -1598,7 +3522,19 @@ export function drawAutocanonizerCustomBase(
       drawCanonOffsetBase(ctx, state);
       break;
     case 4:
-      drawEchoMatrixBase(ctx, state);
+      drawTapeLoopBase(ctx, state);
+      break;
+    case 5:
+      drawCounterpointLoomBase(ctx, state);
+      break;
+    case 6:
+      drawHarmonyMandalaBase(ctx, state);
+      break;
+    case 7:
+      drawStereoSoundstageBase(ctx, state);
+      break;
+    case 8:
+      drawPianoRollBase(ctx, state);
       break;
     default:
       break;
@@ -1606,7 +3542,7 @@ export function drawAutocanonizerCustomBase(
 }
 
 /**
- * Renders the dynamic overlay canvas layer for non-Classic Autocanonizer styles (1..4).
+ * Renders the dynamic overlay canvas layer for non-Classic Autocanonizer styles (1..8).
  */
 export function drawAutocanonizerCustomOverlay(
   vizIndex: number,
@@ -1624,7 +3560,19 @@ export function drawAutocanonizerCustomOverlay(
       drawCanonOffsetOverlay(ctx, state);
       break;
     case 4:
-      drawEchoMatrixOverlay(ctx, state);
+      drawTapeLoopOverlay(ctx, state);
+      break;
+    case 5:
+      drawCounterpointLoomOverlay(ctx, state);
+      break;
+    case 6:
+      drawHarmonyMandalaOverlay(ctx, state);
+      break;
+    case 7:
+      drawStereoSoundstageOverlay(ctx, state);
+      break;
+    case 8:
+      drawPianoRollOverlay(ctx, state);
       break;
     default:
       break;
@@ -1649,7 +3597,15 @@ export function hitTestAutocanonizerCustomViz(
     case 3:
       return hitTestCanonOffset(wx, wy, state);
     case 4:
-      return hitTestEchoMatrix(wx, wy, state);
+      return hitTestTapeLoop(wx, wy, state);
+    case 5:
+      return hitTestCounterpointLoom(wx, wy, state);
+    case 6:
+      return hitTestHarmonyMandala(wx, wy, state);
+    case 7:
+      return hitTestStereoSoundstage(wx, wy, state);
+    case 8:
+      return hitTestPianoRoll(wx, wy, state);
     default:
       return null;
   }

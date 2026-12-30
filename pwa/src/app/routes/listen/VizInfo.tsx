@@ -38,6 +38,33 @@ function syncBpmDom(
   }
 }
 
+/**
+ * Writes an optional Autocanonizer voice readout directly to its DOM node:
+ * dimmed "×" with tooltip when the voice never appears in the active canon,
+ * "—" when temporarily silent on the current beat, or the formatted timestamp.
+ */
+function syncOptionalVoiceDom(
+  node: HTMLSpanElement | null,
+  seconds: number | null,
+  present: boolean,
+  unavailableTitle: string,
+) {
+  if (!node) {
+    return;
+  }
+  if (!present) {
+    setText(node, "×");
+    node.classList.add("is-voice-unavailable");
+    node.title = unavailableTitle;
+    return;
+  }
+  setText(node, seconds === null ? "—" : formatTime(seconds));
+  node.classList.remove("is-voice-unavailable");
+  if (node.title) {
+    node.removeAttribute("title");
+  }
+}
+
 export function VizInfo({
   vizTitleRef,
   playMode,
@@ -72,6 +99,7 @@ export function VizInfo({
   seekBar?: React.ReactNode;
 }) {
   const { t } = useTranslation();
+  const voiceUnavailableTitle = t("listen.voiceUnavailableTitle");
   const resolvedSingleVoiceCount: AutocanonizerSingleVoiceCount =
     singleVoiceCount !== undefined
       ? singleVoiceCount
@@ -101,17 +129,17 @@ export function VizInfo({
       setText(jukeboxTimeRef.current, formatTime(values.jukeboxCurrentSeconds));
       setText(mainTimeRef.current, formatTime(values.autocanonizerMainSeconds));
       setText(otherTimeRef.current, formatTime(values.autocanonizerOtherSeconds));
-      setText(
+      syncOptionalVoiceDom(
         pinkTimeRef.current,
-        values.autocanonizerPinkSeconds === null
-          ? "—"
-          : formatTime(values.autocanonizerPinkSeconds),
+        values.autocanonizerPinkSeconds,
+        values.autocanonizerVoicePresence.pink,
+        voiceUnavailableTitle,
       );
-      setText(
+      syncOptionalVoiceDom(
         goldTimeRef.current,
-        values.autocanonizerGoldSeconds === null
-          ? "—"
-          : formatTime(values.autocanonizerGoldSeconds),
+        values.autocanonizerGoldSeconds,
+        values.autocanonizerVoicePresence.gold,
+        voiceUnavailableTitle,
       );
       values.songSyncTrackSeconds.forEach((sec, idx) => {
         setText(songSyncTimeRefs.current[idx] ?? null, formatTime(sec));
@@ -140,6 +168,7 @@ export function VizInfo({
     singleMultiActive,
     singleQuadActive,
     songSyncTrackTimes.length,
+    voiceUnavailableTitle,
   ]);
 
   const isJukebox = playMode === "jukebox";

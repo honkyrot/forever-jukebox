@@ -1173,6 +1173,94 @@ describe("TuningModal", () => {
     expect(setPredictedJumps).toHaveBeenLastCalledWith([]);
     expect(document.getElementById("branch-lookahead-count")).toBeNull();
   });
+
+  it("toggles 2D follow seek bar camera and adjusts its zoom slider under Visuals", async () => {
+    const setVisualPreferences = vi.fn();
+    vi.mocked(getAppContext).mockReturnValue({
+      jukebox: { setVisualPreferences },
+    } as unknown as ReturnType<typeof getAppContext>);
+
+    act(() => {
+      useAppStore.setState({
+        tuningModalOpen: true,
+        playMode: "jukebox",
+        visualPreferences: {
+          ...useAppStore.getState().visualPreferences,
+          followPlayhead2D: false,
+          followPlayhead2DZoom: 2.4,
+        },
+      });
+    });
+    render(<TuningModal />);
+
+    const followToggle = document.getElementById(
+      "follow-playhead-2d",
+    ) as HTMLInputElement;
+    expect(followToggle).not.toBeNull();
+    expect(followToggle.checked).toBe(false);
+    expect(document.getElementById("follow-playhead-2d-zoom")).toBeNull();
+
+    await userEvent.click(followToggle);
+    expect(useAppStore.getState().visualPreferences.followPlayhead2D).toBe(true);
+    expect(localStorage.getItem("followPlayhead2D")).toBe("true");
+    expect(setVisualPreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ followPlayhead2D: true }),
+    );
+
+    const zoomSlider = document.getElementById(
+      "follow-playhead-2d-zoom",
+    ) as HTMLInputElement;
+    expect(zoomSlider).not.toBeNull();
+    fireEvent.change(zoomSlider, { target: { value: "3.2" } });
+    expect(useAppStore.getState().visualPreferences.followPlayhead2DZoom).toBe(
+      3.2,
+    );
+    expect(localStorage.getItem("followPlayhead2DZoom")).toBe("3.2");
+    expect(
+      document.getElementById("follow-playhead-2d-zoom-val")?.textContent,
+    ).toBe("3.2×");
+
+    const orientToggle = document.getElementById(
+      "follow-playhead-2d-orient",
+    ) as HTMLInputElement;
+    expect(orientToggle).not.toBeNull();
+    expect(orientToggle.checked).toBe(false);
+    await userEvent.click(orientToggle);
+    expect(
+      useAppStore.getState().visualPreferences.followPlayhead2DOrient,
+    ).toBe(true);
+    expect(localStorage.getItem("followPlayhead2DOrient")).toBe("true");
+
+    const threeDZoomSlider = document.getElementById(
+      "three-d-camera-zoom",
+    ) as HTMLInputElement;
+    expect(threeDZoomSlider).not.toBeNull();
+    fireEvent.change(threeDZoomSlider, { target: { value: "2.2" } });
+    expect(useAppStore.getState().visualPreferences.threeDCameraZoom).toBe(2.2);
+    expect(localStorage.getItem("threeDCameraZoom")).toBe("2.2");
+    expect(
+      document.getElementById("three-d-camera-zoom-val")?.textContent,
+    ).toBe("2.2×");
+
+    // BPM bar and Background audio visualizer toggles live in their labeled subpanel headers.
+    expect(
+      document
+        .getElementById("audio-visualizer-toggle")
+        ?.closest(".visuals-subpanel-header"),
+    ).not.toBeNull();
+    expect(
+      document
+        .getElementById("bpm-bar-toggle")
+        ?.closest(".visuals-subpanel-header"),
+    ).not.toBeNull();
+
+    await userEvent.click(followToggle);
+    expect(useAppStore.getState().visualPreferences.followPlayhead2D).toBe(
+      false,
+    );
+    expect(document.getElementById("follow-playhead-2d-zoom")).toBeNull();
+    expect(document.getElementById("follow-playhead-2d-orient")).toBeNull();
+  });
 });
 
 describe("InfoModal", () => {

@@ -99,7 +99,11 @@ function formatFreqScaleLabel(freqScale: number): string {
  * smoothing, amplitude, response curve, frequency scale, color). Rendered
  * inside the Visuals section only while the visualizer is enabled.
  */
-export function AudioVisualizerPanel() {
+export function AudioVisualizerPanel({
+  embedded = false,
+}: {
+  embedded?: boolean;
+} = {}) {
   const settings = useAppStore((s) => s.audioVisualizerSettings);
 
   /** Merges a patch into the settings, then persists and publishes it. */
@@ -110,7 +114,10 @@ export function AudioVisualizerPanel() {
   };
 
   return (
-    <div id="audio-visualizer-controls" className="multi-time-sig-controls">
+    <div
+      id="audio-visualizer-controls"
+      className={embedded ? "visuals-subpanel-body" : "multi-time-sig-controls"}
+    >
       <div className="multi-time-sig-mode">
         <label htmlFor="audio-visualizer-bars">
           Resolution: {settings.bars} bars

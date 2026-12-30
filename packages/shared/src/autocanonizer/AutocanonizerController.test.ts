@@ -1877,4 +1877,106 @@ describe("AutocanonizerController", () => {
     expect(inner.beats[76].pink?.which).toBe(52);
     expect(inner.beats[76].pinkGain).toBeGreaterThan(0);
   });
+
+  it("reports per-voice presence when a track lacks enough sections for 8 voices and updates on realign/reset", () => {
+    const pA = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const pB = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const dur = 0.5;
+    const beats: Array<{ start: number; duration: number; confidence: number }> = [];
+    const bars: Array<{ start: number; duration: number; confidence: number }> = [];
+    const sections: Array<{ start: number; duration: number; confidence: number }> = [];
+    const segments: Array<{
+      start: number;
+      duration: number;
+      confidence: number;
+      loudness_start: number;
+      loudness_max: number;
+      loudness_max_time: number;
+      pitches: number[];
+      timbre: number[];
+    }> = [];
+
+    // 5 identical 4-beat sections: enough for 5 voices (Main, Other, Gold, Pink, Violet),
+    // but Red (6), Lime (7), and Aqua (8) cannot be allocated in standard section folding.
+    let idx = 0;
+    for (let s = 0; s < 5; s += 1) {
+      sections.push({ start: idx * dur, duration: 4 * dur, confidence: 1 });
+      bars.push({ start: idx * dur, duration: 4 * dur, confidence: 1 });
+      for (let b = 0; b < 4; b += 1) {
+        const start = idx * dur;
+        beats.push({ start, duration: dur, confidence: 1 });
+        segments.push({
+          start: start + 0.01,
+          duration: dur - 0.02,
+          confidence: 1,
+          loudness_start: -10,
+          loudness_max: -8,
+          loudness_max_time: 0.1,
+          pitches: b % 2 === 0 ? pA : pB,
+          timbre: Array.from({ length: 12 }, (_, k) => (k === 0 ? 10 : 0)),
+        });
+        idx += 1;
+      }
+    }
+    const raw = {
+      track: { duration: idx * dur },
+      sections,
+      bars,
+      beats,
+      tatums: [],
+      segments,
+    };
+
+    const controller = new AutocanonizerController({} as HTMLElement);
+    const onPresence = vi.fn();
+    controller.setOnVoicePresenceChange(onPresence);
+
+    controller.setAnalysis(raw, raw.track.duration);
+    controller.setSingleSongVoiceCount(8);
+
+    expect(controller.getVoicePresence()).toEqual({
+      gold: true,
+      pink: true,
+      violet: true,
+      red: false,
+      lime: false,
+      aqua: false,
+    });
+    expect(onPresence).toHaveBeenLastCalledWith({
+      gold: true,
+      pink: true,
+      violet: true,
+      red: false,
+      lime: false,
+      aqua: false,
+    });
+
+    // Staggered 1-bar round (2-beat step across 20 beats) fits all 8 voices (max lag = 14 < 20).
+    controller.setAlignmentTuning({
+      staggeredRoundEnabled: true,
+      beatsPerBar: 2,
+      roundStepBars: 1,
+    });
+    expect(controller.getVoicePresence()).toEqual({
+      gold: true,
+      pink: true,
+      violet: true,
+      red: true,
+      lime: true,
+      aqua: true,
+    });
+
+    // Resetting clears the track back to the neutral all-present default.
+    controller.setAlignmentTuning({ staggeredRoundEnabled: false });
+    expect(controller.getVoicePresence().red).toBe(false);
+    controller.reset();
+    expect(controller.getVoicePresence()).toEqual({
+      gold: true,
+      pink: true,
+      violet: true,
+      red: true,
+      lime: true,
+      aqua: true,
+    });
+  });
 });

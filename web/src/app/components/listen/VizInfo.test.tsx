@@ -1,6 +1,7 @@
 import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
+import { DEFAULT_AUTOCANONIZER_VOICE_PRESENCE } from "@forever-jukebox/shared/autocanonizer/AutocanonizerController";
 import { useAppStore } from "../../store";
 import { loadPlaylistIndex } from "../../playlist-actions";
 import { StatusPanel } from "./StatusPanel";
@@ -32,6 +33,7 @@ describe("VizInfo", () => {
         autocanonizerAquaSeconds: 0,
         autocanonizerRedSeconds: 0,
         autocanonizerLimeSeconds: 0,
+        autocanonizerVoicePresence: { ...DEFAULT_AUTOCANONIZER_VOICE_PRESENCE },
         autocanonizerMixEnabled: false,
         autocanonizerQuadMode: false,
         autocanonizerDualVoiceCount: 2,
@@ -301,6 +303,74 @@ describe("VizInfo", () => {
     expect(document.getElementById("autocanonizer-red-time")?.textContent).toBe("—");
     expect(document.getElementById("autocanonizer-lime-time")?.textContent).toBe("1:10");
     expect(document.getElementById("autocanonizer-aqua-time")?.textContent).toBe("1:20");
+  });
+
+  it("renders dimmed × with tooltip for unavailable voices and — for temporarily silent voices", () => {
+    act(() => {
+      useAppStore.setState({
+        playMode: "autocanonizer",
+        autocanonizerMixEnabled: false,
+        autocanonizerSingleVoiceCount: 8,
+        trackDurationSec: 200,
+        autocanonizerMainSeconds: 10,
+        autocanonizerOtherSeconds: 20,
+        autocanonizerGoldSeconds: 30,
+        autocanonizerPinkSeconds: null,
+        autocanonizerVioletSeconds: 50,
+        autocanonizerRedSeconds: 0,
+        autocanonizerLimeSeconds: null,
+        autocanonizerAquaSeconds: null,
+        autocanonizerVoicePresence: {
+          gold: true,
+          pink: true,
+          violet: true,
+          red: false,
+          lime: false,
+          aqua: false,
+        },
+      });
+    });
+    render(<VizInfo />);
+
+    const pinkEl = document.getElementById("autocanonizer-pink-time")!;
+    const redEl = document.getElementById("autocanonizer-red-time")!;
+    const limeEl = document.getElementById("autocanonizer-lime-time")!;
+    const aquaEl = document.getElementById("autocanonizer-aqua-time")!;
+
+    // Pink exists in the alignment but is silent on this beat -> em-dash, not unavailable.
+    expect(pinkEl.textContent).toBe("—");
+    expect(pinkEl.classList.contains("is-voice-unavailable")).toBe(false);
+    expect(pinkEl.title).toBe("");
+
+    // Red/Lime/Aqua never appear in this alignment -> dimmed × with tooltip (even if seconds was 0).
+    for (const el of [redEl, limeEl, aquaEl]) {
+      expect(el.textContent).toBe("×");
+      expect(el.classList.contains("is-voice-unavailable")).toBe(true);
+      expect(el.title).toBe("Voice unavailable in this alignment");
+    }
+
+    // Realignment makes Red available (silent first, then active timestamp).
+    act(() => {
+      useAppStore.setState({
+        autocanonizerRedSeconds: null,
+        autocanonizerVoicePresence: {
+          gold: true,
+          pink: true,
+          violet: true,
+          red: true,
+          lime: false,
+          aqua: false,
+        },
+      });
+    });
+    expect(redEl.textContent).toBe("—");
+    expect(redEl.classList.contains("is-voice-unavailable")).toBe(false);
+    expect(redEl.title).toBe("");
+
+    act(() => {
+      useAppStore.setState({ autocanonizerRedSeconds: 72 });
+    });
+    expect(redEl.textContent).toBe("1:12");
   });
 
   it("renders BPM readout and change arrow in jukebox and autocanonizer, hiding in wubmachine", () => {

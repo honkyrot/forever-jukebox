@@ -339,4 +339,97 @@ describe("TuningModal", () => {
     fireEvent.click(muteBox!);
     expect(onTrackMutedChange).toHaveBeenCalledWith(1, true);
   });
+
+  it("renders 2D follow seek bar toggle and zoom slider under Visuals in jukebox mode", () => {
+    const visuals = createVisuals({
+      visualPreferences: {
+        ...resolveStoredVisualPreferences(),
+        followPlayhead2D: false,
+        followPlayhead2DZoom: 2.4,
+      },
+    });
+    const { container, rerender } = render(
+      <TuningModal
+        open={true}
+        playMode="jukebox"
+        tuneForm={baseTuneForm}
+        onTuneFormChange={() => {}}
+        extrasForm={baseExtrasForm}
+        onExtrasFormChange={() => {}}
+        multi={createMulti()}
+        visuals={visuals}
+        detectedBeatsPerBar={4}
+        onClose={() => {}}
+        showReset={false}
+        onReset={() => {}}
+      />,
+    );
+
+    const followToggle = container.querySelector<HTMLInputElement>(
+      "#follow-playhead-2d",
+    );
+    expect(followToggle).not.toBeNull();
+    expect(container.querySelector("#follow-playhead-2d-zoom")).toBeNull();
+    fireEvent.click(followToggle!);
+    expect(visuals.onVisualPreferencesChange).toHaveBeenCalledWith({
+      followPlayhead2D: true,
+    });
+
+    const activeVisuals = createVisuals({
+      visualPreferences: {
+        ...resolveStoredVisualPreferences(),
+        followPlayhead2D: true,
+        followPlayhead2DZoom: 2.4,
+      },
+    });
+    rerender(
+      <TuningModal
+        open={true}
+        playMode="jukebox"
+        tuneForm={baseTuneForm}
+        onTuneFormChange={() => {}}
+        extrasForm={baseExtrasForm}
+        onExtrasFormChange={() => {}}
+        multi={createMulti()}
+        visuals={activeVisuals}
+        detectedBeatsPerBar={4}
+        onClose={() => {}}
+        showReset={false}
+        onReset={() => {}}
+      />,
+    );
+
+    const zoomSlider = container.querySelector<HTMLInputElement>(
+      "#follow-playhead-2d-zoom",
+    );
+    expect(zoomSlider).not.toBeNull();
+    fireEvent.change(zoomSlider!, { target: { value: "3.0" } });
+    expect(activeVisuals.onVisualPreferencesChange).toHaveBeenCalledWith({
+      followPlayhead2DZoom: 3,
+    });
+
+    const orientToggle = container.querySelector<HTMLInputElement>(
+      "#follow-playhead-2d-orient",
+    );
+    expect(orientToggle).not.toBeNull();
+    fireEvent.click(orientToggle!);
+    expect(activeVisuals.onVisualPreferencesChange).toHaveBeenCalledWith({
+      followPlayhead2DOrient: true,
+    });
+
+    const threeDZoom = container.querySelector<HTMLInputElement>(
+      "#three-d-camera-zoom",
+    );
+    expect(threeDZoom).not.toBeNull();
+    fireEvent.change(threeDZoom!, { target: { value: "2.1" } });
+    expect(activeVisuals.onVisualPreferencesChange).toHaveBeenCalledWith({
+      threeDCameraZoom: 2.1,
+    });
+
+    expect(
+      container
+        .querySelector("#bpm-bar-toggle")
+        ?.closest(".visuals-subpanel-header"),
+    ).not.toBeNull();
+  });
 });
