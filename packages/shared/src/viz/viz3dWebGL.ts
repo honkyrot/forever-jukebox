@@ -632,27 +632,31 @@ export class WebGL3DLayer {
 
     // Build chronological spine / hop-filtered birdsong trajectory line buffer.
     const hopLimit = isManifold
-      ? density >= 32
-        ? 0.28
-        : density >= 8
-          ? 0.42
-          : density >= 4
-            ? 0.55
-            : 0.72
+      ? density >= 128
+        ? 0.22
+        : density >= 32
+          ? 0.28
+          : density >= 8
+            ? 0.42
+            : density >= 4
+              ? 0.55
+              : 0.72
       : Number.POSITIVE_INFINITY;
     const hopLimitSq = hopLimit * hopLimit;
     const lineAlphaScale = isManifold
-      ? density >= 64
-        ? 0.34
-        : density >= 32
-          ? 0.44
-          : density >= 16
-            ? 0.55
-            : density >= 8
-              ? 0.68
-              : density >= 4
-                ? 0.82
-                : 1.0
+      ? density >= 128
+        ? 0.26
+        : density >= 64
+          ? 0.34
+          : density >= 32
+            ? 0.44
+            : density >= 16
+              ? 0.55
+              : density >= 8
+                ? 0.68
+                : density >= 4
+                  ? 0.82
+                  : 1.0
       : density >= 32
         ? 0.48
         : density >= 8
@@ -933,19 +937,21 @@ export class WebGL3DLayer {
     const isManifold = mode === "manifold";
     const isOrrery = mode === "orrery" || mode === "multi-orrery";
     const pointScale = isManifold
-      ? density >= 64
-        ? 0.28
-        : density >= 32
-          ? 0.35
-          : density >= 16
-            ? 0.44
-            : density >= 8
-              ? 0.56
-              : density >= 4
-                ? 0.68
-                : density === 2
-                  ? 0.84
-                  : 1.0
+      ? density >= 128
+        ? 0.22
+        : density >= 64
+          ? 0.28
+          : density >= 32
+            ? 0.35
+            : density >= 16
+              ? 0.44
+              : density >= 8
+                ? 0.56
+                : density >= 4
+                  ? 0.68
+                  : density === 2
+                    ? 0.84
+                    : 1.0
       : density >= 32
         ? 0.45
         : density >= 8

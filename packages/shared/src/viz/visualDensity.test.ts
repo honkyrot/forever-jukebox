@@ -110,14 +110,16 @@ describe("visualDensity", () => {
     expect(normalizeVisualDensity(16)).toBe(16);
     expect(normalizeVisualDensity(32)).toBe(32);
     expect(normalizeVisualDensity(64)).toBe(64);
+    expect(normalizeVisualDensity(128)).toBe(128);
     expect(normalizeVisualDensity("2")).toBe(2);
     expect(normalizeVisualDensity("4")).toBe(4);
     expect(normalizeVisualDensity("8")).toBe(8);
     expect(normalizeVisualDensity("16")).toBe(16);
     expect(normalizeVisualDensity("32")).toBe(32);
     expect(normalizeVisualDensity("64")).toBe(64);
+    expect(normalizeVisualDensity("128")).toBe(128);
     expect(normalizeVisualDensity("3")).toBe(1);
-    expect(normalizeVisualDensity("128")).toBe(1);
+    expect(normalizeVisualDensity("256")).toBe(1);
     expect(normalizeVisualDensity(undefined)).toBe(1);
     expect(normalizeVisualDensity(null)).toBe(1);
   });
@@ -247,7 +249,35 @@ describe("visualDensity", () => {
     expect(expanded32.data.beats[1].start).toBeCloseTo(1 / 32);
   });
 
-  it("scales comet trail length by +4 points per density level (8..32 across 1x..64x)", () => {
+  it("expands beats to 128x and downsamples 128x visualSubbeats cleanly to 64x", () => {
+    const raw = makeRawData(false);
+    raw.visualSubbeats = {
+      subdivisions: 128,
+      items: Array.from({ length: 256 }, (_, idx) => {
+        const pitches = new Array<number>(12).fill(0);
+        pitches[idx % 12] = 1;
+        return {
+          loudness_start: -42 + idx * 0.125,
+          loudness_max: -38 + idx * 0.125,
+          pitches,
+          timbre: [idx, idx * 0.5, -idx * 0.25, idx * 0.1],
+        };
+      }),
+    };
+
+    const expanded128 = expandVisualizationData(raw, 128);
+    expect(expanded128.density).toBe(128);
+    expect(expanded128.data.beats).toHaveLength(256);
+    expect(expanded128.data.lastBranchPoint).toBe(128);
+    expect(expanded128.data.beats[1].start).toBeCloseTo(1 / 128);
+
+    const expanded64 = expandVisualizationData(raw, 64);
+    expect(expanded64.density).toBe(64);
+    expect(expanded64.data.beats).toHaveLength(128);
+    expect(expanded64.data.beats[1].start).toBeCloseTo(1 / 64);
+  });
+
+  it("scales comet trail length by +4 points per density level (8..36 across 1x..128x)", () => {
     expect(resolveVisualTrailLength(1)).toBe(8);
     expect(resolveVisualTrailLength(2)).toBe(12);
     expect(resolveVisualTrailLength(4)).toBe(16);
@@ -255,5 +285,6 @@ describe("visualDensity", () => {
     expect(resolveVisualTrailLength(16)).toBe(24);
     expect(resolveVisualTrailLength(32)).toBe(28);
     expect(resolveVisualTrailLength(64)).toBe(32);
+    expect(resolveVisualTrailLength(128)).toBe(36);
   });
 });

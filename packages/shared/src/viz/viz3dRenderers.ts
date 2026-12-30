@@ -728,7 +728,15 @@ export function drawViz3DBase(
       ? computeViz3DGeometry("manifold", data.beats)
       : null;
     const manifoldHopLimit =
-      density >= 32 ? 0.28 : density >= 8 ? 0.42 : density >= 4 ? 0.55 : 0.72;
+      density >= 128
+        ? 0.22
+        : density >= 32
+          ? 0.28
+          : density >= 8
+            ? 0.42
+            : density >= 4
+              ? 0.55
+              : 0.72;
     ctx.lineWidth = isManifold ? (density >= 8 ? 0.75 : 0.95) : 1.1;
     for (let i = 0; i < positions.length - 1; i += 1) {
       if (
@@ -759,17 +767,19 @@ export function drawViz3DBase(
           continue;
         }
         const densityFade =
-          density >= 64
-            ? 0.34
-            : density >= 32
-              ? 0.44
-              : density >= 16
-                ? 0.55
-                : density >= 8
-                  ? 0.68
-                  : density >= 4
-                    ? 0.82
-                    : 1;
+          density >= 128
+            ? 0.26
+            : density >= 64
+              ? 0.34
+              : density >= 32
+                ? 0.44
+                : density >= 16
+                  ? 0.55
+                  : density >= 8
+                    ? 0.68
+                    : density >= 4
+                      ? 0.82
+                      : 1;
         const alpha =
           (0.14 + 0.42 * Math.pow(depth, 1.3)) *
           densityFade *
@@ -928,19 +938,21 @@ export function drawViz3DBase(
   }
 
   const densityRadiusScale =
-    density >= 64
-      ? 0.28
-      : density >= 32
-        ? 0.35
-        : density >= 16
-          ? 0.44
-          : density >= 8
-            ? 0.56
-            : density >= 4
-              ? 0.68
-              : density === 2
-                ? 0.84
-                : 1;
+    density >= 128
+      ? 0.22
+      : density >= 64
+        ? 0.28
+        : density >= 32
+          ? 0.35
+          : density >= 16
+            ? 0.44
+            : density >= 8
+              ? 0.56
+              : density >= 4
+                ? 0.68
+                : density === 2
+                  ? 0.84
+                  : 1;
 
   const manifoldAmps = isManifold
     ? computeViz3DGeometry("manifold", data.beats).manifold?.amplitudes

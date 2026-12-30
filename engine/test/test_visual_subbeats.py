@@ -43,6 +43,7 @@ from app.analysis import (  # noqa: E402
     _compute_visual_subbeats,
     normalize_visual_subdivisions,
 )
+from app.config import FeatureConfig, SegmentationConfig  # noqa: E402
 
 
 class VisualSubbeatsTests(unittest.TestCase):
@@ -136,7 +137,7 @@ class VisualSubbeatsTests(unittest.TestCase):
             mfcc[idx, 1:5] = [float(idx), -float(idx) * 0.5, 1.0, 2.0]
             hpcp[idx, idx % 12] = 1.0
 
-        for subdivisions in (8, 16, 32, 64):
+        for subdivisions in (8, 16, 32, 64, 128):
             result = _compute_visual_subbeats(
                 beats,
                 {
@@ -153,8 +154,8 @@ class VisualSubbeatsTests(unittest.TestCase):
                 result["items"][0]["loudness_max"],
                 result["items"][-1]["loudness_max"],
             )
-        # Verify 64x sub-hop linear interpolation produces strictly increasing timbre between hops.
-        result_64 = _compute_visual_subbeats(
+        # Verify 128x sub-hop linear interpolation produces strictly increasing timbre between hops.
+        result_128 = _compute_visual_subbeats(
             beats,
             {
                 "frame_times": frame_times,
@@ -162,22 +163,31 @@ class VisualSubbeatsTests(unittest.TestCase):
                 "hpcp": hpcp,
                 "rms_db": rms_db,
             },
-            subdivisions=64,
+            subdivisions=128,
         )
-        distinct_timbre0 = {item["timbre"][0] for item in result_64["items"]}
-        self.assertGreater(len(distinct_timbre0), 40)
+        distinct_timbre0 = {item["timbre"][0] for item in result_128["items"]}
+        self.assertGreater(len(distinct_timbre0), 80)
 
     def test_normalize_visual_subdivisions_validates_presets(self) -> None:
-        """Only 1, 2, 4, 8, 16, 32, and 64 are accepted; None defaults to 1 and invalid values raise."""
+        """Only 1, 2, 4, 8, 16, 32, 64, and 128 are accepted; None defaults to 1 and invalid values raise."""
         self.assertEqual(normalize_visual_subdivisions(None), 1)
-        for preset in (1, 2, 4, 8, 16, 32, 64):
+        for preset in (1, 2, 4, 8, 16, 32, 64, 128):
             self.assertEqual(normalize_visual_subdivisions(preset), preset)
         with self.assertRaises(ValueError):
             normalize_visual_subdivisions(3)
         with self.assertRaises(ValueError):
-            normalize_visual_subdivisions(128)
+            normalize_visual_subdivisions(256)
         with self.assertRaises(ValueError):
             normalize_visual_subdivisions(True)
+
+    def test_feature_config_defaults_to_full_44100_hz_and_scaled_smoothing(self) -> None:
+        """Feature extraction defaults to 44.1 kHz / 256 hop (~5.8 ms) with 32-frame novelty smoothing."""
+        feat_cfg = FeatureConfig()
+        seg_cfg = SegmentationConfig()
+        self.assertEqual(feat_cfg.sample_rate, 44100)
+        self.assertEqual(feat_cfg.frame_size, 2048)
+        self.assertEqual(feat_cfg.hop_size, 256)
+        self.assertEqual(seg_cfg.novelty_smoothing, 32)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ from .segmentation import compute_novelty, segment_from_novelty
 VALID_BPM_MULTIPLIERS = (0.5, 1.0, 2.0)
 MIN_FORCED_BPM = 20.0
 MAX_FORCED_BPM = 300.0
-VALID_VISUAL_SUBDIVISIONS = (1, 2, 4, 8, 16, 32, 64)
+VALID_VISUAL_SUBDIVISIONS = (1, 2, 4, 8, 16, 32, 64, 128)
 VISUAL_SUBBEATS_PER_BEAT = 4
 
 
@@ -853,7 +853,7 @@ def _compute_visual_subbeats(
 
 
 def normalize_visual_subdivisions(value: Any) -> int:
-    """Validate and normalize requested visual sub-beat density into 1, 2, 4, 8, 16, 32, or 64."""
+    """Validate and normalize requested visual sub-beat density into 1, 2, 4, 8, 16, 32, 64, or 128."""
     if value is None:
         return 1
     if isinstance(value, bool):

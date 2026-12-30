@@ -14,6 +14,7 @@ def compute_frame_features(
     config: FeatureConfig,
     progress_cb: Callable[[float], None] | None = None,
 ) -> Dict[str, np.ndarray]:
+    """Extract per-frame MFCC, HPCP chroma, and RMS dB features using Essentia."""
     try:
         import essentia.standard as es
     except ImportError as exc:
@@ -22,15 +23,29 @@ def compute_frame_features(
     frame_size = config.frame_size
     hop_size = config.hop_size
     sample_rate = config.sample_rate
+    nyquist = sample_rate / 2.0
+    # Cap MFCC at 16 kHz (or Nyquist) to retain bright harmonics/birdsong without codec roll-off noise.
+    mfcc_high_freq = min(16000.0, nyquist)
+    # Extend spectral peak / HPCP ceiling to 10 kHz (or Nyquist) so high whistles map cleanly to pitch.
+    chroma_max_freq = min(10000.0, nyquist)
 
     window = es.Windowing(type="hann")
     spectrum = es.Spectrum(size=frame_size)
-    mfcc = es.MFCC(highFrequencyBound=11025, numberCoefficients=13, inputSize=frame_size // 2 + 1)
-    spectral_peaks = es.SpectralPeaks(orderBy="magnitude", magnitudeThreshold=1e-6)
-    hpcp = es.HPCP(size=12, sampleRate=sample_rate)
+    mfcc = es.MFCC(
+        sampleRate=sample_rate,
+        highFrequencyBound=mfcc_high_freq,
+        numberCoefficients=13,
+        inputSize=frame_size // 2 + 1,
+    )
+    spectral_peaks = es.SpectralPeaks(
+        sampleRate=sample_rate,
+        maxFrequency=chroma_max_freq,
+        orderBy="magnitude",
+        magnitudeThreshold=1e-6,
+    )
+    hpcp = es.HPCP(size=12, sampleRate=sample_rate, maxFrequency=chroma_max_freq)
     rms = es.RMS()
 
-    frames = []
     mfccs = []
     hpcps = []
     rms_db = []
@@ -42,7 +57,6 @@ def compute_frame_features(
         frame = audio[start : start + frame_size]
         if len(frame) < frame_size:
             frame = np.pad(frame, (0, frame_size - len(frame)), mode="constant")
-        frames.append(frame)
         windowed = window(frame)
         spec = spectrum(windowed)
         _, mfcc_coeffs = mfcc(spec)

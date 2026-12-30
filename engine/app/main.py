@@ -32,7 +32,7 @@ def parse_args() -> argparse.Namespace:
         "--visual-subdivisions",
         type=int,
         default=1,
-        help="Optional per-beat visual feature subdivisions (1, 2, 4, 8, 16, 32, or 64).",
+        help="Optional per-beat visual feature subdivisions (1, 2, 4, 8, 16, 32, 64, or 128).",
     )
     return parser.parse_args()
 

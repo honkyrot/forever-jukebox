@@ -8,17 +8,17 @@ import type {
   VisualSubbeats,
 } from "../engine/types";
 
-export type VisualDensity = 1 | 2 | 4 | 8 | 16 | 32 | 64;
+export type VisualDensity = 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128;
 
 export const VISUAL_DENSITY_OPTIONS: readonly VisualDensity[] = [
-  1, 2, 4, 8, 16, 32, 64,
+  1, 2, 4, 8, 16, 32, 64, 128,
 ];
 export const DEFAULT_VISUAL_DENSITY: VisualDensity = 1;
 
 /**
  * Computes the comet trail length (in rendered points) for a visual density preset,
  * starting at 8 points at 1x and adding +4 points per density level
- * (`8, 12, 16, 20, 24, 28, 32` for `1x..64x`).
+ * (`8, 12, 16, 20, 24, 28, 32, 36` for `1x..128x`).
  */
 export function resolveVisualTrailLength(density: VisualDensity): number {
   const level = Math.max(0, Math.round(Math.log2(Math.max(1, density))));
@@ -46,7 +46,7 @@ export interface VisualDensityExpansion<TData extends VisualizationDataInput> {
 }
 
 /**
- * Normalizes an unknown density value into one of the supported presets (`1`, `2`, `4`, `8`, `16`, `32`, or `64`).
+ * Normalizes an unknown density value into one of the supported presets (`1`, `2`, `4`, `8`, `16`, `32`, `64`, or `128`).
  */
 export function normalizeVisualDensity(value: unknown): VisualDensity {
   const num =
@@ -61,7 +61,8 @@ export function normalizeVisualDensity(value: unknown): VisualDensity {
     num === 8 ||
     num === 16 ||
     num === 32 ||
-    num === 64
+    num === 64 ||
+    num === 128
   ) {
     return num;
   }
@@ -141,7 +142,7 @@ function buildSubbeatSegmentFromFeatures(
 }
 
 /**
- * Resolves the highest visual density (`1`, `2`, `4`, `8`, `16`, `32`, or `64`) backed by real
+ * Resolves the highest visual density (`1`, `2`, `4`, `8`, `16`, `32`, `64`, or `128`) backed by real
  * `visualSubbeats` data for `beatCount` beats without exceeding `requested`.
  */
 export function resolveEffectiveVisualDensity(
@@ -159,7 +160,8 @@ export function resolveEffectiveVisualDensity(
       available !== 8 &&
       available !== 16 &&
       available !== 32 &&
-      available !== 64) ||
+      available !== 64 &&
+      available !== 128) ||
     visualSubbeats.items.length !== beatCount * available
   ) {
     return 1;

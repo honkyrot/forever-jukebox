@@ -121,7 +121,7 @@ SUPPORTED_USER_SOURCE_PROVIDERS = {"youtube", "soundcloud", "bandcamp"}
 SUPPORTED_SOURCE_PROVIDERS = {"youtube", "soundcloud", "bandcamp", "upload"}
 JOB_NOT_FOUND_DETAIL = "Job not found"
 VALID_BPM_MULTIPLIERS = {0.5, 1.0, 2.0}
-VALID_VISUAL_SUBDIVISIONS = {1, 2, 4, 8, 16, 32, 64}
+VALID_VISUAL_SUBDIVISIONS = {1, 2, 4, 8, 16, 32, 64, 128}
 MIN_FORCED_BPM = 20.0
 MAX_FORCED_BPM = 300.0
 
@@ -1025,19 +1025,19 @@ def reanalyze_job_by_id(
         if isinstance(payload.visual_subdivisions, bool):
             raise HTTPException(
                 status_code=400,
-                detail="visual_subdivisions must be 1, 2, 4, 8, 16, 32, or 64",
+                detail="visual_subdivisions must be 1, 2, 4, 8, 16, 32, 64, or 128",
             )
         try:
             candidate_sub = int(payload.visual_subdivisions)
         except (TypeError, ValueError) as exc:
             raise HTTPException(
                 status_code=400,
-                detail="visual_subdivisions must be 1, 2, 4, 8, 16, 32, or 64",
+                detail="visual_subdivisions must be 1, 2, 4, 8, 16, 32, 64, or 128",
             ) from exc
         if candidate_sub not in VALID_VISUAL_SUBDIVISIONS:
             raise HTTPException(
                 status_code=400,
-                detail="visual_subdivisions must be 1, 2, 4, 8, 16, 32, or 64",
+                detail="visual_subdivisions must be 1, 2, 4, 8, 16, 32, 64, or 128",
             )
         visual_subdivisions = candidate_sub
 

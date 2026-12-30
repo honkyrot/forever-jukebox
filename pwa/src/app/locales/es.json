@@ -244,6 +244,7 @@
     "visualDensity16x": "16× (Hiper)",
     "visualDensity32x": "32× (Demencial)",
     "visualDensity64x": "64× (Máx)",
+    "visualDensity128x": "128× (Sobremarcha)",
     "visualDensityReanalyzePrompt": "Esta pista está analizada actualmente a {{current}}×. Vuelve a analizarla a {{target}}× para activar el detalle visual {{target}}×.",
     "subBeatSnap": "Ajustar cursor a subtiempos",
     "audioTitle": "Audio",

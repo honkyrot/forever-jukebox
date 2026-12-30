@@ -179,7 +179,7 @@ export type MultiTuningProps = {
 export type VisualsTuningProps = {
   visualPreferences: VisualPreferences;
   onVisualPreferencesChange: (patch: Partial<VisualPreferences>) => void;
-  availableVisualSubdivisions?: 1 | 2 | 4 | 8 | 16 | 32 | 64;
+  availableVisualSubdivisions?: 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128;
   audioNormalizationEnabled?: boolean;
   onAudioNormalizationChange?: (enabled: boolean) => void;
   bpmBarEnabled: boolean;

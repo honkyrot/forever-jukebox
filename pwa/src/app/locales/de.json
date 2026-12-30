@@ -244,6 +244,7 @@
     "visualDensity16x": "16× (Hyper)",
     "visualDensity32x": "32× (Wahnsinn)",
     "visualDensity64x": "64× (Max)",
+    "visualDensity128x": "128× (Overdrive)",
     "visualDensityReanalyzePrompt": "Dieser Track ist derzeit mit {{current}}× analysiert. Mit {{target}}× neu analysieren, um {{target}}× visuelle Details zu aktivieren.",
     "subBeatSnap": "Suchbalken auf Teilschlägen einrasten",
     "audioTitle": "Audio",

@@ -1291,10 +1291,12 @@ describe("TuningModal", () => {
     expect(densitySelect.value).toBe("1");
     expect(document.getElementById("sub-beat-snap")).toBeNull();
     expect(document.getElementById("visual-density-reanalyze-prompt")).toBeNull();
+    expect(document.getElementById("visual-density-reanalyze-now")).not.toBeNull();
 
     // Selecting 4x on a 1x track prompts to re-analyze instead of enabling 4x immediately.
     fireEvent.change(densitySelect, { target: { value: "4" } });
     expect(document.getElementById("visual-density-reanalyze-prompt")).not.toBeNull();
+    expect(document.getElementById("visual-density-reanalyze-now")).toBeNull();
     expect(document.getElementById("visual-density-reanalyze-confirm")).not.toBeNull();
     expect(document.getElementById("sub-beat-snap")).toBeNull();
     expect(useAppStore.getState().visualPreferences.visualDensity).toBe(1);

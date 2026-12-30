@@ -240,7 +240,8 @@ function parseAnalysisResponse(data: unknown): AnalysisResponse | null {
     data.visual_subdivisions === 8 ||
     data.visual_subdivisions === 16 ||
     data.visual_subdivisions === 32 ||
-    data.visual_subdivisions === 64
+    data.visual_subdivisions === 64 ||
+    data.visual_subdivisions === 128
       ? data.visual_subdivisions
       : undefined;
   const progress = typeof data.progress === "number" ? data.progress : undefined;

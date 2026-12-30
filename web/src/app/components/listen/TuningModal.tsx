@@ -278,7 +278,7 @@ export function TuningModal() {
   );
   const audioVisualizerEnabled = useAppStore((s) => s.audioVisualizerEnabled);
   const [pendingVisualDensityPrompt, setPendingVisualDensityPrompt] = useState<
-    2 | 4 | 8 | 16 | 32 | 64 | null
+    2 | 4 | 8 | 16 | 32 | 64 | 128 | null
   >(null);
   const [visualReanalyzeBusy, setVisualReanalyzeBusy] = useState(false);
   const branchLookaheadEnabled = useAppStore((s) => s.branchLookaheadEnabled);
@@ -1929,12 +1929,12 @@ export function TuningModal() {
               trackVisualSubdivisions >= requestedDensity
                 ? requestedDensity
                 : trackVisualSubdivisions;
-            const promptTarget: 2 | 4 | 8 | 16 | 32 | 64 | null =
+            const promptTarget: 2 | 4 | 8 | 16 | 32 | 64 | 128 | null =
               pendingVisualDensityPrompt &&
               pendingVisualDensityPrompt > trackVisualSubdivisions
                 ? pendingVisualDensityPrompt
                 : requestedDensity > trackVisualSubdivisions
-                  ? (requestedDensity as 2 | 4 | 8 | 16 | 32 | 64)
+                  ? (requestedDensity as 2 | 4 | 8 | 16 | 32 | 64 | 128)
                   : null;
             const selectValue = promptTarget ?? effectiveVisualDensity;
             const hasAdminKey = Boolean(getAdminKey());
@@ -1980,6 +1980,40 @@ export function TuningModal() {
                         </option>
                       ))}
                     </select>
+                    {!promptTarget && Boolean(lastJobId) && !adminBlocked ? (
+                      <button
+                        id="visual-density-reanalyze-now"
+                        type="button"
+                        disabled={visualReanalyzeBusy}
+                        title={t("tuning.visualDensityReanalyzeNowTitle", {
+                          target: effectiveVisualDensity,
+                        })}
+                        onClick={async () => {
+                          const pending = getPendingReanalyze();
+                          if (!pending) {
+                            return;
+                          }
+                          setVisualReanalyzeBusy(true);
+                          try {
+                            const ok = await performReanalyze(
+                              getAppContext(),
+                              pending,
+                              { visualSubdivisions: effectiveVisualDensity },
+                            );
+                            if (ok) {
+                              setPendingVisualDensityPrompt(null);
+                              useAppStore.setState({
+                                tuningModalOpen: false,
+                              });
+                            }
+                          } finally {
+                            setVisualReanalyzeBusy(false);
+                          }
+                        }}
+                      >
+                        {t("tuning.visualDensityReanalyzeNow")}
+                      </button>
+                    ) : null}
                   </div>
                   {promptTarget ? (
                     <div

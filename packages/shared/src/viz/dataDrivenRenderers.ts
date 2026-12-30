@@ -3,6 +3,7 @@ import {
   MAX_EDGES_BASE,
 } from "../constants/visualization";
 import type { Edge, PredictedJump, QuantumBase, TrackSliceMeta } from "../engine/types";
+import { parseCssColorToRgba } from "./viz3dWebGL";
 import {
   HIGHWAY_AHEAD_BEATS,
   HIGHWAY_BEHIND_BEATS,
@@ -337,8 +338,220 @@ function drawBeatMarkers(
   }
 }
 
+let soundscapeHeatmapCanvas: HTMLCanvasElement | null = null;
+
 /**
- * Draws the 2D Soundscape base layer: subtle reticle, 48x48 Gaussian density field,
+ * Runs a multi-pass separable 5-tap Gaussian blur (`[1, 4, 6, 4, 1] / 16`) over a
+ * premultiplied RGBA float buffer (`size x size x 4`) so dense overlapping cells
+ * blend into a smooth aurora instead of hard checkerboard squares.
+ */
+function blurPremultipliedRgbaGrid(
+  src: Float32Array,
+  size: number,
+  passes: number,
+): Float32Array {
+  const weights = [1 / 16, 4 / 16, 6 / 16, 4 / 16, 1 / 16];
+  let current = src;
+  let temp = new Float32Array(src.length);
+  const last = size - 1;
+
+  for (let pass = 0; pass < passes; pass += 1) {
+    // Horizontal pass.
+    for (let r = 0; r < size; r += 1) {
+      const rowBase = r * size;
+      for (let c = 0; c < size; c += 1) {
+        let rr = 0;
+        let gg = 0;
+        let bb = 0;
+        let aa = 0;
+        for (let k = -2; k <= 2; k += 1) {
+          const cc = c + k < 0 ? 0 : c + k > last ? last : c + k;
+          const off = (rowBase + cc) * 4;
+          const w = weights[k + 2];
+          rr += current[off] * w;
+          gg += current[off + 1] * w;
+          bb += current[off + 2] * w;
+          aa += current[off + 3] * w;
+        }
+        const outOff = (rowBase + c) * 4;
+        temp[outOff] = rr;
+        temp[outOff + 1] = gg;
+        temp[outOff + 2] = bb;
+        temp[outOff + 3] = aa;
+      }
+    }
+
+    // Vertical pass.
+    const next = new Float32Array(src.length);
+    for (let r = 0; r < size; r += 1) {
+      for (let c = 0; c < size; c += 1) {
+        let rr = 0;
+        let gg = 0;
+        let bb = 0;
+        let aa = 0;
+        for (let k = -2; k <= 2; k += 1) {
+          const rrIdx = r + k < 0 ? 0 : r + k > last ? last : r + k;
+          const off = (rrIdx * size + c) * 4;
+          const w = weights[k + 2];
+          rr += temp[off] * w;
+          gg += temp[off + 1] * w;
+          bb += temp[off + 2] * w;
+          aa += temp[off + 3] * w;
+        }
+        const outOff = (r * size + c) * 4;
+        next[outOff] = rr;
+        next[outOff + 1] = gg;
+        next[outOff + 2] = bb;
+        next[outOff + 3] = aa;
+      }
+    }
+    current = next;
+    temp = new Float32Array(src.length);
+  }
+  return current;
+}
+
+/**
+ * Draws the Soundscape acoustic density heatmap as a smoothly blurred, bilinearly upscaled
+ * field whose opacity automatically softens at high visual densities (`8x..128x`) so outer
+ * clusters stay framed without creating checkerboard noise in the dense core.
+ */
+function drawSmoothSoundscapeHeatmap(
+  ctx: CanvasRenderingContext2D,
+  helpers: CustomVizRenderHelpers,
+  bounds: { left: number; top: number; width: number; height: number },
+  cache: ReturnType<typeof computeSoundscapeProjection>,
+  density: number,
+  mode: string,
+): void {
+  const { theme } = helpers;
+  const dSize = cache.densitySize;
+  // Dial back heatmap strength as sub-beat density rises (dense point clouds self-shade).
+  const maxAlpha =
+    density >= 32 ? 0.16 : density >= 8 ? 0.22 : density >= 2 ? 0.3 : 0.38;
+  const defaultRgb: [number, number, number, number] = theme.beatHighlightRgb
+    ? [
+        theme.beatHighlightRgb.r / 255,
+        theme.beatHighlightRgb.g / 255,
+        theme.beatHighlightRgb.b / 255,
+        1,
+      ]
+    : [74 / 255, 199 / 255, 1, 1];
+
+  const resolveCellAlpha = (val: number) =>
+    Math.min(maxAlpha, Math.pow(val, 0.72) * maxAlpha);
+
+  if (typeof document !== "undefined" && typeof ctx.drawImage === "function") {
+    if (!soundscapeHeatmapCanvas) {
+      soundscapeHeatmapCanvas = document.createElement("canvas");
+    }
+    if (
+      soundscapeHeatmapCanvas.width !== dSize ||
+      soundscapeHeatmapCanvas.height !== dSize
+    ) {
+      soundscapeHeatmapCanvas.width = dSize;
+      soundscapeHeatmapCanvas.height = dSize;
+    }
+    const offCtx = soundscapeHeatmapCanvas.getContext("2d");
+    if (offCtx && typeof offCtx.createImageData === "function") {
+      const premul = new Float32Array(dSize * dSize * 4);
+      const fallbackCss = themeHighlightRgba(
+        theme,
+        1,
+        "rgba(74, 199, 255, 1)",
+      );
+      for (let i = 0; i < dSize * dSize; i += 1) {
+        const val = cache.densityValues[i];
+        if (val <= 0.04) {
+          continue;
+        }
+        const alpha = resolveCellAlpha(val);
+        const repBeat = cache.densityRepBeats[i];
+        const rgba =
+          mode === "0" || repBeat < 0
+            ? defaultRgb
+            : parseCssColorToRgba(
+                helpers.resolveModeBeatColor(repBeat, 1, fallbackCss, val),
+                defaultRgb,
+              );
+        const off = i * 4;
+        premul[off] = rgba[0] * alpha;
+        premul[off + 1] = rgba[1] * alpha;
+        premul[off + 2] = rgba[2] * alpha;
+        premul[off + 3] = alpha;
+      }
+
+      const blurred = blurPremultipliedRgbaGrid(premul, dSize, 2);
+      const img = offCtx.createImageData(dSize, dSize);
+      const pixels = img.data;
+      for (let i = 0; i < dSize * dSize; i += 1) {
+        const off = i * 4;
+        const a = blurred[off + 3];
+        if (a <= 0.002) {
+          continue;
+        }
+        const invA = 1 / a;
+        pixels[off] = Math.round(Math.min(1, blurred[off] * invA) * 255);
+        pixels[off + 1] = Math.round(Math.min(1, blurred[off + 1] * invA) * 255);
+        pixels[off + 2] = Math.round(Math.min(1, blurred[off + 2] * invA) * 255);
+        pixels[off + 3] = Math.round(Math.min(1, a) * 255);
+      }
+      offCtx.putImageData(img, 0, 0);
+
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      if ("imageSmoothingQuality" in ctx) {
+        ctx.imageSmoothingQuality = "high";
+      }
+      ctx.drawImage(
+        soundscapeHeatmapCanvas,
+        bounds.left,
+        bounds.top,
+        bounds.width,
+        bounds.height,
+      );
+      ctx.restore();
+      return;
+    }
+  }
+
+  // Fallback for headless/mocked Canvas2D contexts without ImageData/drawImage.
+  if (typeof ctx.fillRect === "function") {
+    const cellW = bounds.width / dSize;
+    const cellH = bounds.height / dSize;
+    const drawW = Math.max(1, Math.ceil(cellW));
+    const drawH = Math.max(1, Math.ceil(cellH));
+    for (let r = 0; r < dSize; r += 1) {
+      for (let c = 0; c < dSize; c += 1) {
+        const idx = r * dSize + c;
+        const val = cache.densityValues[idx];
+        if (val <= 0.05) {
+          continue;
+        }
+        const repBeat = cache.densityRepBeats[idx];
+        const alpha = resolveCellAlpha(val);
+        const fallback = themeHighlightRgba(
+          theme,
+          alpha,
+          `rgba(74, 199, 255, ${alpha.toFixed(3)})`,
+        );
+        ctx.fillStyle =
+          mode === "0" || repBeat < 0
+            ? fallback
+            : helpers.resolveModeBeatColor(repBeat, alpha, fallback, val);
+        ctx.fillRect(
+          bounds.left + c * cellW,
+          bounds.top + r * cellH,
+          drawW,
+          drawH,
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Draws the 2D Soundscape base layer: subtle reticle, smooth density field,
  * section cluster rings, chronological acoustic trajectory, branch edges, and beats.
  */
 export function drawSoundscapeBase(helpers: CustomVizRenderHelpers): void {
@@ -369,51 +582,9 @@ export function drawSoundscapeBase(helpers: CustomVizRenderHelpers): void {
   }
   ctx.stroke();
 
-  // 2. Splatted acoustic density field (keep vivid so clusters read clearly at 2x/4x).
+  // 2. Smooth blurred acoustic density field (auto-softened at high sub-beat densities).
   const density = visualPreferences.visualDensity ?? 1;
-  if (typeof ctx.fillRect === "function") {
-    const dSize = cache.densitySize;
-    const cellW = bounds.width / dSize;
-    const cellH = bounds.height / dSize;
-    const drawW = Math.max(1, Math.ceil(cellW));
-    const drawH = Math.max(1, Math.ceil(cellH));
-    for (let r = 0; r < dSize; r += 1) {
-      for (let c = 0; c < dSize; c += 1) {
-        const idx = r * dSize + c;
-        const val = cache.densityValues[idx];
-        if (val <= 0.05) {
-          continue;
-        }
-        const repBeat = cache.densityRepBeats[idx];
-        const alpha = Math.min(0.62, val * 0.46);
-        if (mode === "0" || repBeat < 0) {
-          ctx.fillStyle = themeHighlightRgba(
-            theme,
-            alpha,
-            `rgba(74, 199, 255, ${alpha.toFixed(3)})`,
-          );
-        } else {
-          const fallback = themeHighlightRgba(
-            theme,
-            alpha,
-            `rgba(74, 199, 255, ${alpha.toFixed(3)})`,
-          );
-          ctx.fillStyle = helpers.resolveModeBeatColor(
-            repBeat,
-            alpha,
-            fallback,
-            val,
-          );
-        }
-        ctx.fillRect(
-          bounds.left + c * cellW,
-          bounds.top + r * cellH,
-          drawW,
-          drawH,
-        );
-      }
-    }
-  }
+  drawSmoothSoundscapeHeatmap(ctx, helpers, bounds, cache, density, mode);
 
   // 3. Dashed section cluster halos.
   if (cache.sectionClusters.length > 0) {
@@ -477,19 +648,21 @@ export function drawSoundscapeBase(helpers: CustomVizRenderHelpers): void {
   // 5. Branch edges, anchor highlight, and density-scaled beat markers.
   drawBranchEdgesAndAnchor(ctx, helpers, maxDistance);
   const dotRadius =
-    density >= 64
-      ? 0.55
-      : density >= 32
-        ? 0.7
-        : density >= 16
-          ? 0.85
-          : density >= 8
-            ? 1.05
-            : density >= 4
-              ? 1.3
-              : density === 2
-                ? 1.6
-                : BEAT_DOT_RADIUS_PX;
+    density >= 128
+      ? 0.45
+      : density >= 64
+        ? 0.55
+        : density >= 32
+          ? 0.7
+          : density >= 16
+            ? 0.85
+            : density >= 8
+              ? 1.05
+              : density >= 4
+                ? 1.3
+                : density === 2
+                  ? 1.6
+                  : BEAT_DOT_RADIUS_PX;
   drawBeatMarkers(ctx, helpers, maxDistance, {
     getRadius: () => dotRadius,
   });
