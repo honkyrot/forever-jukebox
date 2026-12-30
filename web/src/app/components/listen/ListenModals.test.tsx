@@ -1261,6 +1261,137 @@ describe("TuningModal", () => {
     expect(document.getElementById("follow-playhead-2d-zoom")).toBeNull();
     expect(document.getElementById("follow-playhead-2d-orient")).toBeNull();
   });
+
+  it("prompts to re-analyze when choosing 2x/4x on a 1x track and switches immediately once analyzed", async () => {
+    const setVisualPreferences = vi.fn();
+    vi.mocked(getAppContext).mockReturnValue({
+      jukebox: { setVisualPreferences },
+    } as unknown as ReturnType<typeof getAppContext>);
+
+    act(() => {
+      useAppStore.setState({
+        tuningModalOpen: true,
+        playMode: "jukebox",
+        lastJobId: "job-123",
+        trackVisualSubdivisions: 1,
+        visualPreferences: {
+          ...useAppStore.getState().visualPreferences,
+          visualDensity: 1,
+          subBeatSnap: false,
+        },
+      });
+    });
+    render(<TuningModal />);
+
+    const densitySelect = document.getElementById(
+      "visual-density",
+    ) as HTMLSelectElement;
+    expect(densitySelect).not.toBeNull();
+    expect(densitySelect.value).toBe("1");
+    expect(document.getElementById("sub-beat-snap")).toBeNull();
+    expect(document.getElementById("visual-density-reanalyze-prompt")).toBeNull();
+
+    // Selecting 4x on a 1x track prompts to re-analyze instead of enabling 4x immediately.
+    fireEvent.change(densitySelect, { target: { value: "4" } });
+    expect(document.getElementById("visual-density-reanalyze-prompt")).not.toBeNull();
+    expect(document.getElementById("visual-density-reanalyze-confirm")).not.toBeNull();
+    expect(document.getElementById("sub-beat-snap")).toBeNull();
+    expect(useAppStore.getState().visualPreferences.visualDensity).toBe(1);
+
+    // Canceling restores 1x without re-analyzing.
+    await userEvent.click(
+      document.getElementById("visual-density-reanalyze-cancel")!,
+    );
+    expect(document.getElementById("visual-density-reanalyze-prompt")).toBeNull();
+
+    // Once the track has 4x visual_subbeats data, switching to 4x works immediately and unlocks sub-beat snap.
+    act(() => {
+      useAppStore.setState({ trackVisualSubdivisions: 4 });
+    });
+    fireEvent.change(densitySelect, { target: { value: "4" } });
+    expect(document.getElementById("visual-density-reanalyze-prompt")).toBeNull();
+    expect(useAppStore.getState().visualPreferences.visualDensity).toBe(4);
+    expect(localStorage.getItem("visualDensity")).toBe("4");
+    expect(setVisualPreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ visualDensity: 4 }),
+    );
+
+    const subSnapToggle = document.getElementById(
+      "sub-beat-snap",
+    ) as HTMLInputElement;
+    expect(subSnapToggle).not.toBeNull();
+    expect(subSnapToggle.checked).toBe(false);
+
+    await userEvent.click(subSnapToggle);
+    expect(useAppStore.getState().visualPreferences.subBeatSnap).toBe(true);
+    expect(localStorage.getItem("subBeatSnap")).toBe("true");
+    expect(setVisualPreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ subBeatSnap: true }),
+    );
+
+    fireEvent.change(densitySelect, { target: { value: "1" } });
+    expect(document.getElementById("sub-beat-snap")).toBeNull();
+  });
+
+  it("toggles live audio normalization and 2x/4x visual detail in Autocanonizer mode and syncs both engines", async () => {
+    const setPostMixNormalization = vi.fn();
+    const setAudioNormalization = vi.fn();
+    const setVisualPreferences = vi.fn();
+    const setAutocanonizerVisualPreferences = vi.fn();
+    vi.mocked(getAppContext).mockReturnValue({
+      player: { setPostMixNormalization },
+      jukebox: { setVisualPreferences },
+      autocanonizer: {
+        setAudioNormalization,
+        setVisualPreferences: setAutocanonizerVisualPreferences,
+        setLock2DViewport: vi.fn(),
+      },
+    } as unknown as ReturnType<typeof getAppContext>);
+
+    act(() => {
+      useAppStore.setState({
+        tuningModalOpen: true,
+        playMode: "autocanonizer",
+        audioNormalizationEnabled: false,
+        trackVisualSubdivisions: 4,
+        visualPreferences: {
+          ...useAppStore.getState().visualPreferences,
+          visualDensity: 1,
+          subBeatSnap: false,
+        },
+      });
+    });
+    render(<TuningModal />);
+
+    const normToggle = document.getElementById(
+      "audio-normalization-toggle",
+    ) as HTMLInputElement;
+    expect(normToggle).not.toBeNull();
+    expect(normToggle.checked).toBe(false);
+
+    await userEvent.click(normToggle);
+    expect(useAppStore.getState().audioNormalizationEnabled).toBe(true);
+    expect(localStorage.getItem("audioNormalizationEnabled")).toBe("true");
+    expect(setPostMixNormalization).toHaveBeenCalledWith(true);
+    expect(setAudioNormalization).toHaveBeenCalledWith(true);
+
+    const densitySelect = document.getElementById(
+      "visual-density",
+    ) as HTMLSelectElement;
+    expect(densitySelect).not.toBeNull();
+    fireEvent.change(densitySelect, { target: { value: "2" } });
+    expect(setAutocanonizerVisualPreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ visualDensity: 2 }),
+    );
+    const subSnap = document.getElementById(
+      "sub-beat-snap",
+    ) as HTMLInputElement;
+    expect(subSnap).not.toBeNull();
+    await userEvent.click(subSnap);
+    expect(setAutocanonizerVisualPreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ subBeatSnap: true }),
+    );
+  });
 });
 
 describe("InfoModal", () => {

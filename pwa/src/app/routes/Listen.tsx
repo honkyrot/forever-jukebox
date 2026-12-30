@@ -216,8 +216,10 @@ import {
   storeAudioBalance,
 } from "./listen/audioBalance";
 import {
+  resolveStoredAudioNormalizationEnabled,
   resolveStoredBpmBarEnabled,
   resolveStoredVisualPreferences,
+  storeAudioNormalizationEnabled,
   storeBpmBarEnabled,
   storeVisualPreferences,
 } from "./listen/visualPreferences";
@@ -404,9 +406,12 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
   );
   const [initialVolume] = React.useState(resolveStoredVolume);
 
-  // Visual preferences, BPM bar & lookahead state.
+  // Visual preferences, audio normalization, BPM bar & lookahead state.
   const [visualPreferences, setVisualPreferences] =
     React.useState<VisualPreferences>(() => resolveStoredVisualPreferences());
+  const [audioNormalizationEnabled, setAudioNormalizationEnabled] =
+    React.useState<boolean>(() => resolveStoredAudioNormalizationEnabled());
+  const audioNormalizationEnabledRef = React.useRef(audioNormalizationEnabled);
   const [vizViewportDirty, setVizViewportDirty] = React.useState(false);
   const [bpmBarEnabled, setBpmBarEnabled] = React.useState<boolean>(() =>
     resolveStoredBpmBarEnabled(),
@@ -1109,7 +1114,9 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     });
     autocanonizer.setVisible(playModeRef.current === "autocanonizer");
     autocanonizer.setActiveVizIndex?.(activeAutocanonizerVizIndex);
+    autocanonizer.setVisualPreferences?.(visualPreferences);
     autocanonizer.setLock2DViewport?.(Boolean(visualPreferences.lock2DViewport));
+    autocanonizer.setAudioNormalization?.(audioNormalizationEnabledRef.current);
     autocanonizer.setOnViewportChange?.((dirty) => {
       if (playModeRef.current === "autocanonizer") {
         setVizViewportDirty(dirty);
@@ -1377,7 +1384,9 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     autocanonizerRef.current?.setQuadMode?.(false);
     songsyncRef.current?.reset();
     playerRef.current.clearPostMixTrackGains?.();
-    playerRef.current.setPostMixNormalization?.(false);
+    playerRef.current.setPostMixNormalization?.(
+      audioNormalizationEnabledRef.current,
+    );
 
     const fileKey = `${file.name}:${file.size}:${file.lastModified}`;
     let cancelled = false;
@@ -2820,7 +2829,9 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       built.combined.sliceDurations,
       built.resolvedGainsPct.map((pct) => pct / 100),
     );
-    player.setPostMixNormalization?.(nextPostMixNorm);
+    player.setPostMixNormalization?.(
+      audioNormalizationEnabledRef.current || nextPostMixNorm,
+    );
 
     const activeAudioMode = jukeboxAudioModeRef.current;
     if (activeAudioMode === "cowbell") {
@@ -2931,7 +2942,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     setMixTitleOverride(null);
     setMixDurationOverrideSec(null);
     player.clearPostMixTrackGains?.();
-    player.setPostMixNormalization?.(false);
+    player.setPostMixNormalization?.(audioNormalizationEnabledRef.current);
 
     if (analysisRef.current && file) {
       const audioMode = jukeboxAudioModeRef.current;
@@ -4007,7 +4018,9 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     onPostMixNormalizeVolumeChange: (enabled: boolean) => {
       setPostMixNormalizeVolumeEnabled(enabled);
       if (multiTrackEnabledRef.current) {
-        playerRef.current?.setPostMixNormalization?.(enabled);
+        playerRef.current?.setPostMixNormalization?.(
+          audioNormalizationEnabledRef.current || enabled,
+        );
       }
     },
     mixTrackGainsPct,
@@ -4214,9 +4227,21 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       setVisualPreferences(next);
       vizControllerRef.current?.setVisualPreferences?.(next);
       songsyncRef.current?.setLock2DViewport?.(Boolean(next.lock2DViewport));
+      autocanonizerRef.current?.setVisualPreferences?.(next);
       autocanonizerRef.current?.setLock2DViewport?.(
         Boolean(next.lock2DViewport),
       );
+    },
+    audioNormalizationEnabled,
+    onAudioNormalizationChange: (enabled: boolean) => {
+      audioNormalizationEnabledRef.current = enabled;
+      storeAudioNormalizationEnabled(enabled);
+      setAudioNormalizationEnabled(enabled);
+      playerRef.current?.setPostMixNormalization?.(
+        enabled ||
+          (multiTrackEnabledRef.current && postMixNormalizeVolumeEnabled),
+      );
+      autocanonizerRef.current?.setAudioNormalization?.(enabled);
     },
     bpmBarEnabled,
     onBpmBarEnabledChange: (enabled: boolean) => {

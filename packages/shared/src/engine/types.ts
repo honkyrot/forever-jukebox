@@ -52,6 +52,18 @@ export interface Segment {
   which: number;
 }
 
+export interface VisualSubbeatFeature {
+  loudness_start: number;
+  loudness_max: number;
+  pitches: number[];
+  timbre: number[];
+}
+
+export interface VisualSubbeats {
+  subdivisions: number;
+  items: VisualSubbeatFeature[];
+}
+
 export type TimeSignatureBranchMode = "overwrite" | "combine";
 
 export interface Edge {
@@ -74,6 +86,7 @@ export interface TrackAnalysis {
   beats: QuantumBase[];
   tatums: QuantumBase[];
   segments: Segment[];
+  visualSubbeats?: VisualSubbeats;
   track?: TrackMeta;
   tracks?: TrackSliceMeta[];
 }

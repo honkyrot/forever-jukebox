@@ -228,6 +228,7 @@ function applyLoadedMixSources(
 		tempoSyncEnabled,
 		normalizeVolumeEnabled,
 		postMixNormalizeVolumeEnabled,
+		audioNormalizationEnabled,
 		mixTrackGainsPct,
 	} = useAppStore.getState();
 	const masterTempo = sources[0]?.tempo;
@@ -272,7 +273,9 @@ function applyLoadedMixSources(
 		combined.sliceDurations,
 		resolvedGainsPct.map((pct) => pct / 100),
 	);
-	context.player.setPostMixNormalization?.(postMixNormalizeVolumeEnabled);
+	context.player.setPostMixNormalization?.(
+		audioNormalizationEnabled || postMixNormalizeVolumeEnabled,
+	);
 	context.engine.updateConfig({
 		crossTrackOnly,
 		coverSync: coverSyncEnabled,
@@ -435,7 +438,9 @@ export async function disableMultiTrackMix(
 	stopPlayback(context);
 	useAppStore.setState({ multiTrackEnabled: false });
 	context.player.clearPostMixTrackGains?.();
-	context.player.setPostMixNormalization?.(false);
+	context.player.setPostMixNormalization?.(
+		Boolean(useAppStore.getState().audioNormalizationEnabled),
+	);
 	context.engine.updateConfig({
 		crossTrackOnly: false,
 		crossTrackThreshold: 0,
@@ -1090,10 +1095,13 @@ export function setPostMixNormalizeVolumeEnabled(
 	enabled: boolean,
 ): void {
 	useAppStore.setState({ postMixNormalizeVolumeEnabled: enabled });
-	if (!useAppStore.getState().multiTrackEnabled) {
+	const state = useAppStore.getState();
+	if (!state.multiTrackEnabled) {
 		return;
 	}
-	context.player.setPostMixNormalization?.(enabled);
+	context.player.setPostMixNormalization?.(
+		Boolean(state.audioNormalizationEnabled) || enabled,
+	);
 }
 
 /**

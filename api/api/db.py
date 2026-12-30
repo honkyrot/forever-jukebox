@@ -43,6 +43,7 @@ class Job:
     bpm_multiplier: float = 1.0
     bpm_locked: bool = False
     forced_bpm: Optional[float] = None
+    visual_subdivisions: int = 1
 
 
 JOB_SELECT_COLUMNS = (
@@ -51,7 +52,7 @@ JOB_SELECT_COLUMNS = (
     "CASE WHEN s.provider = 'youtube' THEN s.source_id ELSE NULL END AS source_id, "
     "s.provider AS source_provider, s.source_url, "
     "j.progress, s.play_count, j.created_at, j.updated_at, "
-    "j.bpm_multiplier, j.bpm_locked, j.forced_bpm"
+    "j.bpm_multiplier, j.bpm_locked, j.forced_bpm, j.visual_subdivisions"
 )
 
 # Public lists show only sources with a finished analysis.
@@ -84,7 +85,14 @@ def _job_from_row(row: tuple | None) -> Optional[Job]:
     bpm_multiplier = float(row[12]) if len(row) > 12 and row[12] is not None else 1.0
     bpm_locked = bool(row[13]) if len(row) > 13 and row[13] is not None else False
     forced_bpm = float(row[14]) if len(row) > 14 and row[14] is not None else None
-    return Job(*base, bpm_multiplier=bpm_multiplier, bpm_locked=bpm_locked, forced_bpm=forced_bpm)
+    visual_subdivisions = int(row[15]) if len(row) > 15 and row[15] is not None else 1
+    return Job(
+        *base,
+        bpm_multiplier=bpm_multiplier,
+        bpm_locked=bpm_locked,
+        forced_bpm=forced_bpm,
+        visual_subdivisions=visual_subdivisions,
+    )
 
 
 def _top_track_from_row(row: tuple) -> dict[str, object]:
@@ -581,11 +589,12 @@ def requeue_job_for_reanalysis(
     *,
     bpm_multiplier: float,
     forced_bpm: Optional[float] = None,
+    visual_subdivisions: Optional[int] = None,
     status: str = "queued",
     progress: int = 25,
     bpm_locked: Optional[bool] = None,
 ) -> Optional[str]:
-    """Atomically claim an idle job for BPM reanalysis and return its new ownership stamp."""
+    """Atomically claim an idle job for BPM or visual-detail reanalysis and return its new ownership stamp."""
     now = _utc_now()
     assignments = [
         "status = ?",
@@ -604,6 +613,9 @@ def requeue_job_for_reanalysis(
         now,
         now,
     ]
+    if visual_subdivisions is not None:
+        assignments.append("visual_subdivisions = ?")
+        params.append(int(visual_subdivisions))
     if bpm_locked is not None:
         assignments.append("bpm_locked = ?")
         params.append(1 if bpm_locked else 0)

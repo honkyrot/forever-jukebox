@@ -17,13 +17,20 @@ import {
   MAX_THREE_D_CAMERA_ZOOM,
   MIN_FOLLOW_2D_ZOOM,
   MIN_THREE_D_CAMERA_ZOOM,
+  VISUAL_DENSITY_OPTIONS,
   clampFollow2DZoom,
   clampThreeDCameraZoom,
+  normalizeVisualDensity,
   type ThreeDCameraMode,
   type VisualEffectMode,
   type VisualPreferences,
 } from "@forever-jukebox/shared/viz/JukeboxViz";
-import { updateVisualPreferences as applyVisualPreferencesPatch } from "../../playback-ui";
+import {
+  setAudioNormalizationEnabled,
+  updateVisualPreferences as applyVisualPreferencesPatch,
+} from "../../playback-ui";
+import { getAdminKey } from "../../admin";
+import { getPendingReanalyze, performReanalyze } from "../../reanalyze-job";
 import {
   DEFAULT_AUDIO_MODE_INTENSITY,
   MAX_AUDIO_MODE_INTENSITY,
@@ -261,7 +268,19 @@ export function TuningModal() {
     ),
   );
   const visualPreferences = useAppStore((s) => s.visualPreferences);
+  const audioNormalizationEnabled = useAppStore(
+    (s) => s.audioNormalizationEnabled,
+  );
+  const trackVisualSubdivisions = useAppStore((s) => s.trackVisualSubdivisions);
+  const lastJobId = useAppStore((s) => s.lastJobId);
+  const reanalyzeAdminOnly = useAppStore(
+    (s) => Boolean(s.appConfig?.reanalyze_admin_only),
+  );
   const audioVisualizerEnabled = useAppStore((s) => s.audioVisualizerEnabled);
+  const [pendingVisualDensityPrompt, setPendingVisualDensityPrompt] = useState<
+    2 | 4 | null
+  >(null);
+  const [visualReanalyzeBusy, setVisualReanalyzeBusy] = useState(false);
   const branchLookaheadEnabled = useAppStore((s) => s.branchLookaheadEnabled);
   const branchLookaheadCount = useAppStore((s) => s.branchLookaheadCount);
   const multiTrackEnabled = useAppStore((s) => s.multiTrackEnabled);
@@ -1720,6 +1739,26 @@ export function TuningModal() {
           </div>
         ) : null}
 
+        {isJukeboxMode || isAutocanonizerMode ? (
+          <div id="tuning-panel-audio" className="tuning-visuals-section">
+            <h3>{t("tuning.audioTitle")}</h3>
+            <div className="checkbox-row visuals-checkbox-row">
+              <label>
+                <input
+                  id="audio-normalization-toggle"
+                  type="checkbox"
+                  checked={audioNormalizationEnabled}
+                  onChange={(event) =>
+                    setAudioNormalizationEnabled(event.target.checked)
+                  }
+                />{" "}
+                {t("tuning.audioNormalization")}
+              </label>
+            </div>
+            <div className="hint">{t("tuning.audioNormalizationHint")}</div>
+          </div>
+        ) : null}
+
         <div id="tuning-panel-visuals" className="tuning-visuals-section">
           <h3>Visuals</h3>
           {isJukeboxMode ? (
@@ -1881,6 +1920,161 @@ export function TuningModal() {
               </div>
             </>
           ) : null}
+
+          {isJukeboxMode || isAutocanonizerMode ? (() => {
+            const requestedDensity = normalizeVisualDensity(
+              visualPreferences.visualDensity,
+            );
+            const effectiveVisualDensity =
+              trackVisualSubdivisions >= requestedDensity
+                ? requestedDensity
+                : trackVisualSubdivisions;
+            const promptTarget: 2 | 4 | null =
+              pendingVisualDensityPrompt &&
+              pendingVisualDensityPrompt > trackVisualSubdivisions
+                ? pendingVisualDensityPrompt
+                : requestedDensity > trackVisualSubdivisions
+                  ? (requestedDensity as 2 | 4)
+                  : null;
+            const selectValue = promptTarget ?? effectiveVisualDensity;
+            const hasAdminKey = Boolean(getAdminKey());
+            const adminBlocked = reanalyzeAdminOnly && !hasAdminKey;
+            const canReanalyzeVisual =
+              Boolean(lastJobId) && !adminBlocked && !visualReanalyzeBusy;
+
+            return (
+              <div className="visuals-subpanel">
+                <div className="visuals-subpanel-header">
+                  <h4 className="visuals-subpanel-title">
+                    {t("tuning.visualDetailTitle")}
+                  </h4>
+                </div>
+                <div className="visuals-subpanel-body">
+                  <div className="multi-time-sig-mode">
+                    <label htmlFor="visual-density">
+                      {t("tuning.visualDensity")}
+                    </label>
+                    <select
+                      id="visual-density"
+                      value={String(selectValue)}
+                      onChange={(event) => {
+                        const nextDensity = normalizeVisualDensity(
+                          event.target.value,
+                        );
+                        if (
+                          nextDensity === 1 ||
+                          trackVisualSubdivisions >= nextDensity
+                        ) {
+                          setPendingVisualDensityPrompt(null);
+                          updateVisualPreferences({
+                            visualDensity: nextDensity,
+                          });
+                        } else {
+                          setPendingVisualDensityPrompt(nextDensity);
+                        }
+                      }}
+                    >
+                      {VISUAL_DENSITY_OPTIONS.map((density) => (
+                        <option key={density} value={String(density)}>
+                          {t(`tuning.visualDensity${density}x`)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {promptTarget ? (
+                    <div
+                      id="visual-density-reanalyze-prompt"
+                      className="visual-density-reanalyze-prompt"
+                    >
+                      <div className="hint">
+                        {adminBlocked
+                          ? t("tuning.visualDensityReanalyzeAdminOnly")
+                          : !lastJobId
+                            ? t("tuning.visualDensityReanalyzeUnavailable", {
+                                target: promptTarget,
+                              })
+                            : t("tuning.visualDensityReanalyzePrompt", {
+                                current: trackVisualSubdivisions,
+                                target: promptTarget,
+                              })}
+                      </div>
+                      <div className="checkbox-row">
+                        {canReanalyzeVisual ? (
+                          <button
+                            id="visual-density-reanalyze-confirm"
+                            type="button"
+                            disabled={visualReanalyzeBusy}
+                            onClick={async () => {
+                              const pending = getPendingReanalyze();
+                              if (!pending) {
+                                return;
+                              }
+                              setVisualReanalyzeBusy(true);
+                              try {
+                                updateVisualPreferences({
+                                  visualDensity: promptTarget,
+                                });
+                                const ok = await performReanalyze(
+                                  getAppContext(),
+                                  pending,
+                                  { visualSubdivisions: promptTarget },
+                                );
+                                if (ok) {
+                                  setPendingVisualDensityPrompt(null);
+                                  useAppStore.setState({
+                                    tuningModalOpen: false,
+                                  });
+                                }
+                              } finally {
+                                setVisualReanalyzeBusy(false);
+                              }
+                            }}
+                          >
+                            {t("tuning.visualDensityReanalyzeConfirm", {
+                              target: promptTarget,
+                            })}
+                          </button>
+                        ) : null}
+                        <button
+                          id="visual-density-reanalyze-cancel"
+                          type="button"
+                          onClick={() => {
+                            setPendingVisualDensityPrompt(null);
+                            if (requestedDensity > trackVisualSubdivisions) {
+                              updateVisualPreferences({
+                                visualDensity: trackVisualSubdivisions,
+                              });
+                            }
+                          }}
+                        >
+                          {t("tuning.visualDensityReanalyzeCancel", {
+                            current: trackVisualSubdivisions,
+                          })}
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                  {effectiveVisualDensity > 1 ? (
+                    <div className="checkbox-row">
+                      <label>
+                        <input
+                          id="sub-beat-snap"
+                          type="checkbox"
+                          checked={Boolean(visualPreferences.subBeatSnap)}
+                          onChange={(event) =>
+                            updateVisualPreferences({
+                              subBeatSnap: event.target.checked,
+                            })
+                          }
+                        />{" "}
+                        {t("tuning.subBeatSnap")}
+                      </label>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })() : null}
 
           <div className="visuals-subpanel">
             <div className="visuals-subpanel-header">

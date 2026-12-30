@@ -86,6 +86,7 @@ from .jobs_runtime import (
     ANALYSIS_MISSING_MESSAGE,
     delete_job_artifacts,
     download_source_audio,
+    ensure_browser_playable_audio,
     queue_download,
     submit_download,
     error_code_for,
@@ -120,6 +121,7 @@ SUPPORTED_USER_SOURCE_PROVIDERS = {"youtube", "soundcloud", "bandcamp"}
 SUPPORTED_SOURCE_PROVIDERS = {"youtube", "soundcloud", "bandcamp", "upload"}
 JOB_NOT_FOUND_DETAIL = "Job not found"
 VALID_BPM_MULTIPLIERS = {0.5, 1.0, 2.0}
+VALID_VISUAL_SUBDIVISIONS = {1, 2, 4}
 MIN_FORCED_BPM = 20.0
 MAX_FORCED_BPM = 300.0
 
@@ -511,6 +513,7 @@ def _job_response(job, analysis: Any | None = None) -> JSONResponse:
         "bpm_multiplier": job.bpm_multiplier,
         "bpm_locked": job.bpm_locked,
         "forced_bpm": job.forced_bpm,
+        "visual_subdivisions": job.visual_subdivisions,
     }
     if job.status in {"queued", "processing", "downloading"}:
         progress = job.progress if job.status == "processing" else None
@@ -753,6 +756,7 @@ async def upload_audio(file: UploadFile = File(...)) -> JSONResponse:
             )
 
     try:
+        target_path = await run_in_threadpool(ensure_browser_playable_audio, target_path)
         await run_in_threadpool(store.save_audio, job_id, target_path)
     except Exception as exc:
         target_path.unlink(missing_ok=True)
@@ -984,8 +988,17 @@ def reanalyze_job_by_id(
         raise HTTPException(status_code=404, detail=JOB_NOT_FOUND_DETAIL)
 
     forced_bpm_provided = "forced_bpm" in payload.model_fields_set
-    if payload.bpm_multiplier is None and not forced_bpm_provided and payload.bpm_locked is None:
-        raise HTTPException(status_code=400, detail="bpm_multiplier, forced_bpm, or bpm_locked is required")
+    visual_subdivisions_provided = payload.visual_subdivisions is not None
+    if (
+        payload.bpm_multiplier is None
+        and not forced_bpm_provided
+        and payload.bpm_locked is None
+        and not visual_subdivisions_provided
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="bpm_multiplier, forced_bpm, visual_subdivisions, or bpm_locked is required",
+        )
 
     multiplier: float | None = None
     if payload.bpm_multiplier is not None:
@@ -1007,6 +1020,18 @@ def reanalyze_job_by_id(
             raise HTTPException(status_code=400, detail="forced_bpm must be between 20 and 300")
         forced_bpm = round(candidate_bpm, 3)
 
+    visual_subdivisions: int | None = None
+    if payload.visual_subdivisions is not None:
+        if isinstance(payload.visual_subdivisions, bool):
+            raise HTTPException(status_code=400, detail="visual_subdivisions must be 1, 2, or 4")
+        try:
+            candidate_sub = int(payload.visual_subdivisions)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="visual_subdivisions must be 1, 2, or 4") from exc
+        if candidate_sub not in VALID_VISUAL_SUBDIVISIONS:
+            raise HTTPException(status_code=400, detail="visual_subdivisions must be 1, 2, or 4")
+        visual_subdivisions = candidate_sub
+
     if forced_bpm is not None and multiplier is not None and multiplier != 1.0:
         raise HTTPException(status_code=400, detail="Cannot combine non-1x bpm_multiplier with forced_bpm")
 
@@ -1014,11 +1039,12 @@ def reanalyze_job_by_id(
     if payload.bpm_locked is not None and not is_admin:
         require_admin_key(admin_key)
 
-    reanalyze_requested = multiplier is not None or forced_bpm_provided
+    bpm_change_requested = multiplier is not None or forced_bpm_provided
+    reanalyze_requested = bpm_change_requested or visual_subdivisions is not None
     if reanalyze_requested:
         if _reanalyze_admin_only() and not is_admin:
             require_admin_key(admin_key)
-        if job.bpm_locked and not is_admin:
+        if bpm_change_requested and job.bpm_locked and not is_admin:
             raise HTTPException(
                 status_code=403,
                 detail="BPM reanalysis is locked by an admin for this track",
@@ -1036,8 +1062,18 @@ def reanalyze_job_by_id(
         )
         return _job_response(updated)
 
-    effective_multiplier = 1.0 if forced_bpm is not None else (multiplier if multiplier is not None else 1.0)
-    effective_forced_bpm = forced_bpm
+    if bpm_change_requested:
+        effective_multiplier = (
+            1.0 if forced_bpm is not None else (multiplier if multiplier is not None else 1.0)
+        )
+        effective_forced_bpm = forced_bpm
+    else:
+        # Preserve existing BPM settings when reanalyzing strictly for visual detail.
+        effective_multiplier = job.bpm_multiplier
+        effective_forced_bpm = job.forced_bpm
+    effective_visual_subdivisions = (
+        visual_subdivisions if visual_subdivisions is not None else job.visual_subdivisions
+    )
 
     if job.status in {"downloading", "queued", "processing"}:
         raise HTTPException(status_code=409, detail="Job is already in progress")
@@ -1050,6 +1086,7 @@ def reanalyze_job_by_id(
             job.updated_at,
             bpm_multiplier=effective_multiplier,
             forced_bpm=effective_forced_bpm,
+            visual_subdivisions=effective_visual_subdivisions,
             status="queued",
             progress=25,
             bpm_locked=payload.bpm_locked,
@@ -1069,6 +1106,7 @@ def reanalyze_job_by_id(
             job.updated_at,
             bpm_multiplier=effective_multiplier,
             forced_bpm=effective_forced_bpm,
+            visual_subdivisions=effective_visual_subdivisions,
             status="downloading",
             progress=0,
             bpm_locked=payload.bpm_locked,
@@ -1090,6 +1128,7 @@ def reanalyze_job_by_id(
         source=refreshed.source_provider or "unknown",
         bpm_multiplier=effective_multiplier,
         forced_bpm=effective_forced_bpm,
+        visual_subdivisions=effective_visual_subdivisions,
         bpm_locked=refreshed.bpm_locked,
     )
     return _job_response(refreshed)

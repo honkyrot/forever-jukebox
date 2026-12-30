@@ -91,6 +91,7 @@ def run_job(
     artist: str | None = None,
     bpm_multiplier: float = 1.0,
     forced_bpm: float | None = None,
+    visual_subdivisions: int = 1,
 ) -> float | None:
     """Analyse the job's audio and store the result; returns the track duration if known."""
     if not ENGINE_REPO.exists():
@@ -103,13 +104,15 @@ def run_job(
             raise JobFailure("Audio file is missing")
         output_abs = store.analysis_output_path(job_id)
         output_abs.parent.mkdir(parents=True, exist_ok=True)
-        # Preserve the 6-argument signature when multiplier is 1.0 and forced_bpm is unset for existing test mocks.
-        if bpm_multiplier != 1.0 or forced_bpm is not None:
+        # Preserve the 6-argument signature when all optional overrides are default for existing test mocks.
+        if bpm_multiplier != 1.0 or forced_bpm is not None or visual_subdivisions > 1:
             engine_kwargs: dict[str, object] = {}
             if bpm_multiplier != 1.0:
                 engine_kwargs["bpm_multiplier"] = bpm_multiplier
             if forced_bpm is not None:
                 engine_kwargs["forced_bpm"] = forced_bpm
+            if visual_subdivisions > 1:
+                engine_kwargs["visual_subdivisions"] = visual_subdivisions
             _run_engine(job_id, input_abs, output_abs, env, title, artist, **engine_kwargs)  # type: ignore[arg-type]
         else:
             _run_engine(job_id, input_abs, output_abs, env, title, artist)
@@ -129,6 +132,7 @@ def _run_engine(
     artist: str | None,
     bpm_multiplier: float = 1.0,
     forced_bpm: float | None = None,
+    visual_subdivisions: int = 1,
 ) -> None:
     def map_engine_progress(value: int) -> int:
         return max(0, min(API_PROGRESS_END, int(value)))
@@ -150,6 +154,8 @@ def _run_engine(
         cmd.extend(["--bpm-multiplier", str(bpm_multiplier)])
     if forced_bpm is not None:
         cmd.extend(["--forced-bpm", str(forced_bpm)])
+    if visual_subdivisions > 1:
+        cmd.extend(["--visual-subdivisions", str(visual_subdivisions)])
 
     proc = subprocess.Popen(
         cmd,
@@ -314,6 +320,8 @@ def run_worker_loop() -> None:
                 job_kwargs["bpm_multiplier"] = job.bpm_multiplier
             if job.forced_bpm is not None:
                 job_kwargs["forced_bpm"] = job.forced_bpm
+            if job.visual_subdivisions > 1:
+                job_kwargs["visual_subdivisions"] = job.visual_subdivisions
             if job_kwargs:
                 duration_s = run_job(
                     job.id,

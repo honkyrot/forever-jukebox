@@ -27,6 +27,7 @@ export type PendingReanalyze = {
   currentTempoBpm: number | null;
   currentMultiplier: BpmMultiplier;
   currentForcedBpm: number | null;
+  currentVisualSubdivisions?: 1 | 2 | 4;
   bpmLocked: boolean;
   adminKey: string | null;
 };
@@ -100,21 +101,30 @@ export function getPendingReanalyze(): PendingReanalyze | null {
     currentTempoBpm: state.trackTempoBpm,
     currentMultiplier: normalizeBpmMultiplier(state.trackBpmMultiplier),
     currentForcedBpm: normalizeForcedBpm(state.trackForcedBpm),
+    currentVisualSubdivisions: state.trackVisualSubdivisions,
     bpmLocked: Boolean(state.trackBpmLocked),
     adminKey: getAdminKey(),
   };
 }
 
 /**
- * Submits a server-side BPM reanalysis or admin lock change and refreshes active playback state.
+ * Submits a server-side BPM or visual-detail reanalysis (or admin lock change)
+ * and refreshes active playback state.
  */
 export async function performReanalyze(
   context: AppContext,
   pending: PendingReanalyze,
-  next: { bpmMultiplier?: BpmMultiplier; forcedBpm?: number | null; bpmLocked?: boolean },
+  next: {
+    bpmMultiplier?: BpmMultiplier;
+    forcedBpm?: number | null;
+    bpmLocked?: boolean;
+    visualSubdivisions?: 1 | 2 | 4;
+  },
 ): Promise<boolean> {
   const hasBpmChange = next.bpmMultiplier !== undefined || next.forcedBpm !== undefined;
-  if (!hasBpmChange && next.bpmLocked === undefined) {
+  const hasVisualChange = next.visualSubdivisions !== undefined;
+  const hasReanalyzeChange = hasBpmChange || hasVisualChange;
+  if (!hasReanalyzeChange && next.bpmLocked === undefined) {
     return false;
   }
 
@@ -122,6 +132,7 @@ export async function performReanalyze(
     bpm_multiplier?: BpmMultiplier;
     forced_bpm?: number | null;
     bpm_locked?: boolean;
+    visual_subdivisions?: 1 | 2 | 4;
   } = {};
   if (next.forcedBpm !== undefined) {
     requestPayload.forced_bpm = next.forcedBpm;
@@ -132,6 +143,9 @@ export async function performReanalyze(
     }
   } else if (next.bpmMultiplier !== undefined) {
     requestPayload.bpm_multiplier = next.bpmMultiplier;
+  }
+  if (next.visualSubdivisions !== undefined) {
+    requestPayload.visual_subdivisions = next.visualSubdivisions;
   }
   if (next.bpmLocked !== undefined) {
     requestPayload.bpm_locked = next.bpmLocked;
@@ -147,7 +161,7 @@ export async function performReanalyze(
     const stillViewingJob = liveState.lastJobId === pending.jobId;
 
     // Lock-only update: update the store flag without interrupting playback or re-polling.
-    if (!hasBpmChange) {
+    if (!hasReanalyzeChange) {
       const nextLocked = Boolean(response?.bpm_locked ?? next.bpmLocked);
       if (stillViewingJob) {
         useAppStore.setState({ trackBpmLocked: nextLocked });
@@ -163,7 +177,7 @@ export async function performReanalyze(
       return true;
     }
 
-    // Invalidate derived client caches so swing/wubmachine/mixes rebuild from the new beat grid.
+    // Invalidate derived client caches so swing/wubmachine/mixes rebuild cleanly.
     stopPlayback(context);
     clearCachedMultiTrackSources();
     clearCachedSongSyncSources();
@@ -179,9 +193,16 @@ export async function performReanalyze(
     discardCustomAnchorEdit(context);
     context.engine.clearDeletedEdges();
     context.jukebox?.setSelectedEdge(null);
-    const nextMultiplier: BpmMultiplier =
-      next.forcedBpm != null ? 1 : (next.bpmMultiplier ?? 1);
-    const nextForcedBpm = next.forcedBpm ?? null;
+    const nextMultiplier: BpmMultiplier = hasBpmChange
+      ? next.forcedBpm != null
+        ? 1
+        : (next.bpmMultiplier ?? 1)
+      : pending.currentMultiplier;
+    const nextForcedBpm = hasBpmChange
+      ? (next.forcedBpm ?? null)
+      : pending.currentForcedBpm;
+    const nextVisualSubdivisions: 1 | 2 | 4 =
+      next.visualSubdivisions ?? pending.currentVisualSubdivisions ?? 1;
     useAppStore.setState({
       analysisLoaded: false,
       vizData: null,
@@ -190,6 +211,7 @@ export async function performReanalyze(
       deletedEdgeIds: [],
       trackBpmMultiplier: nextMultiplier,
       trackForcedBpm: nextForcedBpm,
+      trackVisualSubdivisions: nextVisualSubdivisions,
       trackBpmLocked: Boolean(response?.bpm_locked ?? next.bpmLocked ?? pending.bpmLocked),
     });
 

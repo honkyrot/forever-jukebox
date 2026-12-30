@@ -47,6 +47,7 @@ export type VizRenderPreferences = {
   visualEffectMode: "0" | "1" | "2" | "3" | "4";
   useSquareBeats: boolean;
   useAltSeekShape: boolean;
+  visualDensity?: 1 | 2 | 4;
 };
 
 export type VizRenderData = {
@@ -519,7 +520,8 @@ export function drawHorizonBase(helpers: CustomVizRenderHelpers): void {
 
   // 2. Three layered topographic elevation strips + mirrored underwater reflection.
   if (typeof ctx.fillRect === "function" && count >= 2) {
-    const strips = Math.min(count, 160);
+    const density = visualPreferences.visualDensity ?? 1;
+    const strips = Math.min(count, 160 * density);
     const stripW = bounds.width / strips;
     const drawW = Math.max(1, Math.ceil(stripW));
 

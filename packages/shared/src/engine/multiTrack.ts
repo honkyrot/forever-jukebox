@@ -4,6 +4,8 @@ import type {
   Segment,
   TrackAnalysis,
   TrackSliceMeta,
+  VisualSubbeatFeature,
+  VisualSubbeats,
 } from "./types";
 
 export interface MultiTrackEntry {
@@ -165,6 +167,18 @@ export function mergeTrackAnalyses(
   const tatums: QuantumBase[] = [];
   const segments: Segment[] = [];
   const tracks: TrackSliceMeta[] = [];
+  // Track optional per-beat visual sub-beat features when all merged tracks share the same subdivision factor.
+  const firstSubdivisions = normalizedEntries[0]?.analysis.visualSubbeats?.subdivisions;
+  const canMergeVisualSubbeats =
+    typeof firstSubdivisions === "number" &&
+    firstSubdivisions >= 1 &&
+    normalizedEntries.every(
+      ({ analysis }) =>
+        analysis.visualSubbeats?.subdivisions === firstSubdivisions &&
+        analysis.visualSubbeats.items.length ===
+          analysis.beats.length * firstSubdivisions,
+    );
+  const mergedVisualSubbeatItems: VisualSubbeatFeature[] = [];
 
   let cumulativeOffset = 0;
 
@@ -223,6 +237,16 @@ export function mergeTrackAnalyses(
     beats.push(...analysis.beats);
     tatums.push(...analysis.tatums);
     segments.push(...analysis.segments);
+    if (canMergeVisualSubbeats && analysis.visualSubbeats) {
+      for (const item of analysis.visualSubbeats.items) {
+        mergedVisualSubbeatItems.push({
+          loudness_start: item.loudness_start + loudnessDelta,
+          loudness_max: item.loudness_max + loudnessDelta,
+          pitches: [...item.pitches],
+          timbre: [...item.timbre],
+        });
+      }
+    }
 
     const scaledDuration =
       typeof entry.durationSec === "number" &&
@@ -259,12 +283,18 @@ export function mergeTrackAnalyses(
     .filter((t): t is string => Boolean(t))
     .join(" × ");
 
+  const visualSubbeats: VisualSubbeats | undefined =
+    canMergeVisualSubbeats && firstSubdivisions
+      ? { subdivisions: firstSubdivisions, items: mergedVisualSubbeatItems }
+      : undefined;
+
   return {
     sections,
     bars,
     beats,
     tatums,
     segments,
+    ...(visualSubbeats ? { visualSubbeats } : {}),
     track: {
       title: combinedTitle || undefined,
       duration: cumulativeOffset,

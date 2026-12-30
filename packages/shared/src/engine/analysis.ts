@@ -1,4 +1,11 @@
-import { QuantumBase, Segment, TrackAnalysis, TrackMeta } from "./types";
+import {
+  QuantumBase,
+  Segment,
+  TrackAnalysis,
+  TrackMeta,
+  VisualSubbeatFeature,
+  VisualSubbeats,
+} from "./types";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -125,6 +132,65 @@ function parseTrackMeta(value: unknown): TrackMeta | undefined {
   return meta;
 }
 
+function parseVisualSubbeats(value: unknown): VisualSubbeats | undefined {
+  if (!isObject(value)) {
+    return undefined;
+  }
+  const subdivisions =
+    typeof value.subdivisions === "number" &&
+    Number.isInteger(value.subdivisions) &&
+    value.subdivisions >= 1
+      ? value.subdivisions
+      : null;
+  if (subdivisions === null || !Array.isArray(value.items)) {
+    return undefined;
+  }
+  const items: VisualSubbeatFeature[] = [];
+  for (let i = 0; i < value.items.length; i += 1) {
+    const raw = value.items[i];
+    if (!isObject(raw)) {
+      return undefined;
+    }
+    const loudStart = raw.loudness_start;
+    const loudMax = raw.loudness_max;
+    if (
+      typeof loudStart !== "number" ||
+      !Number.isFinite(loudStart) ||
+      typeof loudMax !== "number" ||
+      !Number.isFinite(loudMax) ||
+      !Array.isArray(raw.pitches) ||
+      raw.pitches.length < 12 ||
+      !Array.isArray(raw.timbre) ||
+      raw.timbre.length < 4
+    ) {
+      return undefined;
+    }
+    const pitches: number[] = [];
+    for (let p = 0; p < 12; p += 1) {
+      const val = raw.pitches[p];
+      if (typeof val !== "number" || !Number.isFinite(val)) {
+        return undefined;
+      }
+      pitches.push(val);
+    }
+    const timbre: number[] = [];
+    for (let t = 0; t < raw.timbre.length; t += 1) {
+      const val = raw.timbre[t];
+      if (typeof val !== "number" || !Number.isFinite(val)) {
+        return undefined;
+      }
+      timbre.push(val);
+    }
+    items.push({
+      loudness_start: loudStart,
+      loudness_max: loudMax,
+      pitches,
+      timbre,
+    });
+  }
+  return { subdivisions, items };
+}
+
 function resolveAnalysisRoot(data: UnknownRecord): UnknownRecord {
   if (isObject(data.analysis) && data.analysis.beats) {
     return data.analysis as UnknownRecord;
@@ -141,6 +207,7 @@ export function parseAnalysis(input: unknown): TrackAnalysis {
   const beats = parseQuantumList(root.beats, "beats");
   const tatums = parseQuantumList(root.tatums, "tatums");
   const segments = parseSegments(root.segments, "segments");
+  const visualSubbeats = parseVisualSubbeats(root.visual_subbeats);
 
   return {
     sections,
@@ -148,6 +215,7 @@ export function parseAnalysis(input: unknown): TrackAnalysis {
     beats,
     tatums,
     segments,
+    ...(visualSubbeats ? { visualSubbeats } : {}),
     track: parseTrackMeta(data.track),
   };
 }

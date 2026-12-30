@@ -3515,5 +3515,108 @@ describe("JukeboxViz", () => {
       expect((viz as any).activeIndex).toBe(1);
       viz.destroy();
     });
+
+    it("expands rendered beat count at 2x/4x visualDensity, maps clicks back to 1x beats, and toggles sub-beat snap", () => {
+      const galaxyIdx = VISUALIZATION_LABELS.indexOf("Galaxy");
+      const viz = new JukeboxViz(createContainer(), { initialIndex: galaxyIdx });
+      const onSelect = vi.fn();
+      viz.setOnSelect(onSelect);
+
+      const beats = Array.from({ length: 10 }, (_, which) => ({
+        which,
+        start: which * 0.5,
+        duration: 0.5,
+        overlappingSegments: [],
+        neighbors: [],
+        allNeighbors: [],
+      }));
+      const edge = {
+        id: 7,
+        src: beats[6],
+        dest: beats[2],
+        distance: 10,
+        deleted: false,
+      };
+      (beats[6].neighbors as any[]).push(edge);
+      (beats[6].allNeighbors as any[]).push(edge);
+
+      viz.setData({
+        beats: beats as any,
+        beatVisits: Array(10).fill(0),
+        beatColors: Array(10).fill("#4ac7ff"),
+        edges: [edge as any],
+        lastBranchPoint: 6,
+        anchorEdgeId: 7,
+        userAnchorEdgeId: null,
+        putBackAnchorEdgeId: null,
+        visualSubbeats: {
+          subdivisions: 4,
+          items: Array.from({ length: 40 }, (_, idx) => {
+            const pitches = Array(12).fill(0);
+            pitches[idx % 12] = 1;
+            return {
+              loudness_start: -20,
+              loudness_max: -12,
+              pitches,
+              timbre: [10, 5, -2, 1],
+            };
+          }),
+        },
+      });
+
+      const inner = (viz as any).activeViz;
+      expect(inner.positions).toHaveLength(10);
+
+      // Switching live to 4x expands visual positions to 40 while keeping raw beat count 10.
+      viz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        visualDensity: 4,
+        subBeatSnap: false,
+      });
+      expect(inner.positions).toHaveLength(40);
+      expect(inner.data.edges[0].src.which).toBe(24);
+      expect(inner.data.edges[0].dest.which).toBe(8);
+
+      // Update with raw beat 3 snaps to visual index 12 (3 * 4) when subBeatSnap is off.
+      viz.update(3, false, 2);
+      expect(inner.currentIndex).toBe(12);
+
+      // Clicking visual beat 14 (inside raw beat 3) selects raw beat 3.
+      const pt = inner.positions[14];
+      inner.handleCanvasClick({
+        clientX: pt.x,
+        clientY: pt.y,
+      } as MouseEvent);
+      expect(onSelect).toHaveBeenCalledWith(3);
+
+      // Enabling subBeatSnap while mid-beat snaps to the corresponding discrete sub-beat slot.
+      viz.setPlaybackMotion({
+        playing: true,
+        currentTime: 3 * 0.5 + 0.3, // 60% into beat 3 -> sub-step 2 of 4 -> visual index 14
+        playbackRate: 1,
+      });
+      viz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        visualDensity: 4,
+        subBeatSnap: true,
+      });
+      expect(inner.currentIndex).toBe(14);
+
+      // Disabling subBeatSnap returns playhead cleanly to primary 1x beat slot (12).
+      viz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        visualDensity: 4,
+        subBeatSnap: false,
+      });
+      expect(inner.currentIndex).toBe(12);
+
+      viz.destroy();
+    });
   });
 });

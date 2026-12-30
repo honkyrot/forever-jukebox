@@ -4,7 +4,24 @@ import type {
   PredictedJump,
   QuantumBase,
   TrackSliceMeta,
+  VisualSubbeats,
 } from "../engine/types";
+import {
+  DEFAULT_VISUAL_DENSITY,
+  VISUAL_DENSITY_OPTIONS,
+  expandVisualizationData,
+  normalizeVisualDensity,
+  resolveEffectiveVisualDensity,
+  type VisualDensity,
+} from "./visualDensity";
+
+export {
+  DEFAULT_VISUAL_DENSITY,
+  VISUAL_DENSITY_OPTIONS,
+  normalizeVisualDensity,
+  resolveEffectiveVisualDensity,
+  type VisualDensity,
+};
 import {
   moveCustomAnchorEnd,
   type CustomAnchor,
@@ -142,6 +159,7 @@ interface VisualizationData {
   anchorEdgeId: number | null;
   userAnchorEdgeId: number | null;
   tracks?: TrackSliceMeta[];
+  visualSubbeats?: VisualSubbeats;
 }
 
 const BEAT_DOT_RADIUS_PX = 2;
@@ -260,6 +278,8 @@ export type VisualPreferences = {
   visualEffectMode: VisualEffectMode;
   useSquareBeats: boolean;
   useAltSeekShape: boolean;
+  visualDensity?: VisualDensity;
+  subBeatSnap?: boolean;
   lock2DViewport?: boolean;
   followPlayhead2D?: boolean;
   followPlayhead2DZoom?: number;
@@ -274,6 +294,8 @@ export function readStoredVisualPreferences(): VisualPreferences {
       visualEffectMode: "0",
       useSquareBeats: false,
       useAltSeekShape: false,
+      visualDensity: DEFAULT_VISUAL_DENSITY,
+      subBeatSnap: false,
       lock2DViewport: false,
       followPlayhead2D: false,
       followPlayhead2DZoom: DEFAULT_FOLLOW_2D_ZOOM,
@@ -300,6 +322,10 @@ export function readStoredVisualPreferences(): VisualPreferences {
     visualEffectMode,
     useSquareBeats: localStorage.getItem("useSquareBeats") === "true",
     useAltSeekShape: localStorage.getItem("useAltSeekShape") === "true",
+    visualDensity: normalizeVisualDensity(
+      localStorage.getItem("visualDensity"),
+    ),
+    subBeatSnap: localStorage.getItem("subBeatSnap") === "true",
     lock2DViewport: localStorage.getItem("lock2DViewport") === "true",
     followPlayhead2D: localStorage.getItem("followPlayhead2D") === "true",
     followPlayhead2DZoom: clampFollow2DZoom(parsedFollowZoom),
@@ -327,6 +353,15 @@ export function persistVisualPreferences(
   }
   if (patch.useAltSeekShape !== undefined) {
     localStorage.setItem("useAltSeekShape", String(patch.useAltSeekShape));
+  }
+  if (patch.visualDensity !== undefined) {
+    localStorage.setItem(
+      "visualDensity",
+      String(normalizeVisualDensity(patch.visualDensity)),
+    );
+  }
+  if (patch.subBeatSnap !== undefined) {
+    localStorage.setItem("subBeatSnap", String(patch.subBeatSnap));
   }
   if (patch.lock2DViewport !== undefined) {
     localStorage.setItem("lock2DViewport", String(patch.lock2DViewport));
@@ -407,14 +442,24 @@ class CanvasViz {
 
   private size = { width: 0, height: 0 };
   private dpr = 0;
+  private rawData: VisualizationData | null = null;
   private data: VisualizationData | null = null;
+  private visualDensity: VisualDensity = DEFAULT_VISUAL_DENSITY;
+  private rawEdgeByVisualEdge = new Map<Edge, Edge>();
+  private visualEdgeByRawEdge = new Map<Edge, Edge>();
+  private syncVisualVisits: () => void = () => {};
   private positions: Array<{ x: number; y: number }> = [];
   private center = { x: 0, y: 0 };
   private readonly bendCache = new Map<string, boolean>();
 
+  private rawCurrentIndex = -1;
+  private currentSubStep = 0;
   private currentIndex = -1;
+  private subBeatTimerId: number | null = null;
   private jumpLine: JumpLine | null = null;
+  private rawSelectedEdge: Edge | null = null;
   private selectedEdge: Edge | null = null;
+  private rawPredictedJumps: PredictedJump[] = [];
   private predictedJumps: PredictedJump[] = [];
   private predictedJumpControls: Array<[number, number] | null> = [];
   private overlayTimerId: number | null = null;
@@ -429,6 +474,7 @@ class CanvasViz {
   private onSelect: ((index: number) => void) | null = null;
   private onEdgeSelect: ((edge: Edge | null) => void) | null = null;
   // Non-null while the user edits the custom anchor; holds beat indexes, never pixels.
+  private rawAnchorEdit: AnchorEditState | null = null;
   private anchorEdit: AnchorEditState | null = null;
   private anchorDrag: { pointerId: number; origin: AnchorEditState } | null = null;
   private onAnchorEditChange: AnchorEditHandler | null = null;
@@ -640,23 +686,276 @@ class CanvasViz {
       this.drawBase();
     } else {
       this.clearHoveredBeat();
+      this.cancelSubBeatSnap();
       this.cancelOverlayAnimation();
       this.cancelAutoOrbit();
       this.cancelFollow2D();
     }
   }
 
-  setData(data: VisualizationData) {
-    this.data = data;
-    this.pitchColors = computePitchBeatColors(data.beats);
+  /**
+   * Maps a raw 1x engine beat index and optional sub-beat step to the expanded visual beat index.
+   */
+  private toVisualBeatIndex(rawIndex: number, subStep = 0): number {
+    if (rawIndex < 0 || !this.data || this.data.beats.length === 0) {
+      return -1;
+    }
+    const clampedSub = Math.max(0, Math.min(this.visualDensity - 1, subStep));
+    return Math.min(
+      this.data.beats.length - 1,
+      rawIndex * this.visualDensity + clampedSub,
+    );
+  }
+
+  /**
+   * Maps a visual beat index back to its underlying 1x engine beat index.
+   */
+  private toRawBeatIndex(visualIndex: number): number {
+    if (visualIndex < 0) {
+      return -1;
+    }
+    return Math.floor(visualIndex / this.visualDensity);
+  }
+
+  /**
+   * Maps a raw 1x engine edge to its remapped visual edge when density > 1.
+   */
+  private toVisualEdge(edge: Edge | null): Edge | null {
+    if (!edge) {
+      return null;
+    }
+    return this.visualEdgeByRawEdge.get(edge) ?? edge;
+  }
+
+  /**
+   * Maps a visual edge back to the original 1x engine edge.
+   */
+  private toRawEdge(edge: Edge | null): Edge | null {
+    if (!edge) {
+      return null;
+    }
+    return this.rawEdgeByVisualEdge.get(edge) ?? edge;
+  }
+
+  /**
+   * Returns true when discrete sub-beat snapping should advance the playhead within each beat.
+   */
+  private shouldUseSubBeatSnap(): boolean {
+    return (
+      this.visualDensity > 1 &&
+      Boolean(this.visualPreferences.subBeatSnap) &&
+      !this.isHighwayMode &&
+      !this.prefersReducedMotion()
+    );
+  }
+
+  /**
+   * Cancels any scheduled discrete sub-beat snap timer.
+   */
+  private cancelSubBeatSnap(): void {
+    if (this.subBeatTimerId !== null) {
+      window.clearTimeout(this.subBeatTimerId);
+      this.subBeatTimerId = null;
+    }
+  }
+
+  /**
+   * Computes the current discrete sub-beat step (`0..density-1`) and milliseconds until the next step.
+   */
+  private resolveSubBeatTiming(now: number): {
+    step: number;
+    nextDelayMs: number | null;
+  } {
+    if (
+      !this.rawData ||
+      this.rawCurrentIndex < 0 ||
+      this.visualDensity <= 1
+    ) {
+      return { step: 0, nextDelayMs: null };
+    }
+    const rawBeats = this.rawData.beats;
+    const rawBeat = rawBeats[this.rawCurrentIndex];
+    const nextRawBeat = rawBeats[this.rawCurrentIndex + 1];
+    const durationFromBeat =
+      typeof rawBeat?.duration === "number" &&
+      Number.isFinite(rawBeat.duration) &&
+      rawBeat.duration > 0.02
+        ? rawBeat.duration
+        : null;
+    const durationFromNext =
+      nextRawBeat &&
+      typeof rawBeat?.start === "number" &&
+      typeof nextRawBeat.start === "number" &&
+      nextRawBeat.start - rawBeat.start > 0.02
+        ? nextRawBeat.start - rawBeat.start
+        : null;
+    const beatDuration = durationFromBeat ?? durationFromNext ?? 0.5;
+    const { playing, anchoredTime, anchoredAt, playbackRate } =
+      this.playbackMotion;
+    const rate = playbackRate > 0 ? playbackRate : 1;
+
+    let elapsedSec = 0;
+    if (
+      anchoredTime !== null &&
+      typeof rawBeat?.start === "number" &&
+      Number.isFinite(rawBeat.start)
+    ) {
+      const clockElapsed = playing
+        ? (Math.max(0, now - anchoredAt) / 1000) * rate
+        : 0;
+      const fromAnchor = anchoredTime + clockElapsed - rawBeat.start;
+      if (
+        fromAnchor >= -0.25 * beatDuration &&
+        fromAnchor <= 1.25 * beatDuration
+      ) {
+        elapsedSec = Math.max(0, fromAnchor);
+      } else if (playing && this.beatEnteredAt > 0) {
+        elapsedSec = (Math.max(0, now - this.beatEnteredAt) / 1000) * rate;
+      }
+    } else if (playing && this.beatEnteredAt > 0) {
+      elapsedSec = (Math.max(0, now - this.beatEnteredAt) / 1000) * rate;
+    }
+
+    const density = this.visualDensity;
+    const clampedElapsed = Math.max(
+      0,
+      Math.min(beatDuration * 0.999, elapsedSec),
+    );
+    const step = Math.max(
+      0,
+      Math.min(density - 1, Math.floor((clampedElapsed / beatDuration) * density)),
+    );
+    if (!playing || step >= density - 1) {
+      return { step, nextDelayMs: null };
+    }
+    const nextBoundarySec = ((step + 1) / density) * beatDuration;
+    const remainingSec = Math.max(0, nextBoundarySec - clampedElapsed);
+    const nextDelayMs = Math.max(12, Math.ceil((remainingSec / rate) * 1000));
+    return { step, nextDelayMs };
+  }
+
+  /**
+   * Schedules the next discrete sub-beat snap timer while playing in sub-beat snap mode.
+   */
+  private scheduleSubBeatSnap(): void {
+    this.cancelSubBeatSnap();
+    if (
+      !this.visible ||
+      !this.data ||
+      this.rawCurrentIndex < 0 ||
+      !this.shouldUseSubBeatSnap() ||
+      !this.playbackMotion.playing
+    ) {
+      return;
+    }
+    const { nextDelayMs } = this.resolveSubBeatTiming(performance.now());
+    if (nextDelayMs === null) {
+      return;
+    }
+    this.subBeatTimerId = window.setTimeout(() => {
+      this.subBeatTimerId = null;
+      this.handleSubBeatSnapTick();
+    }, nextDelayMs);
+  }
+
+  /**
+   * Advances the playhead to the next discrete sub-beat node without interpolation.
+   */
+  private handleSubBeatSnapTick(): void {
+    if (
+      !this.visible ||
+      !this.data ||
+      this.rawCurrentIndex < 0 ||
+      !this.shouldUseSubBeatSnap()
+    ) {
+      return;
+    }
+    const { step, nextDelayMs } = this.resolveSubBeatTiming(performance.now());
+    if (step !== this.currentSubStep) {
+      this.currentSubStep = step;
+      this.currentIndex = this.toVisualBeatIndex(this.rawCurrentIndex, step);
+      if (this.currentIndex >= 0) {
+        this.recentTrail.push(this.currentIndex);
+        const maxTrail = 20 * this.visualDensity;
+        if (this.recentTrail.length > maxTrail) {
+          this.recentTrail.shift();
+        }
+      }
+      if (this.isFollow2DActive && this.visible && this.data) {
+        this.follow2DReturning = false;
+        this.startFollow2DAnimation();
+      }
+      this.drawOverlay();
+    }
+    if (nextDelayMs !== null && this.playbackMotion.playing) {
+      this.subBeatTimerId = window.setTimeout(() => {
+        this.subBeatTimerId = null;
+        this.handleSubBeatSnapTick();
+      }, nextDelayMs);
+    }
+  }
+
+  /**
+   * Expands `rawData` using the active visual density, remaps indices/edges, and redraws.
+   */
+  private applyExpandedData(resetHistory: boolean): void {
+    if (!this.rawData) {
+      return;
+    }
+    const density = normalizeVisualDensity(this.visualPreferences.visualDensity);
+    const expanded = expandVisualizationData(this.rawData, density);
+    this.visualDensity = expanded.density;
+    this.data = expanded.data;
+    this.rawEdgeByVisualEdge = expanded.rawEdgeByVisualEdge;
+    this.visualEdgeByRawEdge = expanded.visualEdgeByRawEdge;
+    this.syncVisualVisits = expanded.syncVisits;
+
+    this.pitchColors = computePitchBeatColors(this.data.beats);
+    const matrixResolution =
+      this.visualDensity === 1 ? 96 : this.visualDensity === 2 ? 160 : 224;
     this.matrixGrid = this.isMatrixMode
-      ? computeMatrixSimilarityGrid(data.beats)
+      ? computeMatrixSimilarityGrid(this.data.beats, matrixResolution)
       : null;
-    this.traversedEdgeCounts.clear();
-    this.recentTrail = [];
+
+    this.selectedEdge = this.toVisualEdge(this.rawSelectedEdge);
+    this.predictedJumps = this.rawPredictedJumps.map((jump) => ({
+      ...jump,
+      fromIndex: this.toVisualBeatIndex(jump.fromIndex),
+      toIndex: this.toVisualBeatIndex(jump.toIndex),
+    }));
+    this.anchorEdit = this.rawAnchorEdit
+      ? {
+          src: this.toVisualBeatIndex(this.rawAnchorEdit.src),
+          dest: this.toVisualBeatIndex(this.rawAnchorEdit.dest),
+          active: this.rawAnchorEdit.active,
+        }
+      : null;
+    if (this.rawCurrentIndex >= 0) {
+      this.currentSubStep = this.shouldUseSubBeatSnap()
+        ? this.resolveSubBeatTiming(performance.now()).step
+        : 0;
+      this.currentIndex = this.toVisualBeatIndex(
+        this.rawCurrentIndex,
+        this.currentSubStep,
+      );
+    } else {
+      this.currentSubStep = 0;
+      this.currentIndex = -1;
+    }
+
+    if (resetHistory) {
+      this.traversedEdgeCounts.clear();
+      this.recentTrail = [];
+    } else {
+      this.traversedEdgeCounts.clear();
+      this.recentTrail = this.currentIndex >= 0 ? [this.currentIndex] : [];
+      this.jumpLine = null;
+    }
+
     this.clearHoveredBeat();
     this.computePositions();
     this.computeEdgeGeometry();
+    this.syncPredictedJumpControls();
     if (this.isFollow2DActive) {
       this.cancelFollow2D();
       this.follow2DReturning = false;
@@ -665,6 +964,12 @@ class CanvasViz {
     this.drawBase();
     this.drawTiles();
     this.drawOverlay();
+    this.scheduleSubBeatSnap();
+  }
+
+  setData(data: VisualizationData) {
+    this.rawData = data;
+    this.applyExpandedData(true);
   }
 
   refresh() {
@@ -716,6 +1021,12 @@ class CanvasViz {
       } else if (prevPlaying) {
         this.drawOverlay();
       }
+    } else if (this.shouldUseSubBeatSnap() && this.visible && this.data) {
+      if (this.playbackMotion.playing) {
+        this.scheduleSubBeatSnap();
+      } else if (prevPlaying) {
+        this.cancelSubBeatSnap();
+      }
     }
   }
 
@@ -724,15 +1035,15 @@ class CanvasViz {
    * from the latest audio clock anchor, falling back to elapsed wall time per beat.
    */
   private resolveHighwayFocusBeat(now: number): number {
-    if (this.currentIndex < 0 || !this.data || this.data.beats.length === 0) {
+    if (this.rawCurrentIndex < 0 || !this.data || this.data.beats.length === 0) {
       return 0;
     }
     if (this.prefersReducedMotion()) {
-      return this.currentIndex;
+      return this.currentIndex >= 0 ? this.currentIndex : 0;
     }
-    const beats = this.data.beats;
-    const beat = beats[this.currentIndex];
-    const nextBeat = beats[this.currentIndex + 1];
+    const rawBeats = this.rawData?.beats ?? this.data.beats;
+    const beat = rawBeats[this.rawCurrentIndex];
+    const nextBeat = rawBeats[this.rawCurrentIndex + 1];
     const durationFromBeat =
       typeof beat?.duration === "number" &&
       Number.isFinite(beat.duration) &&
@@ -773,7 +1084,10 @@ class CanvasViz {
       frac = Math.max(0, Math.min(0.999, wallElapsed / beatDuration));
     }
 
-    return Math.min(Math.max(0, beats.length - 1), this.currentIndex + frac);
+    return Math.min(
+      Math.max(0, this.data.beats.length - 1),
+      (this.rawCurrentIndex + frac) * this.visualDensity,
+    );
   }
 
   /**
@@ -792,34 +1106,42 @@ class CanvasViz {
   }
 
   update(currentIndex: number, lastJumped: boolean, previousIndex: number | null) {
+    this.syncVisualVisits();
     this.syncTiles();
-    if (currentIndex === this.currentIndex && !lastJumped) {
+    if (currentIndex === this.rawCurrentIndex && !lastJumped) {
       return;
     }
+    this.cancelSubBeatSnap();
     this.beatEnteredAt = performance.now();
     if (!this.playbackMotion.playing) {
       this.playbackMotion.anchoredTime = null;
     }
-    if (previousIndex !== null && previousIndex !== currentIndex) {
-      const key = `${previousIndex}:${currentIndex}`;
+    this.rawCurrentIndex = currentIndex;
+    this.currentSubStep = 0;
+    const visualIndex = this.toVisualBeatIndex(currentIndex, 0);
+    const visualPrev =
+      previousIndex !== null ? this.toVisualBeatIndex(previousIndex, 0) : null;
+    if (visualPrev !== null && visualPrev !== visualIndex) {
+      const key = `${visualPrev}:${visualIndex}`;
       this.traversedEdgeCounts.set(
         key,
         (this.traversedEdgeCounts.get(key) ?? 0) + 1,
       );
     }
-    if (currentIndex >= 0) {
-      this.recentTrail.push(currentIndex);
-      if (this.recentTrail.length > 20) {
+    if (visualIndex >= 0) {
+      this.recentTrail.push(visualIndex);
+      const maxTrail = 20 * this.visualDensity;
+      if (this.recentTrail.length > maxTrail) {
         this.recentTrail.shift();
       }
     }
-    this.currentIndex = currentIndex;
-    if (lastJumped && previousIndex !== null) {
+    this.currentIndex = visualIndex;
+    if (lastJumped && visualPrev !== null && visualIndex >= 0) {
       this.jumpLine = {
-        from: previousIndex,
-        to: currentIndex,
+        from: visualPrev,
+        to: visualIndex,
         at: performance.now(),
-        control: this.resolveJumpControl(previousIndex, currentIndex),
+        control: this.resolveJumpControl(visualPrev, visualIndex),
       };
     }
     if (this.threeDMode && this.visible) {
@@ -830,16 +1152,16 @@ class CanvasViz {
           this.lastAutoOrbitAt = performance.now();
           this.scheduleAutoOrbitFrame();
         }
-      } else if (camMode === "follow" && currentIndex >= 0 && this.camera3D && this.geometry3D) {
+      } else if (camMode === "follow" && visualIndex >= 0 && this.camera3D && this.geometry3D) {
         if (this.prefersReducedMotion()) {
-          const pt3 = this.geometry3D.points[currentIndex];
+          const pt3 = this.geometry3D.points[visualIndex];
           if (pt3) {
             const target = computeFollowTarget3D(
               this.threeDMode,
               pt3,
               this.camera3D.yaw,
               this.geometry3D,
-              currentIndex,
+              visualIndex,
             );
             this.camera3D.yaw = target.yaw;
             this.camera3D.pitch = target.pitch;
@@ -874,12 +1196,18 @@ class CanvasViz {
       }
     }
     this.drawOverlay();
+    this.scheduleSubBeatSnap();
   }
 
   reset() {
+    this.cancelSubBeatSnap();
+    this.rawCurrentIndex = -1;
+    this.currentSubStep = 0;
     this.currentIndex = -1;
     this.jumpLine = null;
+    this.rawSelectedEdge = null;
     this.selectedEdge = null;
+    this.rawPredictedJumps = [];
     this.predictedJumps = [];
     this.predictedJumpControls = [];
     this.traversedEdgeCounts.clear();
@@ -901,6 +1229,7 @@ class CanvasViz {
       this.drawBase();
       this.drawTiles();
     }
+    this.syncVisualVisits();
     this.syncTiles();
     this.drawOverlay();
   }
@@ -908,6 +1237,7 @@ class CanvasViz {
   destroy() {
     // An unfinished drag reverts, so a layout switch never leaves an uncommitted pair.
     this.cancelAnchorDrag();
+    this.cancelSubBeatSnap();
     this.overlayCanvas.removeEventListener("click", this.handleCanvasClick);
     this.overlayCanvas.removeEventListener("pointermove", this.handlePointerMove);
     this.overlayCanvas.removeEventListener("pointerleave", this.handlePointerLeave);
@@ -923,7 +1253,11 @@ class CanvasViz {
       canvas.height = 0;
       canvas.remove();
     }
+    this.rawData = null;
     this.data = null;
+    this.rawEdgeByVisualEdge.clear();
+    this.visualEdgeByRawEdge.clear();
+    this.syncVisualVisits = () => {};
     this.positions = [];
     this.pitchColors = [];
     this.matrixGrid = null;
@@ -932,8 +1266,13 @@ class CanvasViz {
     this.orbitDrag = null;
     this.panDrag = null;
     this.onViewportChange = null;
+    this.rawSelectedEdge = null;
+    this.selectedEdge = null;
+    this.rawPredictedJumps = [];
     this.predictedJumps = [];
     this.predictedJumpControls = [];
+    this.rawAnchorEdit = null;
+    this.anchorEdit = null;
     this.traversedEdgeCounts.clear();
     this.recentTrail = [];
     this.beatEnteredAt = 0;
@@ -1092,7 +1431,8 @@ class CanvasViz {
   }
 
   setSelectedEdge(edge: Edge | null) {
-    this.selectedEdge = edge;
+    this.rawSelectedEdge = edge;
+    this.selectedEdge = this.toVisualEdge(edge);
     this.drawOverlay();
   }
 
@@ -1100,10 +1440,15 @@ class CanvasViz {
    * Updates the ordered list of upcoming predicted jumps to render on the overlay.
    */
   setPredictedJumps(jumps: readonly PredictedJump[]) {
-    if (predictedJumpsEqual(this.predictedJumps, jumps)) {
+    if (predictedJumpsEqual(this.rawPredictedJumps, jumps)) {
       return;
     }
-    this.predictedJumps = jumps.map((jump) => ({ ...jump }));
+    this.rawPredictedJumps = jumps.map((jump) => ({ ...jump }));
+    this.predictedJumps = this.rawPredictedJumps.map((jump) => ({
+      ...jump,
+      fromIndex: this.toVisualBeatIndex(jump.fromIndex),
+      toIndex: this.toVisualBeatIndex(jump.toIndex),
+    }));
     this.syncPredictedJumpControls();
     this.drawOverlay();
   }
@@ -1126,7 +1471,7 @@ class CanvasViz {
 
   // Apps echo each drag step back here, so hover and cursor reset only when edit mode turns on or off.
   setAnchorEdit(state: AnchorEditState | null) {
-    const current = this.anchorEdit;
+    const current = this.rawAnchorEdit;
     if (
       state &&
       current &&
@@ -1137,7 +1482,14 @@ class CanvasViz {
       return;
     }
     const modeChanged = (state === null) !== (current === null);
-    this.anchorEdit = state ? { ...state } : null;
+    this.rawAnchorEdit = state ? { ...state } : null;
+    this.anchorEdit = state
+      ? {
+          src: this.toVisualBeatIndex(state.src),
+          dest: this.toVisualBeatIndex(state.dest),
+          active: state.active,
+        }
+      : null;
     if (!state) {
       this.anchorDrag = null;
     }
@@ -1387,6 +1739,10 @@ class CanvasViz {
   }
 
   setVisualPreferences(prefs: VisualPreferences) {
+    const prevDensity = normalizeVisualDensity(
+      this.visualPreferences.visualDensity,
+    );
+    const prevSubBeatSnap = Boolean(this.visualPreferences.subBeatSnap);
     const wasFollow2D = this.isFollow2DActive;
     const prevFollowZoom = clampFollow2DZoom(
       this.visualPreferences.followPlayhead2DZoom,
@@ -1395,6 +1751,24 @@ class CanvasViz {
       this.visualPreferences.threeDCameraZoom,
     );
     this.visualPreferences = prefs;
+    const nextDensity = normalizeVisualDensity(prefs.visualDensity);
+    const nextSubBeatSnap = Boolean(prefs.subBeatSnap);
+    if (nextDensity !== prevDensity && this.rawData) {
+      this.cancelSubBeatSnap();
+      this.applyExpandedData(false);
+    } else if (nextSubBeatSnap !== prevSubBeatSnap) {
+      this.cancelSubBeatSnap();
+      if (this.rawCurrentIndex >= 0 && this.data) {
+        this.currentSubStep = this.shouldUseSubBeatSnap()
+          ? this.resolveSubBeatTiming(performance.now()).step
+          : 0;
+        this.currentIndex = this.toVisualBeatIndex(
+          this.rawCurrentIndex,
+          this.currentSubStep,
+        );
+        this.scheduleSubBeatSnap();
+      }
+    }
     if (!this.threeDMode && prefs.lock2DViewport) {
       this.panDrag = null;
     }
@@ -2951,10 +3325,13 @@ class CanvasViz {
       return;
     }
     const ctx = this.overlayCtx;
-    const beats = this.data?.beats;
+    const rawBeats = this.rawData?.beats ?? this.data?.beats;
+    const rawState = this.rawAnchorEdit ?? state;
     const lineColor =
-      beats?.[state.src] && beats[state.dest]
-        ? ANCHOR_MATCH_COLORS[beatPairMatch(beats[state.src], beats[state.dest]).quality]
+      rawBeats?.[rawState.src] && rawBeats[rawState.dest]
+        ? ANCHOR_MATCH_COLORS[
+            beatPairMatch(rawBeats[rawState.src], rawBeats[rawState.dest]).quality
+          ]
         : ANCHOR_HIGHLIGHT_COLOR;
     const geometry = this.resolveEdgeGeometry(null, from, to, state.src, state.dest);
     if (geometry.bend && geometry.control) {
@@ -3067,11 +3444,17 @@ class CanvasViz {
       } catch {
         // Capture is best effort; the drag still works while the pointer stays on the canvas.
       }
-      this.anchorDrag = { pointerId: event.pointerId, origin: { ...this.anchorEdit } };
+      this.anchorDrag = {
+        pointerId: event.pointerId,
+        origin: { ...(this.rawAnchorEdit ?? this.anchorEdit) },
+      };
       this.anchorEdit = { ...this.anchorEdit, active: end };
+      if (this.rawAnchorEdit) {
+        this.rawAnchorEdit = { ...this.rawAnchorEdit, active: end };
+      }
       this.overlayCanvas.style.cursor = "grabbing";
       this.drawOverlay();
-      this.onAnchorEditChange?.({ ...this.anchorEdit });
+      this.onAnchorEditChange?.({ ...(this.rawAnchorEdit ?? this.anchorEdit) });
       return;
     }
     if (this.threeDMode && this.camera3D && !this.orbitDrag) {
@@ -3235,7 +3618,7 @@ class CanvasViz {
     this.releaseAnchorPointer(event.pointerId);
     this.anchorDrag = null;
     this.overlayCanvas.style.cursor = "grab";
-    this.onAnchorEditCommit?.({ ...this.anchorEdit });
+    this.onAnchorEditCommit?.({ ...(this.rawAnchorEdit ?? this.anchorEdit) });
   };
 
   private readonly handlePointerCancel = (event: PointerEvent) => {
@@ -3277,14 +3660,19 @@ class CanvasViz {
     }
     const origin = this.anchorDrag.origin;
     this.anchorDrag = null;
-    this.anchorEdit = { ...origin };
+    this.rawAnchorEdit = { ...origin };
+    this.anchorEdit = {
+      src: this.toVisualBeatIndex(origin.src),
+      dest: this.toVisualBeatIndex(origin.dest),
+      active: origin.active,
+    };
     this.overlayCanvas.style.cursor = "";
     this.drawOverlay();
     this.onAnchorEditChange?.({ ...origin });
   }
 
   private moveAnchorDrag(event: PointerEvent) {
-    const state = this.anchorEdit;
+    const state = this.rawAnchorEdit ?? this.anchorEdit;
     if (!state || !this.data) {
       return;
     }
@@ -3292,13 +3680,20 @@ class CanvasViz {
     if (index === null) {
       return;
     }
-    const next = moveCustomAnchorEnd(this.data.beats.length, state, state.active, index);
+    const rawCount = this.rawData?.beats.length ?? this.data.beats.length;
+    const rawIndex = this.toRawBeatIndex(index);
+    const next = moveCustomAnchorEnd(rawCount, state, state.active, rawIndex);
     if (next.src === state.src && next.dest === state.dest) {
       return;
     }
-    this.anchorEdit = { ...next, active: state.active };
+    this.rawAnchorEdit = { ...next, active: state.active };
+    this.anchorEdit = {
+      src: this.toVisualBeatIndex(next.src),
+      dest: this.toVisualBeatIndex(next.dest),
+      active: state.active,
+    };
     this.drawOverlay();
-    this.onAnchorEditChange?.({ ...this.anchorEdit });
+    this.onAnchorEditChange?.({ ...this.rawAnchorEdit });
   }
 
   private readonly handleCanvasClick = (event: MouseEvent) => {
@@ -3317,7 +3712,7 @@ class CanvasViz {
       const bestCellEdge = this.findNearestEdgeAt(x, y, EDGE_SELECT_RADIUS_PX);
       if (bestCellEdge) {
         const nextEdge = this.selectedEdge === bestCellEdge ? null : bestCellEdge;
-        this.onEdgeSelect(nextEdge);
+        this.onEdgeSelect(this.toRawEdge(nextEdge));
         return;
       }
     }
@@ -3327,7 +3722,7 @@ class CanvasViz {
         if (this.onEdgeSelect && this.selectedEdge) {
           this.onEdgeSelect(null);
         }
-        this.onSelect(beatIndex);
+        this.onSelect(this.toRawBeatIndex(beatIndex));
         return;
       }
     }
@@ -3335,7 +3730,7 @@ class CanvasViz {
       const bestEdge = this.findNearestEdgeAt(x, y, EDGE_SELECT_RADIUS_PX);
       if (bestEdge) {
         const nextEdge = this.selectedEdge === bestEdge ? null : bestEdge;
-        this.onEdgeSelect(nextEdge);
+        this.onEdgeSelect(this.toRawEdge(nextEdge));
         return;
       }
       if (this.selectedEdge) {
@@ -4339,24 +4734,35 @@ function createInfinitePositioner(): Positioner {
   };
 }
 
+/**
+ * Positions beats along 5 sweeping spoked spiral arms radiating outward from a galactic core.
+ */
 function createGalaxyPositioner(): Positioner {
   return (data: VisualizationData, width: number, height: number) => {
     const count = data.beats.length;
     const cx = width / 2;
     const cy = height / 2;
-    const maxRadius = Math.min(width, height) * 0.49;
-    const minRadius = Math.min(width, height) * 0.08;
-    const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+    const maxRadius = Math.min(width, height) * 0.48;
+    const minRadius = Math.min(width, height) * 0.06;
+    const armCount = 5;
+    const spiralTurns = 0.72;
     return Array.from({ length: count }, (_, i) => {
       const t = i / Math.max(1, count - 1);
-      const angle = i * goldenAngle;
-      const radius = minRadius + (maxRadius - minRadius) * Math.sqrt(t);
-      const wobble =
-        0.06 * Math.sin(i * 12.9898) + 0.04 * Math.cos(i * 4.1414);
-      const r = radius * (1 + wobble);
+      const arm = i % armCount;
+      const baseAngle = (arm / armCount) * Math.PI * 2 - Math.PI / 2;
+      const swirlAngle = Math.pow(t, 0.85) * Math.PI * 2 * spiralTurns;
+      // Subtle deterministic star dispersion widening gently along each spoked arm.
+      const angularSpread =
+        (0.05 + 0.14 * t) * Math.sin(i * 12.9898 + arm * 1.7);
+      const radialJitter =
+        (0.03 + 0.05 * t) * Math.cos(i * 4.1414 + arm * 2.3);
+      const angle = baseAngle + swirlAngle + angularSpread;
+      const radius =
+        (minRadius + (maxRadius - minRadius) * Math.pow(t, 0.72)) *
+        (1 + radialJitter);
       return {
-        x: cx + Math.cos(angle) * r,
-        y: cy + Math.sin(angle) * r,
+        x: cx + Math.cos(angle) * radius,
+        y: cy + Math.sin(angle) * radius,
       };
     });
   };

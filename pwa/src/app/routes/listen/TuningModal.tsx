@@ -18,8 +18,10 @@ import {
   MAX_THREE_D_CAMERA_ZOOM,
   MIN_FOLLOW_2D_ZOOM,
   MIN_THREE_D_CAMERA_ZOOM,
+  VISUAL_DENSITY_OPTIONS,
   clampFollow2DZoom,
   clampThreeDCameraZoom,
+  normalizeVisualDensity,
   type ThreeDCameraMode,
   type VisualEffectMode,
   type VisualPreferences,
@@ -177,6 +179,9 @@ export type MultiTuningProps = {
 export type VisualsTuningProps = {
   visualPreferences: VisualPreferences;
   onVisualPreferencesChange: (patch: Partial<VisualPreferences>) => void;
+  availableVisualSubdivisions?: 1 | 2 | 4;
+  audioNormalizationEnabled?: boolean;
+  onAudioNormalizationChange?: (enabled: boolean) => void;
   bpmBarEnabled: boolean;
   onBpmBarEnabledChange: (enabled: boolean) => void;
   metronomeEnabled: boolean;
@@ -234,6 +239,7 @@ export function TuningModal({
   }
 
   const isJukeboxMode = playMode === "jukebox";
+  const isAutocanonizerMode = playMode === "autocanonizer";
   const isSongSyncMode = playMode === "songsync";
   const hasExtras = isJukeboxMode;
   const isTimeSignatureOverwrite =
@@ -1102,6 +1108,26 @@ export function TuningModal({
             </div>
           ) : null}
 
+          {isJukeboxMode || isAutocanonizerMode ? (
+            <div id="tuning-panel-audio" className="tuning-visuals-section">
+              <h3>{t("tuning.audioTitle")}</h3>
+              <div className="checkbox-row visuals-checkbox-row">
+                <label>
+                  <input
+                    id="audio-normalization-toggle"
+                    type="checkbox"
+                    checked={Boolean(visuals.audioNormalizationEnabled)}
+                    onChange={(event) =>
+                      visuals.onAudioNormalizationChange?.(event.target.checked)
+                    }
+                  />
+                  <span>{t("tuning.audioNormalization")}</span>
+                </label>
+              </div>
+              <div className="hint">{t("tuning.audioNormalizationHint")}</div>
+            </div>
+          ) : null}
+
           <div id="tuning-panel-visuals" className="tuning-visuals-section">
             <h3>{t("tuning.visuals")}</h3>
             {isJukeboxMode ? (
@@ -1283,6 +1309,81 @@ export function TuningModal({
                 </div>
               </>
             ) : null}
+
+            {isJukeboxMode || isAutocanonizerMode ? (() => {
+              const availableSubdivisions =
+                visuals.availableVisualSubdivisions ?? 1;
+              const requestedDensity = normalizeVisualDensity(
+                visuals.visualPreferences.visualDensity,
+              );
+              const needsReanalyze = requestedDensity > availableSubdivisions;
+              const effectiveDensity = needsReanalyze
+                ? availableSubdivisions
+                : requestedDensity;
+              return (
+                <div className="visuals-subpanel">
+                  <div className="visuals-subpanel-header">
+                    <h4 className="visuals-subpanel-title">
+                      {t("tuning.visualDetailTitle")}
+                    </h4>
+                  </div>
+                  <div className="visuals-subpanel-body">
+                    <div className="multi-time-sig-mode">
+                      <label htmlFor="visual-density">
+                        {t("tuning.visualDensity")}
+                      </label>
+                      <select
+                        id="visual-density"
+                        value={String(requestedDensity)}
+                        onChange={(event) =>
+                          visuals.onVisualPreferencesChange({
+                            visualDensity: normalizeVisualDensity(
+                              event.target.value,
+                            ),
+                          })
+                        }
+                      >
+                        {VISUAL_DENSITY_OPTIONS.map((density) => (
+                          <option key={density} value={String(density)}>
+                            {t(`tuning.visualDensity${density}x`)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {needsReanalyze ? (
+                      <div
+                        id="visual-density-reanalyze-prompt"
+                        className="hint"
+                      >
+                        {t("tuning.visualDensityReanalyzePrompt", {
+                          current: availableSubdivisions,
+                          target: requestedDensity,
+                        })}
+                      </div>
+                    ) : null}
+                    {effectiveDensity > 1 ? (
+                      <div className="checkbox-row">
+                        <label>
+                          <input
+                            id="sub-beat-snap"
+                            type="checkbox"
+                            checked={Boolean(
+                              visuals.visualPreferences.subBeatSnap,
+                            )}
+                            onChange={(event) =>
+                              visuals.onVisualPreferencesChange({
+                                subBeatSnap: event.target.checked,
+                              })
+                            }
+                          />
+                          <span>{t("tuning.subBeatSnap")}</span>
+                        </label>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })() : null}
 
             <div className="visuals-subpanel">
               <div className="visuals-subpanel-header">

@@ -552,6 +552,9 @@ export class JukeboxEngine {
       // A pin the tuning filters out is drawn but not counted as a branch.
       putBackAnchorEdgeId: this.insertedUserAnchorEdge?.id ?? null,
       ...(this.analysis.tracks ? { tracks: this.analysis.tracks } : {}),
+      ...(this.analysis.visualSubbeats
+        ? { visualSubbeats: this.analysis.visualSubbeats }
+        : {}),
     };
   }
 

@@ -17,6 +17,7 @@ type AnalysisBase = {
   bpm_multiplier?: number;
   bpm_locked?: boolean;
   forced_bpm?: number | null;
+  visual_subdivisions?: 1 | 2 | 4;
 };
 
 export type AnalysisInProgress = AnalysisBase & {
@@ -231,6 +232,12 @@ function parseAnalysisResponse(data: unknown): AnalysisResponse | null {
   } else if (data.forced_bpm === null) {
     forcedBpm = null;
   }
+  const visualSubdivisions: 1 | 2 | 4 | undefined =
+    data.visual_subdivisions === 2 || data.visual_subdivisions === 4
+      ? data.visual_subdivisions
+      : data.visual_subdivisions === 1
+        ? 1
+        : undefined;
   const progress = typeof data.progress === "number" ? data.progress : undefined;
   const message = typeof data.message === "string" ? data.message : undefined;
   if (status === "downloading" || status === "queued" || status === "processing") {
@@ -248,6 +255,7 @@ function parseAnalysisResponse(data: unknown): AnalysisResponse | null {
       bpm_multiplier: bpmMultiplier,
       bpm_locked: bpmLocked,
       forced_bpm: forcedBpm,
+      visual_subdivisions: visualSubdivisions,
     };
   }
   if (status === "failed") {
@@ -260,6 +268,7 @@ function parseAnalysisResponse(data: unknown): AnalysisResponse | null {
       bpm_multiplier: bpmMultiplier,
       bpm_locked: bpmLocked,
       forced_bpm: forcedBpm,
+      visual_subdivisions: visualSubdivisions,
       error: typeof data.error === "string" ? data.error : undefined,
       error_code: typeof data.error_code === "string" ? data.error_code : undefined,
     };
@@ -278,6 +287,7 @@ function parseAnalysisResponse(data: unknown): AnalysisResponse | null {
       bpm_multiplier: bpmMultiplier,
       bpm_locked: bpmLocked,
       forced_bpm: forcedBpm,
+      visual_subdivisions: visualSubdivisions,
       track: isRecord(data.track) ? (data.track as TrackMeta) : undefined,
     };
   }
@@ -292,6 +302,7 @@ function parseAnalysisResponse(data: unknown): AnalysisResponse | null {
       bpm_multiplier: bpmMultiplier,
       bpm_locked: bpmLocked,
       forced_bpm: forcedBpm,
+      visual_subdivisions: visualSubdivisions,
       track: isRecord(data.track) ? (data.track as TrackMeta) : undefined,
     };
   }
@@ -509,7 +520,12 @@ export async function renameTrack(
  */
 export async function reanalyzeJob(
   jobId: string,
-  payload: { bpm_multiplier?: 0.5 | 1 | 2; forced_bpm?: number | null; bpm_locked?: boolean },
+  payload: {
+    bpm_multiplier?: 0.5 | 1 | 2;
+    forced_bpm?: number | null;
+    bpm_locked?: boolean;
+    visual_subdivisions?: 1 | 2 | 4;
+  },
   adminKey?: string | null,
 ): Promise<AnalysisResponse | null> {
   const headers: Record<string, string> = {

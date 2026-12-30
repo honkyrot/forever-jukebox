@@ -31,6 +31,7 @@
         "beats": { "$ref": "#/definitions/quantumList" },
         "tatums": { "$ref": "#/definitions/quantumList" },
         "segments": { "$ref": "#/definitions/segmentList" },
+        "visual_subbeats": { "$ref": "#/definitions/visualSubbeats" },
         "track": { "$ref": "#/definitions/track" }
       },
       "required": ["sections", "bars", "beats", "tatums", "segments"],
@@ -86,6 +87,37 @@
         "pitches",
         "timbre"
       ],
+      "additionalProperties": true
+    },
+    "visualSubbeats": {
+      "type": "object",
+      "properties": {
+        "subdivisions": { "type": "integer", "minimum": 1 },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "loudness_start": { "type": "number" },
+              "loudness_max": { "type": "number" },
+              "pitches": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 12,
+                "maxItems": 12
+              },
+              "timbre": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 4
+              }
+            },
+            "required": ["loudness_start", "loudness_max", "pitches", "timbre"],
+            "additionalProperties": true
+          }
+        }
+      },
+      "required": ["subdivisions", "items"],
       "additionalProperties": true
     },
     "track": {

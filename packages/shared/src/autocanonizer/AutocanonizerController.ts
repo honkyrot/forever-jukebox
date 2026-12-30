@@ -1,4 +1,10 @@
-import type { QuantumBase, Segment, TrackAnalysis } from "../engine/types";
+import type {
+  QuantumBase,
+  Segment,
+  TrackAnalysis,
+  VisualSubbeats,
+} from "../engine/types";
+import type { VisualPreferences } from "../viz/JukeboxViz";
 import { normalizeAnalysis } from "../engine/analysis";
 import { AutocanonizerViz, type CanonizerBeat } from "./AutocanonizerViz";
 import {
@@ -24,7 +30,11 @@ import {
   extractTrackBeatFeatures,
 } from "../engine/coverSync";
 import { clampVolume } from "../audio/volume";
-import { createSafetyLimiter } from "../audio/audioModes";
+import {
+  POST_MIX_MAKEUP_GAIN,
+  createPostMixNormalizer,
+  createSafetyLimiter,
+} from "../audio/audioModes";
 import { getStereoAnalysisTap } from "../audio/stereoAnalysisTap";
 
 type BeatWithSim = CanonizerBeat & {
@@ -169,6 +179,9 @@ class AutocanonizerPlayer {
   private readonly pinkPanner: StereoPannerNode | null;
   private readonly goldPanner: StereoPannerNode | null;
   private readonly limiter: DynamicsCompressorNode | null;
+  private normalizerCompressor: DynamicsCompressorNode | null = null;
+  private normalizerMakeupGain: GainNode | null = null;
+  private audioNormalizationEnabled = false;
   private quadMode = false;
   private dualVoiceCount: AutocanonizerDualVoiceCount = 2;
   private singleVoiceCount: AutocanonizerSingleVoiceCount = 2;
@@ -390,6 +403,74 @@ class AutocanonizerPlayer {
   setVolume(volume: number) {
     this.baseVolume = clampVolume(volume, this.baseVolume);
     this.applyGains();
+  }
+
+  /**
+   * Toggles live broadcast-style dynamics normalization (matching multi-track
+   * Jukebox post-mix leveling) ahead of the safety limiter without interrupting playback.
+   */
+  setAudioNormalization(enabled: boolean) {
+    const next = Boolean(enabled);
+    if (next === this.audioNormalizationEnabled) {
+      return;
+    }
+    this.audioNormalizationEnabled = next;
+    const voiceGains: GainNode[] = [
+      this.mainGain,
+      this.otherGain,
+      this.pinkGain,
+      this.goldGain,
+      ...this.octupleChannels.map((channel) => channel.gainNode),
+    ];
+    for (const gainNode of voiceGains) {
+      try {
+        gainNode.disconnect();
+      } catch {
+        // no-op
+      }
+    }
+    if (this.normalizerCompressor) {
+      try {
+        this.normalizerCompressor.disconnect();
+      } catch {
+        // no-op
+      }
+    }
+    if (this.normalizerMakeupGain) {
+      try {
+        this.normalizerMakeupGain.disconnect();
+      } catch {
+        // no-op
+      }
+    }
+
+    const finalOut: AudioNode = this.limiter ?? this.context.destination;
+    let target: AudioNode = finalOut;
+    if (next) {
+      this.normalizerCompressor ??= createPostMixNormalizer(this.context);
+      if (this.normalizerCompressor && !this.normalizerMakeupGain) {
+        this.normalizerMakeupGain = this.context.createGain();
+        this.normalizerMakeupGain.gain.value = POST_MIX_MAKEUP_GAIN;
+      }
+      if (this.normalizerCompressor && this.normalizerMakeupGain) {
+        this.normalizerCompressor.connect(this.normalizerMakeupGain);
+        this.normalizerMakeupGain.connect(finalOut);
+        target = this.normalizerCompressor;
+      }
+    }
+
+    for (const gainNode of voiceGains) {
+      gainNode.connect(target);
+    }
+    // Restore per-voice analysis tap connections when there is no shared limiter node.
+    if (!this.limiter) {
+      const analysisTap = getStereoAnalysisTap(this.context);
+      if (analysisTap) {
+        for (const gainNode of voiceGains) {
+          gainNode.connect(analysisTap.input);
+        }
+      }
+    }
   }
 
   setStreamPans(main: number, other: number) {
@@ -1191,6 +1272,8 @@ export class AutocanonizerController {
   private otherBeats: BeatWithSim[] = [];
   private mainSections: Array<{ start: number; duration: number }> = [];
   private otherSections: Array<{ start: number; duration: number }> = [];
+  private mainVisualSubbeats?: VisualSubbeats;
+  private otherVisualSubbeats?: VisualSubbeats;
   private mainDuration = 0;
   private otherDuration = 0;
   private dualAlignmentMode: AutocanonizerMixAlignmentMode = "cover-sync";
@@ -1239,6 +1322,7 @@ export class AutocanonizerController {
   private redStreamGain = 1;
   private limeStreamGain = 1;
   private volume = 1;
+  private audioNormalizationEnabled = false;
   private onBeat:
     | ((
         index: number,
@@ -1327,6 +1411,14 @@ export class AutocanonizerController {
    */
   setLock2DViewport(locked: boolean): void {
     this.viz.setLock2DViewport?.(locked);
+  }
+
+  /**
+   * Forwards shared visual preferences (`lock2DViewport`, `visualDensity`, `subBeatSnap`)
+   * to the Autocanonizer visualization.
+   */
+  setVisualPreferences(prefs: Partial<VisualPreferences>): void {
+    this.viz.setVisualPreferences?.(prefs);
   }
 
   /**
@@ -1457,6 +1549,14 @@ export class AutocanonizerController {
   setVolume(volume: number) {
     this.volume = clampVolume(volume, this.volume);
     this.player?.setVolume(this.volume);
+  }
+
+  /**
+   * Toggles live broadcast-style dynamics normalization on the Autocanonizer output chain.
+   */
+  setAudioNormalization(enabled: boolean) {
+    this.audioNormalizationEnabled = Boolean(enabled);
+    this.player?.setAudioNormalization(this.audioNormalizationEnabled);
   }
 
   setStreamPans(main: number, other: number) {
@@ -1700,6 +1800,7 @@ export class AutocanonizerController {
       this.mainDuration,
       this.mainSections,
       this.singleVoiceCount,
+      this.mainVisualSubbeats,
     );
     this.refreshVoicePresence();
     if (this.running && !this.secondaryOnly) {
@@ -1758,7 +1859,13 @@ export class AutocanonizerController {
         beat.pinkGain = undefined;
       }
     }
-    this.viz.setData(this.beats, this.mainDuration, this.mainSections, count);
+    this.viz.setData(
+      this.beats,
+      this.mainDuration,
+      this.mainSections,
+      count,
+      this.mainVisualSubbeats,
+    );
     this.refreshVoicePresence();
     if (this.running && !this.secondaryOnly) {
       if (this.timerId !== null) {
@@ -1806,6 +1913,9 @@ export class AutocanonizerController {
         this.player.setDualVoiceCount(2);
         this.player.setSingleSongVoiceCount(this.singleVoiceCount);
         this.player.setVolume(this.volume);
+        if (this.audioNormalizationEnabled) {
+          this.player.setAudioNormalization(true);
+        }
       } else {
         this.player.setBuffers(buffer, null);
         this.player.setDualVoiceCount(2);
@@ -1848,6 +1958,9 @@ export class AutocanonizerController {
         this.player.setDualVoiceCount(this.dualVoiceCount);
         this.player.setSingleSongVoiceCount(2);
         this.player.setVolume(this.volume);
+        if (this.audioNormalizationEnabled) {
+          this.player.setAudioNormalization(true);
+        }
       } else {
         this.player.setBuffers(mainBuffer, otherBuffer);
         this.player.setDualVoiceCount(this.dualVoiceCount);
@@ -1907,6 +2020,8 @@ export class AutocanonizerController {
     }
     this.beats = beats;
     this.mainDuration = trackDuration;
+    this.mainVisualSubbeats = analysis.visualSubbeats;
+    this.otherVisualSubbeats = undefined;
     this.mainSections = analysis.sections.map((section) => ({
       start: section.start,
       duration: section.duration,
@@ -1916,6 +2031,7 @@ export class AutocanonizerController {
       trackDuration,
       this.mainSections,
       this.singleVoiceCount,
+      this.mainVisualSubbeats,
     );
     this.refreshVoicePresence();
   }
@@ -1983,6 +2099,8 @@ export class AutocanonizerController {
     this.otherBeats = otherBeats;
     this.mainDuration = mainDuration;
     this.otherDuration = otherDuration;
+    this.mainVisualSubbeats = mainAnalysis.visualSubbeats;
+    this.otherVisualSubbeats = otherAnalysis.visualSubbeats;
     this.mainDistMatrix = null;
     this.mainSections = mainAnalysis.sections.map((section) => ({
       start: section.start,
@@ -2002,6 +2120,8 @@ export class AutocanonizerController {
       this.otherDuration,
       this.otherSections,
       this.dualVoiceCount,
+      this.mainVisualSubbeats,
+      this.otherVisualSubbeats,
     );
     this.refreshVoicePresence();
   }
@@ -2054,6 +2174,8 @@ export class AutocanonizerController {
       this.otherDuration,
       this.otherSections,
       this.dualVoiceCount,
+      this.mainVisualSubbeats,
+      this.otherVisualSubbeats,
     );
     this.refreshVoicePresence();
     if (this.running && !this.secondaryOnly) {
@@ -2226,11 +2348,13 @@ export class AutocanonizerController {
       aqua: null,
     };
     this.currentIndex = Math.max(0, Math.min(index, this.beats.length - 1));
+    this.viz.setPlaying?.(true);
     this.player.reset();
     this.tick();
   }
 
   stop() {
+    this.viz.setPlaying?.(false);
     if (!this.running) {
       if (this.player) {
         this.player.stop();

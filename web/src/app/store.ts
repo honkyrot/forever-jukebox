@@ -194,6 +194,7 @@ type ShellSlice = {
   bpmTrend: BpmTrend;
   bpmBarEnabled: boolean;
   heroTitleBpmSyncEnabled: boolean;
+  audioNormalizationEnabled: boolean;
   audioVisualizerEnabled: boolean;
   audioVisualizerSettings: AudioVisualizerSettings;
   bpmBarStyle: BpmBarStyle;
@@ -324,6 +325,7 @@ const createUiSlice: Slice<
     | "bpmTrend"
     | "bpmBarEnabled"
     | "heroTitleBpmSyncEnabled"
+    | "audioNormalizationEnabled"
     | "audioVisualizerEnabled"
     | "audioVisualizerSettings"
     | "bpmBarStyle"
@@ -423,6 +425,9 @@ const createUiSlice: Slice<
       typeof localStorage === "undefined" ||
       localStorage.getItem("bpmBarEnabled") !== "false",
     heroTitleBpmSyncEnabled: resolveStoredHeroTitleBpmSyncEnabled(),
+    audioNormalizationEnabled:
+      typeof localStorage !== "undefined" &&
+      localStorage.getItem("audioNormalizationEnabled") === "true",
     audioVisualizerEnabled:
       typeof localStorage !== "undefined" &&
       localStorage.getItem("audioVisualizerEnabled") === "true",
@@ -690,6 +695,7 @@ const createTrackSlice: Slice<
     | "trackBpmMultiplier"
     | "trackBpmLocked"
     | "trackForcedBpm"
+    | "trackVisualSubdivisions"
     | "lastPlayCountedJobId"
     | "deleteEligible"
     | "deleteEligibilityJobId"
@@ -709,6 +715,7 @@ const createTrackSlice: Slice<
   trackBpmMultiplier: 1,
   trackBpmLocked: false,
   trackForcedBpm: null,
+  trackVisualSubdivisions: 1,
   lastPlayCountedJobId: null,
   deleteEligible: false,
   deleteEligibilityJobId: null,

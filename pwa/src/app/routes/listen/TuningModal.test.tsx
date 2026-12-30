@@ -432,4 +432,117 @@ describe("TuningModal", () => {
         ?.closest(".visuals-subpanel-header"),
     ).not.toBeNull();
   });
+
+  it("renders visual density selector and conditional sub-beat snap toggle under Visuals", () => {
+    const visuals = createVisuals({
+      visualPreferences: {
+        ...resolveStoredVisualPreferences(),
+        visualDensity: 1,
+        subBeatSnap: false,
+      },
+    });
+    const { container, rerender } = render(
+      <TuningModal
+        open={true}
+        playMode="jukebox"
+        tuneForm={baseTuneForm}
+        onTuneFormChange={() => {}}
+        extrasForm={baseExtrasForm}
+        onExtrasFormChange={() => {}}
+        multi={createMulti()}
+        visuals={visuals}
+        detectedBeatsPerBar={4}
+        onClose={() => {}}
+        showReset={false}
+        onReset={() => {}}
+      />,
+    );
+
+    const densitySelect =
+      container.querySelector<HTMLSelectElement>("#visual-density");
+    expect(densitySelect).not.toBeNull();
+    expect(densitySelect!.value).toBe("1");
+    expect(container.querySelector("#sub-beat-snap")).toBeNull();
+
+    fireEvent.change(densitySelect!, { target: { value: "2" } });
+    expect(visuals.onVisualPreferencesChange).toHaveBeenCalledWith({
+      visualDensity: 2,
+    });
+
+    const denseVisuals = createVisuals({
+      availableVisualSubdivisions: 2,
+      visualPreferences: {
+        ...resolveStoredVisualPreferences(),
+        visualDensity: 2,
+        subBeatSnap: false,
+      },
+    });
+    rerender(
+      <TuningModal
+        open={true}
+        playMode="jukebox"
+        tuneForm={baseTuneForm}
+        onTuneFormChange={() => {}}
+        extrasForm={baseExtrasForm}
+        onExtrasFormChange={() => {}}
+        multi={createMulti()}
+        visuals={denseVisuals}
+        detectedBeatsPerBar={4}
+        onClose={() => {}}
+        showReset={false}
+        onReset={() => {}}
+      />,
+    );
+
+    const subSnap = container.querySelector<HTMLInputElement>("#sub-beat-snap");
+    expect(subSnap).not.toBeNull();
+    fireEvent.click(subSnap!);
+    expect(denseVisuals.onVisualPreferencesChange).toHaveBeenCalledWith({
+      subBeatSnap: true,
+    });
+  });
+
+  it("renders audio normalization, re-analyze prompt on 1x tracks, and visual detail controls in Autocanonizer mode", () => {
+    const onAudioNormalizationChange = vi.fn();
+    const visuals = createVisuals({
+      availableVisualSubdivisions: 1,
+      audioNormalizationEnabled: false,
+      onAudioNormalizationChange,
+      visualPreferences: {
+        ...resolveStoredVisualPreferences(),
+        visualDensity: 4,
+        subBeatSnap: false,
+      },
+    });
+    const { container } = render(
+      <TuningModal
+        open={true}
+        playMode="autocanonizer"
+        tuneForm={baseTuneForm}
+        onTuneFormChange={() => {}}
+        extrasForm={baseExtrasForm}
+        onExtrasFormChange={() => {}}
+        multi={createMulti()}
+        visuals={visuals}
+        detectedBeatsPerBar={4}
+        onClose={() => {}}
+        showReset={false}
+        onReset={() => {}}
+      />,
+    );
+
+    const normToggle = container.querySelector<HTMLInputElement>(
+      "#audio-normalization-toggle",
+    );
+    expect(normToggle).not.toBeNull();
+    fireEvent.click(normToggle!);
+    expect(onAudioNormalizationChange).toHaveBeenCalledWith(true);
+
+    const densitySelect =
+      container.querySelector<HTMLSelectElement>("#visual-density");
+    expect(densitySelect).not.toBeNull();
+    expect(densitySelect!.value).toBe("4");
+    expect(container.querySelector("#visual-density-reanalyze-prompt")).not.toBeNull();
+    expect(container.querySelector("#sub-beat-snap")).toBeNull();
+  });
 });

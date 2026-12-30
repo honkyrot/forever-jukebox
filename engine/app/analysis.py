@@ -15,6 +15,8 @@ from .segmentation import compute_novelty, segment_from_novelty
 VALID_BPM_MULTIPLIERS = (0.5, 1.0, 2.0)
 MIN_FORCED_BPM = 20.0
 MAX_FORCED_BPM = 300.0
+VALID_VISUAL_SUBDIVISIONS = (1, 2, 4)
+VISUAL_SUBBEATS_PER_BEAT = 4
 
 
 NO_BEATS_DETECTED_MESSAGE = (
@@ -729,15 +731,132 @@ def scale_beat_grid(
     return halved_times, halved_numbers, halved_confidences
 
 
+def _compute_visual_subbeats(
+    beats: List[Dict[str, Any]],
+    frame_features: Dict[str, np.ndarray],
+    subdivisions: int = VISUAL_SUBBEATS_PER_BEAT,
+) -> Dict[str, Any]:
+    """Sample compact quarter-beat acoustic features from frame-level features for visualizers."""
+    times = np.asarray(frame_features["frame_times"], dtype=float)
+    mfcc = np.asarray(frame_features["mfcc"], dtype=float)
+    hpcp_all = np.asarray(frame_features["hpcp"], dtype=float)
+    rms_all = np.asarray(frame_features["rms_db"], dtype=float)
+    n_frames = int(times.size)
+
+    # Ensure MFCC has at least 5 columns so timbre indices 0..3 (mfcc cols 1..4) always exist.
+    if mfcc.ndim == 2 and mfcc.shape[1] < 5:
+        mfcc = np.pad(mfcc, ((0, 0), (0, 5 - mfcc.shape[1])), mode="constant")
+
+    items: List[Dict[str, Any]] = []
+    for beat in beats:
+        beat_start = float(beat["start"])
+        beat_duration = max(0.0, float(beat["duration"]))
+        for s in range(subdivisions):
+            sub_start = beat_start + (beat_duration * s) / subdivisions
+            sub_end = beat_start + (beat_duration * (s + 1)) / subdivisions
+
+            if n_frames == 0:
+                items.append(
+                    {
+                        "loudness_start": 0.0,
+                        "loudness_max": 0.0,
+                        "pitches": [0.0] * 12,
+                        "timbre": [0.0, 0.0, 0.0, 0.0],
+                    }
+                )
+                continue
+
+            left = int(np.searchsorted(times, sub_start, side="left"))
+            right = int(np.searchsorted(times, sub_end, side="left"))
+            if right <= left:
+                # Fall back to the nearest analysis frame when the sub-beat window is narrower than a hop.
+                mid = 0.5 * (sub_start + sub_end)
+                pos = int(np.searchsorted(times, mid, side="left"))
+                if pos <= 0:
+                    nearest = 0
+                elif pos >= n_frames:
+                    nearest = n_frames - 1
+                else:
+                    nearest = pos - 1 if abs(times[pos - 1] - mid) <= abs(times[pos] - mid) else pos
+                left = nearest
+                right = nearest + 1
+
+            mfcc_frames = mfcc[left:right]
+            hpcp_frames = hpcp_all[left:right]
+            rms_seq = rms_all[left:right]
+            if mfcc_frames.ndim == 1:
+                mfcc_frames = mfcc_frames[None, :]
+            if hpcp_frames.ndim == 1:
+                hpcp_frames = hpcp_frames[None, :]
+
+            # Energy-weight MFCC frames to mirror segment timbre extraction while keeping 4 coefficients.
+            weights = np.power(10.0, rms_seq / 20.0)
+            if weights.size > 0:
+                p10 = np.percentile(weights, 10)
+                p90 = np.percentile(weights, 90)
+                weights = np.clip(weights, p10, p90)
+                wsum = float(weights.sum())
+            else:
+                wsum = 0.0
+            if wsum > 0.0:
+                timbre_vec = (weights[:, None] * mfcc_frames[:, 1:5]).sum(axis=0) / wsum
+            else:
+                timbre_vec = np.mean(mfcc_frames[:, 1:5], axis=0)
+
+            hpcp_mean = np.mean(hpcp_frames, axis=0)
+            if hpcp_mean.size < 12:
+                hpcp_mean = np.pad(hpcp_mean, (0, 12 - hpcp_mean.size), mode="constant")
+            else:
+                hpcp_mean = hpcp_mean[:12]
+            max_hpcp = float(np.max(hpcp_mean))
+            pitches_vec = (hpcp_mean / max_hpcp) if max_hpcp > 0.0 else np.zeros(12, dtype=float)
+
+            loud_start = float(rms_seq[0]) if rms_seq.size > 0 else 0.0
+            loud_max = float(rms_seq.max()) if rms_seq.size > 0 else 0.0
+
+            items.append(
+                {
+                    "loudness_start": _round_value(loud_start, 2),
+                    "loudness_max": _round_value(loud_max, 2),
+                    "pitches": [_round_value(float(v), 3) for v in pitches_vec],
+                    "timbre": [_round_value(float(v), 2) for v in timbre_vec],
+                }
+            )
+
+    return {
+        "subdivisions": int(subdivisions),
+        "items": items,
+    }
+
+
+def normalize_visual_subdivisions(value: Any) -> int:
+    """Validate and normalize requested visual sub-beat density into 1, 2, or 4."""
+    if value is None:
+        return 1
+    if isinstance(value, bool):
+        raise ValueError(f"Invalid visual_subdivisions: {value!r}")
+    try:
+        numeric = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid visual_subdivisions: {value!r}") from exc
+    if numeric not in VALID_VISUAL_SUBDIVISIONS:
+        raise ValueError(
+            f"visual_subdivisions must be one of {VALID_VISUAL_SUBDIVISIONS}, got {value!r}"
+        )
+    return numeric
+
+
 def analyze_audio(
     audio_path: str,
     progress_cb: Optional[Callable[[int, str], None]] = None,
     bpm_multiplier: float = 1.0,
     forced_bpm: Optional[float] = None,
+    visual_subdivisions: int = 1,
 ) -> Dict[str, Any]:
     """Decode audio, extract beats/features/segments, and return Spotify-style analysis JSON."""
     multiplier = normalize_bpm_multiplier(bpm_multiplier)
     steady_bpm = normalize_forced_bpm(forced_bpm)
+    subdivisions = normalize_visual_subdivisions(visual_subdivisions)
     if steady_bpm is not None and multiplier != 1.0:
         raise ValueError("Cannot combine non-1x bpm_multiplier with forced_bpm")
     last_reported = -1
@@ -950,7 +1069,7 @@ def analyze_audio(
     if steady_bpm is not None:
         track_meta["forced_bpm"] = float(steady_bpm)
 
-    analysis = {
+    analysis: Dict[str, Any] = {
         "engine_version": 3,
         "engine_origin": "forever-jukebox",
         "sections": sections,
@@ -960,6 +1079,12 @@ def analyze_audio(
         "segments": segments,
         "track": track_meta,
     }
+    if subdivisions > 1:
+        analysis["visual_subbeats"] = _compute_visual_subbeats(
+            beats,
+            frame_features,
+            subdivisions=subdivisions,
+        )
 
     report(100, "building")
     return analysis

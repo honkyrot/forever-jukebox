@@ -294,8 +294,15 @@ export function initRuntime(): void {
       }
     });
     songsync?.setActiveVizIndex?.(useAppStore.getState().activeSongSyncVizIndex);
+    autocanonizer.setVisualPreferences?.(useAppStore.getState().visualPreferences);
     autocanonizer.setLock2DViewport?.(
       Boolean(useAppStore.getState().visualPreferences.lock2DViewport),
+    );
+    autocanonizer.setAudioNormalization?.(
+      useAppStore.getState().audioNormalizationEnabled,
+    );
+    player.setPostMixNormalization?.(
+      useAppStore.getState().audioNormalizationEnabled,
     );
     autocanonizer.setOnViewportChange?.((dirty) => {
       if (useAppStore.getState().playMode === "autocanonizer") {

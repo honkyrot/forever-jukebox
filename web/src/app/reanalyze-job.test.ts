@@ -132,6 +132,7 @@ describe("reanalyze-job", () => {
       currentTempoBpm: 93,
       currentMultiplier: 1,
       currentForcedBpm: 140,
+      currentVisualSubdivisions: 1,
       bpmLocked: true,
       adminKey: "secret",
     });

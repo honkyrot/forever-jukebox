@@ -1020,8 +1020,26 @@ export function setActiveAutocanonizerVisualization(index: number): void {
   }
 
 /**
- * Updates and persists visual preferences (including 2D lock and 3D camera mode)
- * and syncs them with the active Jukebox, Song Sync, and Autocanonizer visualizers.
+ * Toggles live broadcast-style dynamics normalization across both Jukebox
+ * (single and multi-song) and Autocanonizer playback without interrupting audio.
+ */
+export function setAudioNormalizationEnabled(enabled: boolean): void {
+  const next = Boolean(enabled);
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem("audioNormalizationEnabled", String(next));
+  }
+  useAppStore.setState({ audioNormalizationEnabled: next });
+  const state = useAppStore.getState();
+  const ctx = getAppContext();
+  ctx.player.setPostMixNormalization?.(
+    next || (state.multiTrackEnabled && state.postMixNormalizeVolumeEnabled),
+  );
+  ctx.autocanonizer?.setAudioNormalization?.(next);
+}
+
+/**
+ * Updates and persists visual preferences (including 2D lock, visual density,
+ * sub-beat snap, and 3D camera mode) and syncs them with active visualizers.
  */
 export function updateVisualPreferences(
   patch: Partial<VisualPreferences>,
@@ -1035,6 +1053,7 @@ export function updateVisualPreferences(
   useAppStore.setState({ visualPreferences: next });
   getAppContext().jukebox?.setVisualPreferences(next);
   getAppContext().songsync?.setLock2DViewport?.(Boolean(next.lock2DViewport));
+  getAppContext().autocanonizer?.setVisualPreferences?.(next);
   getAppContext().autocanonizer?.setLock2DViewport?.(
     Boolean(next.lock2DViewport),
   );

@@ -1,6 +1,7 @@
 import {
   clampFollow2DZoom,
   clampThreeDCameraZoom,
+  normalizeVisualDensity,
   readStoredVisualPreferences,
   type VisualPreferences,
 } from "@forever-jukebox/shared/viz/JukeboxViz";
@@ -10,9 +11,12 @@ import {
 } from "@/shared/utils/safeStorage";
 
 const BPM_BAR_ENABLED_KEY = "bpmBarEnabled";
+const AUDIO_NORMALIZATION_ENABLED_KEY = "audioNormalizationEnabled";
 const VISUAL_EFFECT_MODE_KEY = "visualEffectMode";
 const USE_SQUARE_BEATS_KEY = "useSquareBeats";
 const USE_ALT_SEEK_SHAPE_KEY = "useAltSeekShape";
+const VISUAL_DENSITY_KEY = "visualDensity";
+const SUB_BEAT_SNAP_KEY = "subBeatSnap";
 const LOCK_2D_VIEWPORT_KEY = "lock2DViewport";
 const FOLLOW_PLAYHEAD_2D_KEY = "followPlayhead2D";
 const FOLLOW_PLAYHEAD_2D_ZOOM_KEY = "followPlayhead2DZoom";
@@ -39,6 +43,15 @@ export function storeVisualPreferences(patch: Partial<VisualPreferences>): void 
   }
   if (patch.useAltSeekShape !== undefined) {
     safeLocalStorageSet(USE_ALT_SEEK_SHAPE_KEY, String(patch.useAltSeekShape));
+  }
+  if (patch.visualDensity !== undefined) {
+    safeLocalStorageSet(
+      VISUAL_DENSITY_KEY,
+      String(normalizeVisualDensity(patch.visualDensity)),
+    );
+  }
+  if (patch.subBeatSnap !== undefined) {
+    safeLocalStorageSet(SUB_BEAT_SNAP_KEY, String(patch.subBeatSnap));
   }
   if (patch.lock2DViewport !== undefined) {
     safeLocalStorageSet(LOCK_2D_VIEWPORT_KEY, String(patch.lock2DViewport));
@@ -82,4 +95,18 @@ export function resolveStoredBpmBarEnabled(): boolean {
  */
 export function storeBpmBarEnabled(enabled: boolean): void {
   safeLocalStorageSet(BPM_BAR_ENABLED_KEY, String(enabled));
+}
+
+/**
+ * Reads whether live audio normalization is enabled across Jukebox and Autocanonizer.
+ */
+export function resolveStoredAudioNormalizationEnabled(): boolean {
+  return safeLocalStorageGet(AUDIO_NORMALIZATION_ENABLED_KEY) === "true";
+}
+
+/**
+ * Persists whether live audio normalization is enabled across Jukebox and Autocanonizer.
+ */
+export function storeAudioNormalizationEnabled(enabled: boolean): void {
+  safeLocalStorageSet(AUDIO_NORMALIZATION_ENABLED_KEY, String(enabled));
 }

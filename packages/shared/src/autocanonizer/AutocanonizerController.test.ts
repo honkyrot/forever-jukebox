@@ -1979,4 +1979,65 @@ describe("AutocanonizerController", () => {
       aqua: true,
     });
   });
+
+  it("routes voices through broadcast-style dynamics normalization when audio normalization is toggled", () => {
+    const compressors: Array<{
+      threshold: { value: number };
+      knee: { value: number };
+      ratio: { value: number };
+      attack: { value: number };
+      release: { value: number };
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }> = [];
+    const { context, gains } = createAudioContext();
+    (context as unknown as Record<string, unknown>).createDynamicsCompressor =
+      () => {
+        const comp = {
+          threshold: { value: 0 },
+          knee: { value: 0 },
+          ratio: { value: 1 },
+          attack: { value: 0 },
+          release: { value: 0 },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        };
+        compressors.push(comp);
+        return comp;
+      };
+    for (const gain of gains) {
+      (gain as unknown as Record<string, unknown>).disconnect = vi.fn();
+    }
+    const origCreateGain = context.createGain.bind(context);
+    context.createGain = () => {
+      const g = origCreateGain();
+      (g as unknown as Record<string, unknown>).disconnect = vi.fn();
+      return g;
+    };
+
+    const controller = new AutocanonizerController({} as HTMLElement);
+    const buffer = { duration: 4 } as AudioBuffer;
+    controller.setAudio(buffer, context);
+
+    // At construction only the safety limiter (threshold 0) is created.
+    expect(compressors).toHaveLength(1);
+    const limiter = compressors[0];
+    expect(limiter.threshold.value).toBe(0);
+
+    // Enabling audio normalization inserts the -20 dB compressor + 1.6x makeup gain before the limiter.
+    controller.setAudioNormalization(true);
+    expect(compressors).toHaveLength(2);
+    const normalizer = compressors[1];
+    expect(normalizer.threshold.value).toBe(-20);
+    expect(normalizer.ratio.value).toBe(4);
+    const makeupGain = gains[gains.length - 1];
+    expect(makeupGain.gain.value).toBeCloseTo(1.6);
+    expect(normalizer.connect).toHaveBeenCalledWith(makeupGain);
+    expect(makeupGain.connect).toHaveBeenCalledWith(limiter);
+    expect(gains[0].connect).toHaveBeenLastCalledWith(normalizer);
+
+    // Disabling audio normalization reconnects voice gains straight back to the safety limiter.
+    controller.setAudioNormalization(false);
+    expect(gains[0].connect).toHaveBeenLastCalledWith(limiter);
+  });
 });

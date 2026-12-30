@@ -18,6 +18,7 @@ class JobBase(BaseModel):
     bpm_multiplier: float = 1.0
     bpm_locked: bool = False
     forced_bpm: float | None = None
+    visual_subdivisions: int = 1
 
 
 class JobProgress(JobBase):
@@ -120,6 +121,7 @@ class JobReanalyzeRequest(BaseModel):
     bpm_multiplier: float | None = None
     forced_bpm: float | None = None
     bpm_locked: bool | None = None
+    visual_subdivisions: int | None = None
 
 
 # Vetted windows only: a free-form value here would be one typo from a near-total sweep.

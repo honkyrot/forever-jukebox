@@ -2,8 +2,14 @@ import {
   AUTOCANONIZER_VISUALIZATION_LABELS,
   DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX,
 } from "../constants/visualization";
-import type { QuantumBase } from "../engine/types";
-import { readStoredVisualPreferences } from "../viz/JukeboxViz";
+import type { QuantumBase, VisualSubbeats } from "../engine/types";
+import {
+  normalizeVisualDensity,
+  readStoredVisualPreferences,
+  type VisualDensity,
+  type VisualPreferences,
+} from "../viz/JukeboxViz";
+import { expandCanonizerBeats } from "./autocanonizerVisualDensity";
 import {
   type AutocanonizerRenderState,
   type AutocanonizerVoiceDescriptor,
@@ -164,14 +170,27 @@ export class AutocanonizerViz {
   private readonly overlayCanvas: HTMLCanvasElement;
   private readonly baseCtx: CanvasRenderingContext2D;
   private readonly overlayCtx: CanvasRenderingContext2D;
+  private rawBeats: CanonizerBeat[] = [];
   private beats: CanonizerBeat[] = [];
   private sections: CanonizerSections = [];
   private trackDuration = 0;
   private layouts: BeatLayout[] = [];
+  private rawOtherBeats: CanonizerBeat[] = [];
   private otherBeats: CanonizerBeat[] = [];
   private otherSections: CanonizerSections = [];
   private otherDuration = 0;
   private otherLayouts: BeatLayout[] = [];
+  private mainVisualSubbeats?: VisualSubbeats;
+  private otherVisualSubbeats?: VisualSubbeats;
+  private requestedVisualDensity: VisualDensity = normalizeVisualDensity(
+    readStoredVisualPreferences().visualDensity,
+  );
+  private visualDensity: VisualDensity = 1;
+  private subBeatSnap = Boolean(readStoredVisualPreferences().subBeatSnap);
+  private rawCurrentIndex = -1;
+  private currentSubStep = 0;
+  private subBeatTimerId: number | null = null;
+  private playing = false;
   private quadMode = false;
   private dualVoiceCount: 2 | 4 | 8 = 2;
   private singleVoiceCount: 2 | 3 | 4 | 5 | 6 | 7 | 8 = 2;
@@ -392,6 +411,152 @@ export class AutocanonizerViz {
   }
 
   /**
+   * Applies shared visual preferences (`lock2DViewport`, `visualDensity`, `subBeatSnap`)
+   * and re-expands rendered beats live when density changes.
+   */
+  setVisualPreferences(prefs: Partial<VisualPreferences>): void {
+    if (prefs.lock2DViewport !== undefined) {
+      this.setLock2DViewport(prefs.lock2DViewport);
+    }
+    const nextDensity =
+      prefs.visualDensity !== undefined
+        ? normalizeVisualDensity(prefs.visualDensity)
+        : this.requestedVisualDensity;
+    const nextSubBeatSnap =
+      prefs.subBeatSnap !== undefined
+        ? Boolean(prefs.subBeatSnap)
+        : this.subBeatSnap;
+    const densityChanged = nextDensity !== this.requestedVisualDensity;
+    const subSnapChanged = nextSubBeatSnap !== this.subBeatSnap;
+    this.requestedVisualDensity = nextDensity;
+    this.subBeatSnap = nextSubBeatSnap;
+
+    if (densityChanged && this.rawBeats.length > 0) {
+      this.cancelSubBeatSnap();
+      this.applyExpandedBeats();
+      if (this.rawCurrentIndex >= 0) {
+        this.currentSubStep = 0;
+        this.currentIndex = this.toVisualIndex(this.rawCurrentIndex, 0);
+      }
+      this.computeLayout();
+      this.drawBase();
+      this.drawOverlay();
+      this.scheduleSubBeatSnap();
+    } else if (subSnapChanged) {
+      this.cancelSubBeatSnap();
+      if (this.rawCurrentIndex >= 0 && this.beats.length > 0) {
+        if (!this.subBeatSnap || this.visualDensity <= 1) {
+          this.currentSubStep = 0;
+          this.currentIndex = this.toVisualIndex(this.rawCurrentIndex, 0);
+        }
+        this.drawOverlay();
+        this.scheduleSubBeatSnap();
+      }
+    }
+  }
+
+  /**
+   * Notifies the visualization whether Autocanonizer playback is currently running
+   * so discrete sub-beat snap timers only tick during active playback.
+   */
+  setPlaying(playing: boolean): void {
+    this.playing = Boolean(playing);
+    if (!this.playing) {
+      this.cancelSubBeatSnap();
+    } else {
+      this.scheduleSubBeatSnap();
+    }
+  }
+
+  private toVisualIndex(rawIndex: number, subStep = 0): number {
+    if (rawIndex < 0 || this.beats.length === 0) {
+      return -1;
+    }
+    const clampedSub = Math.max(0, Math.min(this.visualDensity - 1, subStep));
+    return Math.min(
+      this.beats.length - 1,
+      rawIndex * this.visualDensity + clampedSub,
+    );
+  }
+
+  private toRawIndex(visualIndex: number): number {
+    if (visualIndex < 0) {
+      return -1;
+    }
+    return Math.floor(visualIndex / this.visualDensity);
+  }
+
+  private cancelSubBeatSnap(): void {
+    if (this.subBeatTimerId !== null) {
+      window.clearTimeout(this.subBeatTimerId);
+      this.subBeatTimerId = null;
+    }
+  }
+
+  private scheduleSubBeatSnap(): void {
+    this.cancelSubBeatSnap();
+    if (
+      !this.visible ||
+      !this.playing ||
+      !this.subBeatSnap ||
+      this.visualDensity <= 1 ||
+      this.inFinishOut ||
+      this.rawCurrentIndex < 0
+    ) {
+      return;
+    }
+    if (this.currentSubStep >= this.visualDensity - 1) {
+      return;
+    }
+    const rawBeat = this.rawBeats[this.rawCurrentIndex];
+    const beatDuration =
+      typeof rawBeat?.duration === "number" &&
+      Number.isFinite(rawBeat.duration) &&
+      rawBeat.duration > 0.02
+        ? rawBeat.duration
+        : 0.5;
+    const stepMs = Math.max(
+      12,
+      Math.round((beatDuration / this.visualDensity) * 1000),
+    );
+    this.subBeatTimerId = window.setTimeout(() => {
+      this.subBeatTimerId = null;
+      if (
+        !this.visible ||
+        !this.playing ||
+        !this.subBeatSnap ||
+        this.visualDensity <= 1 ||
+        this.inFinishOut ||
+        this.rawCurrentIndex < 0
+      ) {
+        return;
+      }
+      if (this.currentSubStep + 1 < this.visualDensity) {
+        this.currentSubStep += 1;
+        this.currentIndex = this.toVisualIndex(
+          this.rawCurrentIndex,
+          this.currentSubStep,
+        );
+        this.drawOverlay();
+        this.scheduleSubBeatSnap();
+      }
+    }, stepMs);
+  }
+
+  private applyExpandedBeats(): void {
+    const expanded = expandCanonizerBeats(
+      this.rawBeats,
+      this.mainVisualSubbeats,
+      this.rawOtherBeats,
+      this.otherVisualSubbeats,
+      this.requestedVisualDensity,
+    );
+    this.visualDensity = expanded.density;
+    this.beats = expanded.beats;
+    this.otherBeats = expanded.otherBeats;
+  }
+
+  /**
    * Resets 2D viewport zoom and pan back to the default framing.
    */
   resetViewport(): void {
@@ -420,6 +585,9 @@ export class AutocanonizerViz {
     if (visible) {
       this.drawBase();
       this.drawOverlay();
+      this.scheduleSubBeatSnap();
+    } else {
+      this.cancelSubBeatSnap();
     }
   }
 
@@ -432,6 +600,7 @@ export class AutocanonizerViz {
     trackDuration: number,
     sections: CanonizerSections,
     voiceCountOrTrio: boolean | 2 | 3 | 4 | 5 | 6 | 7 | 8 = 2,
+    visualSubbeats?: VisualSubbeats,
   ) {
     const resolvedVoiceCount: 2 | 3 | 4 | 5 | 6 | 7 | 8 =
       typeof voiceCountOrTrio === "boolean"
@@ -439,10 +608,14 @@ export class AutocanonizerViz {
           ? 3
           : 2
         : voiceCountOrTrio;
-    this.beats = beats;
+    this.cancelSubBeatSnap();
+    this.rawBeats = beats;
+    this.rawOtherBeats = [];
+    this.mainVisualSubbeats = visualSubbeats;
+    this.otherVisualSubbeats = undefined;
+    this.applyExpandedBeats();
     this.trackDuration = trackDuration;
     this.sections = sections;
-    this.otherBeats = [];
     this.otherSections = [];
     this.otherDuration = 0;
     this.otherLayouts = [];
@@ -487,6 +660,8 @@ export class AutocanonizerViz {
     otherDuration: number,
     otherSections: CanonizerSections,
     quadModeOrVoiceCount: boolean | 2 | 4 | 8 = false,
+    mainVisualSubbeats?: VisualSubbeats,
+    otherVisualSubbeats?: VisualSubbeats,
   ) {
     const resolvedDualVoiceCount: 2 | 4 | 8 =
       typeof quadModeOrVoiceCount === "boolean"
@@ -494,10 +669,14 @@ export class AutocanonizerViz {
           ? 4
           : 2
         : quadModeOrVoiceCount;
-    this.beats = mainBeats;
+    this.cancelSubBeatSnap();
+    this.rawBeats = mainBeats;
+    this.rawOtherBeats = otherBeats;
+    this.mainVisualSubbeats = mainVisualSubbeats;
+    this.otherVisualSubbeats = otherVisualSubbeats;
+    this.applyExpandedBeats();
     this.trackDuration = mainDuration;
     this.sections = mainSections;
-    this.otherBeats = otherBeats;
     this.otherDuration = otherDuration;
     this.otherSections = otherSections;
     this.dualVoiceCount = resolvedDualVoiceCount;
@@ -526,6 +705,9 @@ export class AutocanonizerViz {
   }
 
   reset() {
+    this.cancelSubBeatSnap();
+    this.rawCurrentIndex = -1;
+    this.currentSubStep = 0;
     this.currentIndex = -1;
     this.inFinishOut = false;
     this.forcedOtherIndex = null;
@@ -572,6 +754,7 @@ export class AutocanonizerViz {
   }
 
   destroy() {
+    this.cancelSubBeatSnap();
     this.overlayCanvas.removeEventListener("click", this.handleClick);
     this.overlayCanvas.removeEventListener("wheel", this.handleWheel);
     this.overlayCanvas.removeEventListener(
@@ -593,10 +776,14 @@ export class AutocanonizerViz {
     );
     this.baseCanvas.remove();
     this.overlayCanvas.remove();
+    this.rawBeats = [];
     this.beats = [];
     this.sections = [];
     this.layouts = [];
+    this.rawOtherBeats = [];
     this.otherBeats = [];
+    this.mainVisualSubbeats = undefined;
+    this.otherVisualSubbeats = undefined;
     this.otherSections = [];
     this.otherLayouts = [];
     this.goldConnections = [];
@@ -1856,7 +2043,17 @@ export class AutocanonizerViz {
   }
 
   setCurrentIndex(index: number, animate: boolean) {
-    this.currentIndex = index;
+    this.cancelSubBeatSnap();
+    this.rawCurrentIndex = index;
+    this.currentSubStep = 0;
+    const visualIndex = this.toVisualIndex(index, 0);
+    // In expanded mode (2x/4x), jump arcs live on the last sub-beat of each real beat.
+    const jumpSlotIndex =
+      visualIndex >= 0
+        ? Math.min(this.beats.length - 1, visualIndex + this.visualDensity - 1)
+        : -1;
+    const rawBeat = this.rawBeats[index];
+    this.currentIndex = visualIndex;
     this.inFinishOut = false;
     this.forcedOtherIndex = null;
     this.forcedGoldIndex = null;
@@ -1878,10 +2075,10 @@ export class AutocanonizerViz {
     const isSingleMulti = !isDual && this.singleVoiceCount >= 3;
     const isSingleQuad = !isDual && this.singleVoiceCount >= 4;
     const isSingleExtended = !isDual && this.singleVoiceCount >= 5;
-    if (animate) {
-      const path = this.connections[index];
+    if (animate && jumpSlotIndex >= 0) {
+      const path = this.connections[jumpSlotIndex];
       if (path) {
-        const beat = this.beats[index];
+        const beat = rawBeat ?? this.beats[jumpSlotIndex];
         const duration = Math.max(0, beat.other.duration * 0.75) * 1000;
         this.otherAnim = {
           path,
@@ -1891,9 +2088,9 @@ export class AutocanonizerViz {
         this.requestAnimation();
       }
       if (isQuad || isSingleMulti) {
-        const goldPath = this.goldConnections[index];
+        const goldPath = this.goldConnections[jumpSlotIndex];
         if (goldPath) {
-          const beat = this.beats[index];
+          const beat = rawBeat ?? this.beats[jumpSlotIndex];
           const goldDur = beat.gold?.duration ?? beat.other.duration;
           this.goldAnim = {
             path: goldPath,
@@ -1904,9 +2101,9 @@ export class AutocanonizerViz {
         }
       }
       if (isSingleQuad) {
-        const pinkPath = this.pinkConnections[index];
+        const pinkPath = this.pinkConnections[jumpSlotIndex];
         if (pinkPath) {
-          const beat = this.beats[index];
+          const beat = rawBeat ?? this.beats[jumpSlotIndex];
           const pinkDur = beat.pink?.duration ?? beat.other.duration;
           this.pinkAnim = {
             path: pinkPath,
@@ -1917,12 +2114,12 @@ export class AutocanonizerViz {
         }
       }
       if (isOctuple || isSingleExtended) {
-        const beat = this.beats[index];
+        const beat = rawBeat ?? this.beats[jumpSlotIndex];
         for (const branch of this.octupleBranches) {
           if (isSingleExtended && this.singleVoiceCount < branch.singleMinVoices) {
             continue;
           }
-          const branchPath = branch.connections[index];
+          const branchPath = branch.connections[jumpSlotIndex];
           if (branchPath) {
             const targetDur =
               branch.pickTarget(beat)?.duration ?? beat.other.duration;
@@ -1985,12 +2182,13 @@ export class AutocanonizerViz {
       }
     }
     this.drawOverlay();
+    this.scheduleSubBeatSnap();
   }
 
   setOtherIndex(index: number) {
     const usesOtherLayouts = this.isDualMode() && !this.quadMode;
     const targetLayouts = usesOtherLayouts ? this.otherLayouts : this.layouts;
-    if (!targetLayouts[index]) {
+    if (!targetLayouts[index * this.visualDensity]) {
       return;
     }
     this.setFinishOutIndices(index, null, null);
@@ -2006,19 +2204,22 @@ export class AutocanonizerViz {
     pinkIndex: number | null = null,
     extraIndices?: Partial<Record<OctupleBranchKey, number | null>>,
   ) {
+    this.cancelSubBeatSnap();
     const usesOtherLayouts = this.isDualMode() && !this.quadMode;
     const targetLayouts = usesOtherLayouts ? this.otherLayouts : this.layouts;
-    const validOther =
-      otherIndex !== null && Boolean(targetLayouts[otherIndex])
-        ? otherIndex
-        : null;
-    const validGold =
-      goldIndex !== null && Boolean(this.layouts[goldIndex]) ? goldIndex : null;
-    const validPink =
-      pinkIndex !== null && Boolean(this.layouts[pinkIndex]) ? pinkIndex : null;
+    const scaleIdx = (raw: number | null, len: number): number | null => {
+      if (raw === null) {
+        return null;
+      }
+      const scaled = raw * this.visualDensity;
+      return scaled >= 0 && scaled < len ? scaled : null;
+    };
+    const validOther = scaleIdx(otherIndex, targetLayouts.length);
+    const validGold = scaleIdx(goldIndex, this.layouts.length);
+    const validPink = scaleIdx(pinkIndex, this.layouts.length);
     const validExtras = this.octupleBranches.map((branch) => {
       const idx = extraIndices?.[branch.key] ?? null;
-      return idx !== null && Boolean(this.layouts[idx]) ? idx : null;
+      return scaleIdx(idx, this.layouts.length);
     });
     if (
       validOther === null &&
@@ -2681,7 +2882,7 @@ export class AutocanonizerViz {
         this.buildRenderState(),
       );
       if (hitIndex !== null) {
-        this.onSelect(hitIndex);
+        this.onSelect(this.toRawIndex(hitIndex));
       }
       return;
     }
@@ -2696,7 +2897,7 @@ export class AutocanonizerViz {
         y >= layout.y &&
         y <= layout.y + layout.height
       ) {
-        this.onSelect(i);
+        this.onSelect(this.toRawIndex(i));
         return;
       }
     }
@@ -2732,7 +2933,7 @@ export class AutocanonizerViz {
             }
           }
         }
-        this.onSelect(bestMainIndex);
+        this.onSelect(this.toRawIndex(bestMainIndex));
         return;
       }
     }

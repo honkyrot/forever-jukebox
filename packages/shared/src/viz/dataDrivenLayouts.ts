@@ -388,7 +388,8 @@ export function computeSoundscapeProjection(
   }
 
   const count = beats.length;
-  const densitySize = SOUNDSCAPE_DENSITY_SIZE;
+  const densitySize =
+    count >= 1200 ? 80 : count >= 600 ? 64 : SOUNDSCAPE_DENSITY_SIZE;
   const densityValues = new Float32Array(densitySize * densitySize);
   const densityRepBeats = new Int32Array(densitySize * densitySize).fill(-1);
 
