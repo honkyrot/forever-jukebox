@@ -989,4 +989,58 @@ describe("AutocanonizerViz", () => {
     clickHandler({ clientX: 220, clientY: 180 });
     expect(onSelect).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps painted Classic tile overrides aligned with cursors at 4x density and across live density changes", () => {
+    const container = createContainer();
+    const viz = new AutocanonizerViz(container);
+    viz.setVisible(true);
+    viz.setVisualPreferences({ visualDensity: 4, subBeatSnap: false });
+
+    const beats = Array.from({ length: 6 }, (_, which) => ({
+      which,
+      start: which,
+      duration: 1,
+      volume: 0.8,
+      median_volume: 0.8,
+      color: "rgb(180, 180, 180)",
+      section: 0,
+      otherGain: 1,
+    })) as any[];
+    beats.forEach((b, i) => {
+      b.other = beats[(i + 3) % beats.length];
+    });
+    const visualSubbeats = {
+      subdivisions: 4 as const,
+      items: Array.from({ length: beats.length * 4 }, (_, idx) => ({
+        pitches: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        timbre: [50 + (idx % 4), 10, 0, 0],
+        loudness_start: -12,
+        loudness_max: -6 - (idx % 4),
+      })),
+    };
+
+    viz.setData(beats, 6, [{ start: 0, duration: 6 }], 2, visualSubbeats);
+    viz.setCurrentIndex(2, false);
+
+    const inner = viz as unknown as {
+      currentIndex: number;
+      tileColorOverrides: Map<number, string>;
+    };
+    // Raw beat 2 maps to visual sub-slots 8..11 (and other beat 5 -> 20..23), NOT raw slot 2.
+    expect(inner.currentIndex).toBe(8);
+    expect(inner.tileColorOverrides.has(2)).toBe(false);
+    expect(inner.tileColorOverrides.get(8)).toBe("#4F8FFF");
+    expect(inner.tileColorOverrides.get(9)).toBe("#4F8FFF");
+    expect(inner.tileColorOverrides.get(10)).toBe("#4F8FFF");
+    expect(inner.tileColorOverrides.get(11)).toBe("#4F8FFF");
+    expect(inner.tileColorOverrides.get(20)).toBe("#10DF00");
+    expect(inner.tileColorOverrides.get(23)).toBe("#10DF00");
+
+    // Switching density live back to 1x remaps painted slots onto raw indices 2 and 5.
+    viz.setVisualPreferences({ visualDensity: 1 });
+    expect(inner.currentIndex).toBe(2);
+    expect(inner.tileColorOverrides.get(2)).toBe("#4F8FFF");
+    expect(inner.tileColorOverrides.get(5)).toBe("#10DF00");
+    expect(inner.tileColorOverrides.has(8)).toBe(false);
+  });
 });

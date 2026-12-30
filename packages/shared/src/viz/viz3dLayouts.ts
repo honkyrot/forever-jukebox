@@ -26,6 +26,7 @@ export type ThreeDVizMode =
   | "torus"
   | "ridge"
   | "orrery"
+  | "manifold"
   | "multi-orrery"
   | "multi-cloud";
 
@@ -122,10 +123,23 @@ export type MultiCloudData = {
   clusters: MultiCloudClusterData[];
 };
 
+export type ManifoldSectionClusterData = {
+  sectionIndex: number;
+  label: string;
+  hue: number;
+  center: Vec3;
+  radius: number;
+};
+
+export type ManifoldData = {
+  clusters: ManifoldSectionClusterData[];
+};
+
 export type Viz3DGeometry = {
   points: Vec3[];
   ridgeMesh?: RidgeMeshData;
   orrery?: OrreryData;
+  manifold?: ManifoldData;
   multiOrrery?: MultiOrreryData;
   multiCloud?: MultiCloudData;
 };
@@ -136,6 +150,7 @@ const THREE_D_MODES: ReadonlySet<string> = new Set([
   "torus",
   "ridge",
   "orrery",
+  "manifold",
   "multi-orrery",
   "multi-cloud",
 ]);
@@ -218,6 +233,17 @@ export function getDefaultCamera3D(mode: ThreeDVizMode): Camera3D {
         target: { x: 0, y: 0, z: 0 },
         focusPlanetIndex: null,
       };
+    case "manifold":
+      return {
+        yaw: 0.62,
+        pitch: 0.36,
+        fov: 3.3,
+        zoom: 1.05,
+        panX: 0,
+        panY: 0,
+        target: { x: 0, y: 0, z: 0 },
+        focusPlanetIndex: null,
+      };
     case "multi-orrery":
       return {
         yaw: 0.36,
@@ -284,7 +310,7 @@ export function computeFollowTarget3D(
       };
     }
   }
-  if (mode === "multi-cloud") {
+  if (mode === "multi-cloud" || mode === "manifold") {
     const horiz = Math.hypot(point.x, point.z);
     return {
       yaw: horiz > 1e-4 ? Math.atan2(-point.x, point.z) + 0.35 : fallbackYaw,
@@ -294,7 +320,7 @@ export function computeFollowTarget3D(
         y: point.y * 0.55,
         z: point.z * 0.55,
       },
-      zoom: 1.45,
+      zoom: mode === "manifold" ? 1.52 : 1.45,
       focusPlanetIndex: null,
     };
   }
@@ -880,6 +906,188 @@ export function computeViz3DGeometry(
     return result;
   }
 
+  if (mode === "manifold") {
+    // 16D acoustic embedding: 12 chroma pitches + 3 standardized timbre dims + standardized energy.
+    const dim = 16;
+    const rawFeatures = beats.map((b) => extractBeatFeatureVectors(b));
+    const timbreMean = [0, 0, 0];
+    let timbreCount = 0;
+    for (const f of rawFeatures) {
+      if (!f.hasTimbre) continue;
+      timbreCount += 1;
+      for (let k = 0; k < 3; k += 1) timbreMean[k] += f.timbre[k];
+    }
+    const timbreStd = [1, 1, 1];
+    if (timbreCount > 0) {
+      for (let k = 0; k < 3; k += 1) timbreMean[k] /= timbreCount;
+      const varT = [0, 0, 0];
+      for (const f of rawFeatures) {
+        if (!f.hasTimbre) continue;
+        for (let k = 0; k < 3; k += 1) {
+          const d = f.timbre[k] - timbreMean[k];
+          varT[k] += d * d;
+        }
+      }
+      for (let k = 0; k < 3; k += 1) {
+        const s = Math.sqrt(varT[k] / timbreCount);
+        timbreStd[k] = s > 1e-4 ? s : 1;
+      }
+    }
+
+    let energyMean = 0;
+    for (let i = 0; i < count; i += 1) energyMean += profile.energy[i] ?? 0.5;
+    energyMean /= count;
+    let energyVar = 0;
+    for (let i = 0; i < count; i += 1) {
+      const d = (profile.energy[i] ?? 0.5) - energyMean;
+      energyVar += d * d;
+    }
+    const energyStd = Math.sqrt(energyVar / count);
+    const safeEnergyStd = energyStd > 1e-4 ? energyStd : 1;
+
+    const vecs = Array.from({ length: count }, () => new Float64Array(dim));
+    const mean = new Float64Array(dim);
+    for (let i = 0; i < count; i += 1) {
+      const f = rawFeatures[i];
+      for (let pc = 0; pc < 12; pc += 1) {
+        vecs[i][pc] = f.chroma[pc];
+      }
+      if (f.hasTimbre) {
+        for (let k = 0; k < 3; k += 1) {
+          // Slightly emphasize timbre axes so vocal/percussive textures sculpt distinct lobes.
+          vecs[i][12 + k] = ((f.timbre[k] - timbreMean[k]) / timbreStd[k]) * 1.15;
+        }
+      }
+      vecs[i][15] = (((profile.energy[i] ?? 0.5) - energyMean) / safeEnergyStd) * 0.9;
+      for (let d = 0; d < dim; d += 1) mean[d] += vecs[i][d];
+    }
+    for (let d = 0; d < dim; d += 1) mean[d] /= count;
+
+    const cov = new Float64Array(dim * dim);
+    for (let i = 0; i < count; i += 1) {
+      for (let r = 0; r < dim; r += 1) {
+        const dr = vecs[i][r] - mean[r];
+        const rowOffset = r * dim;
+        for (let c = r; c < dim; c += 1) {
+          cov[rowOffset + c] += dr * (vecs[i][c] - mean[c]);
+        }
+      }
+    }
+    for (let r = 0; r < dim; r += 1) {
+      for (let c = 0; c < r; c += 1) {
+        cov[r * dim + c] = cov[c * dim + r];
+      }
+    }
+
+    const seed1 = Float64Array.from({ length: dim }, (_, i) => (i + 1) * 0.13);
+    const pc1 = powerIteration3D(cov, dim, seed1);
+    const cov2 = new Float64Array(cov);
+    for (let r = 0; r < dim; r += 1) {
+      for (let c = 0; c < dim; c += 1) {
+        cov2[r * dim + c] -= pc1.eigenvalue * pc1.vector[r] * pc1.vector[c];
+      }
+    }
+    const seed2 = Float64Array.from({ length: dim }, (_, i) =>
+      Math.cos((i + 1) * 1.1),
+    );
+    const pc2 = powerIteration3D(cov2, dim, seed2);
+    const cov3 = new Float64Array(cov2);
+    for (let r = 0; r < dim; r += 1) {
+      for (let c = 0; c < dim; c += 1) {
+        cov3[r * dim + c] -= pc2.eigenvalue * pc2.vector[r] * pc2.vector[c];
+      }
+    }
+    const seed3 = Float64Array.from({ length: dim }, (_, i) =>
+      Math.sin((i + 1) * 1.7),
+    );
+    const pc3 = powerIteration3D(cov3, dim, seed3);
+
+    const rawX = new Float64Array(count);
+    const rawY = new Float64Array(count);
+    const rawZ = new Float64Array(count);
+    for (let i = 0; i < count; i += 1) {
+      let px = 0;
+      let py = 0;
+      let pz = 0;
+      for (let d = 0; d < dim; d += 1) {
+        const diff = vecs[i][d] - mean[d];
+        px += diff * pc1.vector[d];
+        py += diff * pc2.vector[d];
+        pz += diff * pc3.vector[d];
+      }
+      rawX[i] = px;
+      rawY[i] = py;
+      rawZ[i] = pz;
+    }
+
+    // Light 3-point smoothing on high-density sub-beat streams sculpts continuous birdsong-style arcs.
+    if (count >= 600) {
+      const smoothAxis = (src: Float64Array): Float64Array => {
+        const dst = new Float64Array(count);
+        dst[0] = src[0];
+        dst[count - 1] = src[count - 1];
+        for (let i = 1; i < count - 1; i += 1) {
+          dst[i] = src[i - 1] * 0.18 + src[i] * 0.64 + src[i + 1] * 0.18;
+        }
+        return dst;
+      };
+      const passes = count >= 4000 ? 2 : 1;
+      for (let pass = 0; pass < passes; pass += 1) {
+        const sx = smoothAxis(rawX);
+        const sy = smoothAxis(rawY);
+        const sz = smoothAxis(rawZ);
+        rawX.set(sx);
+        rawY.set(sy);
+        rawZ.set(sz);
+      }
+    }
+
+    const nx = normalizeCloudAxis(rawX, count, 0.92, 0);
+    const ny = normalizeCloudAxis(rawY, count, 0.92, 1.1);
+    const nz = normalizeCloudAxis(rawZ, count, 0.92, 2.3);
+    for (let i = 0; i < count; i += 1) {
+      points[i] = { x: nx[i], y: ny[i], z: nz[i] };
+    }
+
+    // Compute per-section 3D centroids and spreads for soft background nebula glows.
+    const runs = getSectionRuns(beats);
+    const clusters: ManifoldSectionClusterData[] = runs.map((run, sectionIndex) => {
+      const sStart = clamp(run.start, 0, Math.max(0, count - 1));
+      const sEnd = clamp(run.end, sStart, Math.max(0, count - 1));
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      const n = Math.max(1, sEnd - sStart + 1);
+      for (let i = sStart; i <= sEnd; i += 1) {
+        sx += points[i].x;
+        sy += points[i].y;
+        sz += points[i].z;
+      }
+      const center: Vec3 = { x: sx / n, y: sy / n, z: sz / n };
+      let distSq = 0;
+      for (let i = sStart; i <= sEnd; i += 1) {
+        const dx = points[i].x - center.x;
+        const dy = points[i].y - center.y;
+        const dz = points[i].z - center.z;
+        distSq += dx * dx + dy * dy + dz * dz;
+      }
+      return {
+        sectionIndex,
+        label: `S${sectionIndex + 1}`,
+        hue: METRO_LINE_HUES[sectionIndex % METRO_LINE_HUES.length],
+        center,
+        radius: clamp(Math.sqrt(distSq / n) * 1.15, 0.14, 0.62),
+      };
+    });
+
+    const result: Viz3DGeometry = {
+      points,
+      manifold: { clusters },
+    };
+    byMode[mode] = result;
+    return result;
+  }
+
   if (mode === "multi-cloud") {
     const dim = 15;
     const rawFeatures = beats.map((b) => extractBeatFeatureVectors(b));
@@ -1084,28 +1292,314 @@ export function projectViz3DBeats(
   width: number,
   height: number,
   tracks?: readonly TrackSliceMeta[],
+  outPositions?: LayoutPoint[],
+  outProjected?: ProjectedPoint3D[],
 ): {
   positions: LayoutPoint[];
   projected: ProjectedPoint3D[];
   geometry: Viz3DGeometry;
 } {
   const geometry = computeViz3DGeometry(mode, beats, tracks);
-  const projected = geometry.points.map((pt) =>
-    projectPoint3D(pt, camera, width, height),
-  );
+  const pts = geometry.points;
+  const count = pts.length;
+
+  const tx = camera.target?.x ?? 0;
+  const ty = camera.target?.y ?? 0;
+  const tz = camera.target?.z ?? 0;
+  const cosY = Math.cos(camera.yaw);
+  const sinY = Math.sin(camera.yaw);
+  const cosP = Math.cos(camera.pitch);
+  const sinP = Math.sin(camera.pitch);
+  const fov = camera.fov;
+  const zoom = camera.zoom;
+  const panX = camera.panX ?? 0;
+  const panY = camera.panY ?? 0;
+  const halfW = width * 0.5 + panX;
+  const halfH = height * 0.5 + panY;
+  const radiusPx = Math.min(width, height) * 0.36;
+
   const hasOffsetTarget =
     camera.target !== undefined &&
-    (Math.abs(camera.target.x) > 1e-4 ||
-      Math.abs(camera.target.y) > 1e-4 ||
-      Math.abs(camera.target.z) > 1e-4);
-  const shouldClamp = !hasOffsetTarget && camera.zoom <= 1.05;
-  const positions = shouldClamp
-    ? projected.map((p) => ({
-        x: clamp(p.x, 0, width),
-        y: clamp(p.y, 0, height),
-      }))
-    : projected.map((p) => ({ x: p.x, y: p.y }));
+    (Math.abs(tx) > 1e-4 || Math.abs(ty) > 1e-4 || Math.abs(tz) > 1e-4);
+  const shouldClamp = !hasOffsetTarget && zoom <= 1.05;
+
+  // Reuse caller-provided arrays in place during camera orbit/focus to avoid
+  // allocating 2*N objects per 180Hz frame at 32x/64x visual densities.
+  const reusePositions = outPositions && outPositions.length === count;
+  const reuseProjected = outProjected && outProjected.length === count;
+  const positions: LayoutPoint[] = reusePositions
+    ? outPositions
+    : new Array(count);
+  const projected: ProjectedPoint3D[] = reuseProjected
+    ? outProjected
+    : new Array(count);
+
+  for (let i = 0; i < count; i += 1) {
+    const pt = pts[i];
+    const px = pt.x - tx;
+    const py = pt.y - ty;
+    const pz = pt.z - tz;
+
+    const x1 = px * cosY + pz * sinY;
+    const z1 = -px * sinY + pz * cosY;
+    const y2 = py * cosP - z1 * sinP;
+    const z2 = py * sinP + z1 * cosP;
+
+    const rawDenom = fov - z2;
+    const behindCamera = rawDenom < 0.35;
+    const scale = (fov / (rawDenom < 0.35 ? 0.35 : rawDenom)) * zoom;
+    const sx = halfW + x1 * scale * radiusPx;
+    const sy = halfH - y2 * scale * radiusPx;
+    const depthNorm = clamp((z2 + 1.25) / 2.5, 0, 1);
+
+    if (reuseProjected) {
+      const dst = projected[i];
+      dst.x = sx;
+      dst.y = sy;
+      dst.z = z2;
+      dst.scale = scale;
+      dst.depthNorm = depthNorm;
+      dst.behindCamera = behindCamera;
+    } else {
+      projected[i] = { x: sx, y: sy, z: z2, scale, depthNorm, behindCamera };
+    }
+
+    const cx = shouldClamp ? clamp(sx, 0, width) : sx;
+    const cy = shouldClamp ? clamp(sy, 0, height) : sy;
+    if (reusePositions) {
+      const dst = positions[i];
+      dst.x = cx;
+      dst.y = cy;
+    } else {
+      positions[i] = { x: cx, y: cy };
+    }
+  }
+
   return { positions, projected, geometry };
+}
+
+/**
+ * Projects only a sparse set of beat indices in place into `positions` and `projected`
+ * when GPU WebGL handles the full point cloud during active camera dragging/orbiting.
+ */
+export function projectSelectedViz3DIndices(
+  geometry: Viz3DGeometry,
+  indices: Iterable<number>,
+  camera: Camera3D,
+  width: number,
+  height: number,
+  positions: LayoutPoint[],
+  projected: ProjectedPoint3D[],
+): void {
+  const pts = geometry.points;
+  const count = pts.length;
+  if (count === 0 || positions.length !== count || projected.length !== count) {
+    return;
+  }
+
+  const tx = camera.target?.x ?? 0;
+  const ty = camera.target?.y ?? 0;
+  const tz = camera.target?.z ?? 0;
+  const cosY = Math.cos(camera.yaw);
+  const sinY = Math.sin(camera.yaw);
+  const cosP = Math.cos(camera.pitch);
+  const sinP = Math.sin(camera.pitch);
+  const fov = camera.fov;
+  const zoom = camera.zoom;
+  const panX = camera.panX ?? 0;
+  const panY = camera.panY ?? 0;
+  const halfW = width * 0.5 + panX;
+  const halfH = height * 0.5 + panY;
+  const radiusPx = Math.min(width, height) * 0.36;
+
+  const hasOffsetTarget =
+    camera.target !== undefined &&
+    (Math.abs(tx) > 1e-4 || Math.abs(ty) > 1e-4 || Math.abs(tz) > 1e-4);
+  const shouldClamp = !hasOffsetTarget && zoom <= 1.05;
+
+  for (const i of indices) {
+    if (i < 0 || i >= count) {
+      continue;
+    }
+    const pt = pts[i];
+    const px = pt.x - tx;
+    const py = pt.y - ty;
+    const pz = pt.z - tz;
+
+    const x1 = px * cosY + pz * sinY;
+    const z1 = -px * sinY + pz * cosY;
+    const y2 = py * cosP - z1 * sinP;
+    const z2 = py * sinP + z1 * cosP;
+
+    const rawDenom = fov - z2;
+    const behindCamera = rawDenom < 0.35;
+    const scale = (fov / (rawDenom < 0.35 ? 0.35 : rawDenom)) * zoom;
+    const sx = halfW + x1 * scale * radiusPx;
+    const sy = halfH - y2 * scale * radiusPx;
+    const depthNorm = clamp((z2 + 1.25) / 2.5, 0, 1);
+
+    const dstProj = projected[i];
+    dstProj.x = sx;
+    dstProj.y = sy;
+    dstProj.z = z2;
+    dstProj.scale = scale;
+    dstProj.depthNorm = depthNorm;
+    dstProj.behindCamera = behindCamera;
+
+    const dstPos = positions[i];
+    dstPos.x = shouldClamp ? clamp(sx, 0, width) : sx;
+    dstPos.y = shouldClamp ? clamp(sy, 0, height) : sy;
+  }
+}
+
+/**
+ * Computes a true 3D model-space Bezier control point for a jump edge between
+ * `fromIndex` and `toIndex`, shared by both Canvas2D projection and GPU WebGL tessellation.
+ */
+export function computeViz3DControlPoint3D(
+  mode: ThreeDVizMode,
+  fromIndex: number,
+  toIndex: number,
+  geometry: Viz3DGeometry,
+): Vec3 | null {
+  const from3 = geometry.points[fromIndex];
+  const to3 = geometry.points[toIndex];
+  if (!from3 || !to3) {
+    return null;
+  }
+
+  const mid: Vec3 = {
+    x: (from3.x + to3.x) * 0.5,
+    y: (from3.y + to3.y) * 0.5,
+    z: (from3.z + to3.z) * 0.5,
+  };
+  const chord3D = Math.hypot(
+    to3.x - from3.x,
+    to3.y - from3.y,
+    to3.z - from3.z,
+  );
+  const forward = toIndex >= fromIndex;
+
+  if (mode === "helix") {
+    const radialScale = forward ? 0.25 : 1.28;
+    return {
+      x: mid.x * radialScale,
+      y: mid.y * radialScale,
+      z: mid.z,
+    };
+  }
+  if (mode === "globe") {
+    const len = Math.hypot(mid.x, mid.y, mid.z);
+    const dir =
+      len > 1e-4
+        ? { x: mid.x / len, y: mid.y / len, z: mid.z / len }
+        : { x: 0, y: 1, z: 0 };
+    const orbitR = 0.88 + 0.18 + chord3D * 0.28;
+    return {
+      x: dir.x * orbitR,
+      y: dir.y * orbitR,
+      z: dir.z * orbitR,
+    };
+  }
+  if (mode === "torus") {
+    if (forward) {
+      return {
+        x: mid.x * 1.12,
+        y: mid.y + 0.34,
+        z: mid.z * 1.12,
+      };
+    }
+    return {
+      x: mid.x * 0.45,
+      y: mid.y - 0.24,
+      z: mid.z * 0.45,
+    };
+  }
+  if (mode === "orrery") {
+    const orrery = geometry.orrery;
+    const fromPlanet = orrery?.beatPlanetIndex[fromIndex] ?? 0;
+    const toPlanet = orrery?.beatPlanetIndex[toIndex] ?? 0;
+    if (fromPlanet !== toPlanet || !orrery?.planets[fromPlanet]) {
+      return {
+        x: mid.x * 0.72,
+        y: mid.y + (forward ? 0.34 : -0.34) + chord3D * 0.2,
+        z: mid.z * 0.72,
+      };
+    }
+    const planetCenter = orrery.planets[fromPlanet].center;
+    const dx = mid.x - planetCenter.x;
+    const dy = mid.y - planetCenter.y;
+    const dz = mid.z - planetCenter.z;
+    const len = Math.hypot(dx, dy, dz);
+    const lift = 0.08 + chord3D * 0.22;
+    return len > 1e-4
+      ? {
+          x: mid.x + (dx / len) * lift,
+          y: mid.y + (dy / len) * lift,
+          z: mid.z + (dz / len) * lift,
+        }
+      : { x: mid.x, y: mid.y + lift, z: mid.z };
+  }
+  if (mode === "multi-orrery") {
+    const mo = geometry.multiOrrery;
+    const fromSys = mo?.beatSystemIndex[fromIndex] ?? 0;
+    const toSys = mo?.beatSystemIndex[toIndex] ?? 0;
+    const fromPlanet = mo?.beatPlanetIndex[fromIndex] ?? 0;
+    const toPlanet = mo?.beatPlanetIndex[toIndex] ?? 0;
+    if (fromSys !== toSys) {
+      return {
+        x: mid.x,
+        y: mid.y + (forward ? 0.44 : -0.38) + chord3D * 0.2,
+        z: mid.z,
+      };
+    }
+    if (fromPlanet !== toPlanet || !mo?.planets[fromPlanet]) {
+      return {
+        x: mid.x * 0.8 + (mo?.systems[fromSys]?.center.x ?? 0) * 0.2,
+        y: mid.y + (forward ? 0.24 : -0.24) + chord3D * 0.16,
+        z: mid.z * 0.8 + (mo?.systems[fromSys]?.center.z ?? 0) * 0.2,
+      };
+    }
+    const planetCenter = mo.planets[fromPlanet].center;
+    const dx = mid.x - planetCenter.x;
+    const dy = mid.y - planetCenter.y;
+    const dz = mid.z - planetCenter.z;
+    const len = Math.hypot(dx, dy, dz);
+    const lift = 0.06 + chord3D * 0.2;
+    return len > 1e-4
+      ? {
+          x: mid.x + (dx / len) * lift,
+          y: mid.y + (dy / len) * lift,
+          z: mid.z + (dz / len) * lift,
+        }
+      : { x: mid.x, y: mid.y + lift, z: mid.z };
+  }
+  if (mode === "multi-cloud" || mode === "manifold") {
+    const dx = to3.x - from3.x;
+    const dz = to3.z - from3.z;
+    const horizLen = Math.hypot(dx, dz);
+    const bow = Math.min(0.32, 0.08 + chord3D * 0.22) * (forward ? 1 : -1);
+    return horizLen > 1e-4
+      ? {
+          x: mid.x + (-dz / horizLen) * bow * 0.5,
+          y: mid.y + bow,
+          z: mid.z + (dx / horizLen) * bow * 0.5,
+        }
+      : { x: mid.x, y: mid.y + bow, z: mid.z };
+  }
+  // Ridge separates forward vaults above the peaks from backward loops below the floor.
+  if (forward) {
+    return {
+      x: mid.x,
+      y: Math.max(from3.y, to3.y) + 0.28 + chord3D * 0.26,
+      z: 0.12,
+    };
+  }
+  return {
+    x: mid.x,
+    y: -0.58 - chord3D * 0.18,
+    z: -0.18,
+  };
 }
 
 /**
@@ -1121,150 +1615,10 @@ export function resolveViz3DControlPoint(
   width: number,
   height: number,
 ): [number, number] {
-  const from3 = geometry.points[fromIndex];
-  const to3 = geometry.points[toIndex];
-  if (!from3 || !to3) {
+  const ctrl3 = computeViz3DControlPoint3D(mode, fromIndex, toIndex, geometry);
+  if (!ctrl3) {
     return [width * 0.5, height * 0.5];
   }
-
-  const mid: Vec3 = {
-    x: (from3.x + to3.x) * 0.5,
-    y: (from3.y + to3.y) * 0.5,
-    z: (from3.z + to3.z) * 0.5,
-  };
-  const chord3D = Math.hypot(
-    to3.x - from3.x,
-    to3.y - from3.y,
-    to3.z - from3.z,
-  );
-  const forward = toIndex >= fromIndex;
-
-  let ctrl3: Vec3;
-  if (mode === "helix") {
-    const radialScale = forward ? 0.25 : 1.28;
-    ctrl3 = {
-      x: mid.x * radialScale,
-      y: mid.y * radialScale,
-      z: mid.z,
-    };
-  } else if (mode === "globe") {
-    const len = Math.hypot(mid.x, mid.y, mid.z);
-    const dir =
-      len > 1e-4
-        ? { x: mid.x / len, y: mid.y / len, z: mid.z / len }
-        : { x: 0, y: 1, z: 0 };
-    const orbitR = 0.88 + 0.18 + chord3D * 0.28;
-    ctrl3 = {
-      x: dir.x * orbitR,
-      y: dir.y * orbitR,
-      z: dir.z * orbitR,
-    };
-  } else if (mode === "torus") {
-    if (forward) {
-      ctrl3 = {
-        x: mid.x * 1.12,
-        y: mid.y + 0.34,
-        z: mid.z * 1.12,
-      };
-    } else {
-      ctrl3 = {
-        x: mid.x * 0.45,
-        y: mid.y - 0.24,
-        z: mid.z * 0.45,
-      };
-    }
-  } else if (mode === "orrery") {
-    const orrery = geometry.orrery;
-    const fromPlanet = orrery?.beatPlanetIndex[fromIndex] ?? 0;
-    const toPlanet = orrery?.beatPlanetIndex[toIndex] ?? 0;
-    if (fromPlanet !== toPlanet || !orrery?.planets[fromPlanet]) {
-      // Interplanetary slingshot comet transfer arc passing inside the orbital plane.
-      ctrl3 = {
-        x: mid.x * 0.72,
-        y: mid.y + (forward ? 0.34 : -0.34) + chord3D * 0.2,
-        z: mid.z * 0.72,
-      };
-    } else {
-      // Local moon-ring transfer bows gently outward from the owning planet center.
-      const planetCenter = orrery.planets[fromPlanet].center;
-      const dx = mid.x - planetCenter.x;
-      const dy = mid.y - planetCenter.y;
-      const dz = mid.z - planetCenter.z;
-      const len = Math.hypot(dx, dy, dz);
-      const lift = 0.08 + chord3D * 0.22;
-      ctrl3 =
-        len > 1e-4
-          ? {
-              x: mid.x + (dx / len) * lift,
-              y: mid.y + (dy / len) * lift,
-              z: mid.z + (dz / len) * lift,
-            }
-          : { x: mid.x, y: mid.y + lift, z: mid.z };
-    }
-  } else if (mode === "multi-orrery") {
-    const mo = geometry.multiOrrery;
-    const fromSys = mo?.beatSystemIndex[fromIndex] ?? 0;
-    const toSys = mo?.beatSystemIndex[toIndex] ?? 0;
-    const fromPlanet = mo?.beatPlanetIndex[fromIndex] ?? 0;
-    const toPlanet = mo?.beatPlanetIndex[toIndex] ?? 0;
-    if (fromSys !== toSys) {
-      ctrl3 = {
-        x: mid.x,
-        y: mid.y + (forward ? 0.44 : -0.38) + chord3D * 0.2,
-        z: mid.z,
-      };
-    } else if (fromPlanet !== toPlanet || !mo?.planets[fromPlanet]) {
-      ctrl3 = {
-        x: mid.x * 0.8 + (mo?.systems[fromSys]?.center.x ?? 0) * 0.2,
-        y: mid.y + (forward ? 0.24 : -0.24) + chord3D * 0.16,
-        z: mid.z * 0.8 + (mo?.systems[fromSys]?.center.z ?? 0) * 0.2,
-      };
-    } else {
-      const planetCenter = mo.planets[fromPlanet].center;
-      const dx = mid.x - planetCenter.x;
-      const dy = mid.y - planetCenter.y;
-      const dz = mid.z - planetCenter.z;
-      const len = Math.hypot(dx, dy, dz);
-      const lift = 0.06 + chord3D * 0.2;
-      ctrl3 =
-        len > 1e-4
-          ? {
-              x: mid.x + (dx / len) * lift,
-              y: mid.y + (dy / len) * lift,
-              z: mid.z + (dz / len) * lift,
-            }
-          : { x: mid.x, y: mid.y + lift, z: mid.z };
-    }
-  } else if (mode === "multi-cloud") {
-    const dx = to3.x - from3.x;
-    const dz = to3.z - from3.z;
-    const horizLen = Math.hypot(dx, dz);
-    const bow = Math.min(0.32, 0.08 + chord3D * 0.22) * (forward ? 1 : -1);
-    ctrl3 =
-      horizLen > 1e-4
-        ? {
-            x: mid.x + (-dz / horizLen) * bow * 0.5,
-            y: mid.y + bow,
-            z: mid.z + (dx / horizLen) * bow * 0.5,
-          }
-        : { x: mid.x, y: mid.y + bow, z: mid.z };
-  } else {
-    // Ridge separates forward vaults above the peaks from backward loops below the floor.
-    if (forward) {
-      ctrl3 = {
-        x: mid.x,
-        y: Math.max(from3.y, to3.y) + 0.28 + chord3D * 0.26,
-        z: 0.12,
-      };
-    } else {
-      ctrl3 = {
-        x: mid.x,
-        y: -0.58 - chord3D * 0.18,
-        z: -0.18,
-      };
-    }
-  }
-
   const projected = projectPoint3D(ctrl3, camera, width, height);
   return [projected.x, projected.y];
 }
@@ -1362,6 +1716,20 @@ export function createOrreryPositioner(): LayoutPositioner {
  */
 export function createOrreryControlPointResolver(): LayoutEdgeControlPointResolver {
   return createControlPointResolver3D("orrery");
+}
+
+/**
+ * Creates a default-camera positioner for the 3D Acoustic Manifold visualization.
+ */
+export function createManifoldPositioner(): LayoutPositioner {
+  return createPositioner3D("manifold");
+}
+
+/**
+ * Creates a default-camera edge control point resolver for the 3D Acoustic Manifold visualization.
+ */
+export function createManifoldControlPointResolver(): LayoutEdgeControlPointResolver {
+  return createControlPointResolver3D("manifold");
 }
 
 /**

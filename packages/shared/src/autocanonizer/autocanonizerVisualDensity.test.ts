@@ -162,4 +162,33 @@ describe("expandCanonizerBeats", () => {
     expect(expanded.beats[1].other).toBe(expanded.otherBeats[3]);
     expect(expanded.beats[2].other).toBe(expanded.otherBeats[0]);
   });
+
+  it("expands beats to 16x and downsamples 16x analysis to 8x with aligned voice links", () => {
+    const main = makeCanonizerBeats(2);
+    const subbeats16: VisualSubbeats = {
+      subdivisions: 16,
+      items: Array.from({ length: 32 }, (_, idx) => {
+        const pitches = new Array<number>(12).fill(0);
+        pitches[idx % 12] = 1;
+        return {
+          loudness_start: -34 + idx,
+          loudness_max: -30 + idx,
+          pitches,
+          timbre: [idx * 2, idx, -idx, idx * 0.5],
+        };
+      }),
+    };
+
+    const expanded16 = expandCanonizerBeats(main, subbeats16, [], undefined, 16);
+    expect(expanded16.density).toBe(16);
+    expect(expanded16.beats).toHaveLength(32);
+    expect(expanded16.beats[0].other.which).toBe(16);
+    expect(expanded16.beats[15].other.which).toBe(31);
+
+    const expanded8 = expandCanonizerBeats(main, subbeats16, [], undefined, 8);
+    expect(expanded8.density).toBe(8);
+    expect(expanded8.beats).toHaveLength(16);
+    expect(expanded8.beats[0].other.which).toBe(8);
+    expect(expanded8.beats[7].other.which).toBe(15);
+  });
 });

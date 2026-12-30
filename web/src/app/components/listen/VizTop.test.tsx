@@ -503,7 +503,7 @@ describe("VizTop", () => {
       (opt) => opt.textContent,
     );
     expect(labels2D).toEqual([...labels2D].sort());
-    expect(labels3D).toEqual(["Globe", "Helix", "Orrery", "Ridge", "Torus"]);
+    expect(labels3D).toEqual(["Globe", "Helix", "Manifold", "Orrery", "Ridge", "Torus"]);
 
     const helixIdx = VISUALIZATION_LABELS.indexOf("Helix");
     await userEvent.selectOptions(select, String(helixIdx));

@@ -43,11 +43,17 @@ export type VizThemeColors = {
   beatHighlightRgb: { r: number; g: number; b: number } | null;
 };
 
+import {
+  resolveVisualTrailLength,
+  type VisualDensity,
+} from "./visualDensity";
+
 export type VizRenderPreferences = {
   visualEffectMode: "0" | "1" | "2" | "3" | "4";
   useSquareBeats: boolean;
   useAltSeekShape: boolean;
-  visualDensity?: 1 | 2 | 4;
+  visualDensity?: VisualDensity;
+  subBeatSnap?: boolean;
 };
 
 export type VizRenderData = {
@@ -363,7 +369,8 @@ export function drawSoundscapeBase(helpers: CustomVizRenderHelpers): void {
   }
   ctx.stroke();
 
-  // 2. Splatted acoustic density field.
+  // 2. Splatted acoustic density field (keep vivid so clusters read clearly at 2x/4x).
+  const density = visualPreferences.visualDensity ?? 1;
   if (typeof ctx.fillRect === "function") {
     const dSize = cache.densitySize;
     const cellW = bounds.width / dSize;
@@ -374,11 +381,11 @@ export function drawSoundscapeBase(helpers: CustomVizRenderHelpers): void {
       for (let c = 0; c < dSize; c += 1) {
         const idx = r * dSize + c;
         const val = cache.densityValues[idx];
-        if (val <= 0.08) {
+        if (val <= 0.05) {
           continue;
         }
         const repBeat = cache.densityRepBeats[idx];
-        const alpha = val * 0.34;
+        const alpha = Math.min(0.62, val * 0.46);
         if (mode === "0" || repBeat < 0) {
           ctx.fillStyle = themeHighlightRgba(
             theme,
@@ -434,35 +441,73 @@ export function drawSoundscapeBase(helpers: CustomVizRenderHelpers): void {
     ctx.restore();
   }
 
-  // 4. Faint chronological trajectory ribbon through acoustic space.
+  // 4. Subtle local chronological trajectory segments (skip long cross-cloud jumps
+  //    and stride by visual density so dense sub-beats never cobweb over the heatmap).
   if (positions.length > 1) {
-    ctx.strokeStyle = themeHighlightRgba(theme, 0.16, "rgba(255, 255, 255, 0.16)");
-    ctx.lineWidth = 1;
+    const minDim = Math.min(bounds.width, bounds.height);
+    const maxLocalHopSq = (minDim * 0.16) ** 2;
+    const trajStride = Math.max(1, density);
+    const trajAlpha =
+      density >= 8 ? 0.035 : density >= 4 ? 0.045 : density === 2 ? 0.06 : 0.085;
+    ctx.strokeStyle = themeHighlightRgba(
+      theme,
+      trajAlpha,
+      `rgba(255, 255, 255, ${trajAlpha.toFixed(3)})`,
+    );
+    ctx.lineWidth = 0.75;
     ctx.beginPath();
-    ctx.moveTo(positions[0].x, positions[0].y);
-    for (let i = 1; i < positions.length; i += 1) {
-      ctx.lineTo(positions[i].x, positions[i].y);
+    let hasSegment = false;
+    for (let i = 0; i + trajStride < positions.length; i += trajStride) {
+      const a = positions[i];
+      const b = positions[i + trajStride];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      if (dx * dx + dy * dy > maxLocalHopSq) {
+        continue;
+      }
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      hasSegment = true;
     }
-    ctx.stroke();
+    if (hasSegment) {
+      ctx.stroke();
+    }
   }
 
-  // 5. Branch edges, anchor highlight, and beat markers.
+  // 5. Branch edges, anchor highlight, and density-scaled beat markers.
   drawBranchEdgesAndAnchor(ctx, helpers, maxDistance);
-  drawBeatMarkers(ctx, helpers, maxDistance);
+  const dotRadius =
+    density >= 64
+      ? 0.55
+      : density >= 32
+        ? 0.7
+        : density >= 16
+          ? 0.85
+          : density >= 8
+            ? 1.05
+            : density >= 4
+              ? 1.3
+              : density === 2
+                ? 1.6
+                : BEAT_DOT_RADIUS_PX;
+  drawBeatMarkers(ctx, helpers, maxDistance, {
+    getRadius: () => dotRadius,
+  });
 }
 
 /**
- * Draws a glowing 8-beat comet tail along the Soundscape trajectory up to `currentIndex`.
+ * Draws a glowing density-scaled comet tail along the Soundscape trajectory up to `currentIndex`.
  */
 export function drawSoundscapeOverlay(
   helpers: CustomVizRenderHelpers,
   currentIndex: number,
 ): void {
-  const { overlayCtx: ctx, positions } = helpers;
+  const { overlayCtx: ctx, positions, visualPreferences } = helpers;
   if (currentIndex <= 0 || positions.length < 2) {
     return;
   }
-  const trailLen = 8;
+  const density = visualPreferences.visualDensity ?? 1;
+  const trailLen = resolveVisualTrailLength(density);
   const start = Math.max(0, currentIndex - trailLen);
   ctx.save();
   ctx.lineCap = "round";
@@ -521,7 +566,7 @@ export function drawHorizonBase(helpers: CustomVizRenderHelpers): void {
   // 2. Three layered topographic elevation strips + mirrored underwater reflection.
   if (typeof ctx.fillRect === "function" && count >= 2) {
     const density = visualPreferences.visualDensity ?? 1;
-    const strips = Math.min(count, 160 * density);
+    const strips = Math.min(count, Math.min(1024, 160 * density));
     const stripW = bounds.width / strips;
     const drawW = Math.max(1, Math.ceil(stripW));
 

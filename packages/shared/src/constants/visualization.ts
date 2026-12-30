@@ -35,6 +35,7 @@ export const VISUALIZATION_LABELS = [
   "Orrery",
   "Highway",
   "River",
+  "Manifold",
 ] as const;
 
 export const DEFAULT_VISUALIZATION_INDEX = Math.max(
@@ -51,6 +52,7 @@ export const THREE_D_VISUALIZATIONS: ReadonlySet<VisualizationLabel> = new Set([
   "Torus",
   "Ridge",
   "Orrery",
+  "Manifold",
 ]);
 
 export const NON_LINEAR_VISUALIZATIONS: ReadonlySet<VisualizationLabel> = new Set([
@@ -66,6 +68,7 @@ export const NON_LINEAR_VISUALIZATIONS: ReadonlySet<VisualizationLabel> = new Se
   "Orrery",
   "Highway",
   "River",
+  "Manifold",
 ]);
 
 export const VISUALIZATION_DESCRIPTIONS: Record<VisualizationLabel, string> = {
@@ -93,6 +96,8 @@ export const VISUALIZATION_DESCRIPTIONS: Record<VisualizationLabel, string> = {
   Orrery: "3D harmonic solar system with section planets and moon-ring beats—drag to orbit.",
   Highway: "Perspective rhythm highway scrolling approaching beats and splitting branch forks.",
   River: "Live river delta whose braided channels glow and widen along replayed paths.",
+  Manifold:
+    "3D birdsong-style acoustic manifold mapping chroma, timbre, and energy as a glowing trajectory—drag to orbit.",
 };
 
 export const MULTI_TRACK_VISUALIZATION_DESCRIPTION =

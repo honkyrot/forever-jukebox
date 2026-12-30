@@ -189,6 +189,7 @@ export class AutocanonizerViz {
   private subBeatSnap = Boolean(readStoredVisualPreferences().subBeatSnap);
   private rawCurrentIndex = -1;
   private currentSubStep = 0;
+  private subBeatAnchorMs = 0;
   private subBeatTimerId: number | null = null;
   private playing = false;
   private quadMode = false;
@@ -433,7 +434,22 @@ export class AutocanonizerViz {
 
     if (densityChanged && this.rawBeats.length > 0) {
       this.cancelSubBeatSnap();
+      const prevDensity = this.visualDensity;
       this.applyExpandedBeats();
+      if (this.visualDensity !== prevDensity) {
+        this.remapTileColorOverrides(
+          this.tileColorOverrides,
+          prevDensity,
+          this.visualDensity,
+          this.beats.length,
+        );
+        this.remapTileColorOverrides(
+          this.otherTileColorOverrides,
+          prevDensity,
+          this.visualDensity,
+          this.otherBeats.length,
+        );
+      }
       if (this.rawCurrentIndex >= 0) {
         this.currentSubStep = 0;
         this.currentIndex = this.toVisualIndex(this.rawCurrentIndex, 0);
@@ -515,10 +531,14 @@ export class AutocanonizerViz {
       rawBeat.duration > 0.02
         ? rawBeat.duration
         : 0.5;
-    const stepMs = Math.max(
-      12,
-      Math.round((beatDuration / this.visualDensity) * 1000),
-    );
+    const now = performance.now();
+    if (this.subBeatAnchorMs <= 0) {
+      this.subBeatAnchorMs = now;
+    }
+    const nextBoundaryMs =
+      this.subBeatAnchorMs +
+      ((this.currentSubStep + 1) * beatDuration * 1000) / this.visualDensity;
+    const stepMs = Math.max(8, Math.round(nextBoundaryMs - now));
     this.subBeatTimerId = window.setTimeout(() => {
       this.subBeatTimerId = null;
       if (
@@ -537,6 +557,7 @@ export class AutocanonizerViz {
           this.rawCurrentIndex,
           this.currentSubStep,
         );
+        this.paintVisualSlots(this.currentIndex, 1);
         this.drawOverlay();
         this.scheduleSubBeatSnap();
       }
@@ -2044,8 +2065,11 @@ export class AutocanonizerViz {
 
   setCurrentIndex(index: number, animate: boolean) {
     this.cancelSubBeatSnap();
+    const prevRawIndex = this.rawCurrentIndex;
+    const prevSubStep = this.currentSubStep;
     this.rawCurrentIndex = index;
     this.currentSubStep = 0;
+    this.subBeatAnchorMs = performance.now();
     const visualIndex = this.toVisualIndex(index, 0);
     // In expanded mode (2x/4x), jump arcs live on the last sub-beat of each real beat.
     const jumpSlotIndex =
@@ -2133,54 +2157,41 @@ export class AutocanonizerViz {
         }
       }
     }
-    this.applyTileOverride(index, AUTOCANONIZER_MAIN_COLOR);
-    const beat = this.beats[index];
-    if (isQuad) {
-      if (beat?.other) {
-        this.applyTileOverride(beat.other.which, AUTOCANONIZER_OTHER_COLOR);
-      }
-      if (beat?.pink) {
-        this.applyOtherTileOverride(beat.pink.which, AUTOCANONIZER_PINK_COLOR);
-      }
-      if (beat?.gold) {
-        this.applyOtherTileOverride(beat.gold.which, AUTOCANONIZER_GOLD_COLOR);
-      }
-      if (isOctuple && beat) {
-        for (const branch of this.octupleBranches) {
-          const target = branch.pickTarget(beat);
-          if (target && branch.pickGain(beat) > 0) {
-            if (branch.lane === "main") {
-              this.applyTileOverride(target.which, branch.color);
-            } else {
-              this.applyOtherTileOverride(target.which, branch.color);
-            }
-          }
-        }
-      }
-    } else if (beat?.other) {
-      if (isDual) {
-        this.applyOtherTileOverride(beat.other.which, AUTOCANONIZER_OTHER_COLOR);
-      } else {
-        this.applyTileOverride(beat.other.which, AUTOCANONIZER_OTHER_COLOR);
-        if (isSingleMulti && beat.gold && (beat.goldGain ?? 0) > 0) {
-          this.applyTileOverride(beat.gold.which, AUTOCANONIZER_GOLD_COLOR);
-        }
-        if (isSingleQuad && beat.pink && (beat.pinkGain ?? 0) > 0) {
-          this.applyTileOverride(beat.pink.which, AUTOCANONIZER_PINK_COLOR);
-        }
-        if (isSingleExtended) {
-          for (const branch of this.octupleBranches) {
-            if (this.singleVoiceCount < branch.singleMinVoices) {
-              continue;
-            }
-            const target = branch.pickTarget(beat);
-            if (target && branch.pickGain(beat) > 0) {
-              this.applyTileOverride(target.which, branch.color);
-            }
-          }
-        }
+    // When stepping sequentially with sub-beat snap enabled, fill any remaining
+    // sub-tiles of the previous beat if the audio beat ticked before the last timer.
+    const changedMain: number[] = [];
+    const changedOther: number[] = [];
+    if (
+      this.subBeatSnap &&
+      this.visualDensity > 1 &&
+      prevRawIndex >= 0 &&
+      index === prevRawIndex + 1 &&
+      prevSubStep + 1 < this.visualDensity
+    ) {
+      const prevStart = this.toVisualIndex(prevRawIndex, prevSubStep + 1);
+      const remaining = this.visualDensity - (prevSubStep + 1);
+      if (prevStart >= 0 && remaining > 0) {
+        this.recordVisualSlotsOverrides(
+          prevStart,
+          remaining,
+          changedMain,
+          changedOther,
+        );
       }
     }
+    if (visualIndex >= 0) {
+      // With sub-beat snap off, paint all sub-tiles of the active beat together so
+      // painted waveform bars advance in lockstep with the playhead cursors.
+      const subCount =
+        this.subBeatSnap && this.visualDensity > 1 ? 1 : this.visualDensity;
+      this.recordVisualSlotsOverrides(
+        visualIndex,
+        subCount,
+        changedMain,
+        changedOther,
+      );
+    }
+    this.drawIncrementalClassicTiles(changedMain, changedOther);
     this.drawOverlay();
     this.scheduleSubBeatSnap();
   }
@@ -2244,52 +2255,285 @@ export class AutocanonizerViz {
       branch.anim = null;
       branch.animEndedAt = null;
     });
-    if (validOther !== null) {
-      if (usesOtherLayouts) {
-        this.applyOtherTileOverride(validOther, AUTOCANONIZER_OTHER_COLOR);
-      } else {
-        this.applyTileOverride(validOther, AUTOCANONIZER_OTHER_COLOR);
+    const changedMain: number[] = [];
+    const changedOther: number[] = [];
+    const paintSpan = (
+      startIndex: number | null,
+      color: string,
+      useOtherLane: boolean,
+    ) => {
+      if (startIndex === null) {
+        return;
       }
-    }
-    if (validGold !== null) {
-      this.applyTileOverride(validGold, AUTOCANONIZER_GOLD_COLOR);
-    }
-    if (validPink !== null) {
-      this.applyTileOverride(validPink, AUTOCANONIZER_PINK_COLOR);
-    }
+      for (let s = 0; s < this.visualDensity; s += 1) {
+        const slot = startIndex + s;
+        if (useOtherLane) {
+          if (this.setOtherTileOverride(slot, color)) {
+            changedOther.push(slot);
+          }
+        } else if (this.setTileOverride(slot, color)) {
+          changedMain.push(slot);
+        }
+      }
+    };
+    paintSpan(validOther, AUTOCANONIZER_OTHER_COLOR, usesOtherLayouts);
+    paintSpan(validGold, AUTOCANONIZER_GOLD_COLOR, false);
+    paintSpan(validPink, AUTOCANONIZER_PINK_COLOR, false);
     this.octupleBranches.forEach((branch, idx) => {
-      const validExtra = validExtras[idx];
-      if (validExtra !== null) {
-        this.applyTileOverride(validExtra, branch.color);
-      }
+      paintSpan(validExtras[idx], branch.color, false);
     });
+    this.drawIncrementalClassicTiles(changedMain, changedOther);
     this.drawOverlay();
   }
 
-  private applyTileOverride(index: number, color: string) {
-    if (!this.layouts[index]) {
+  /**
+   * Remaps painted tile override indices when visual density changes mid-track
+   * so already-played bars stay aligned with the expanded/contracted beat grid.
+   */
+  private remapTileColorOverrides(
+    overrides: Map<number, string>,
+    prevDensity: VisualDensity,
+    nextDensity: VisualDensity,
+    maxLength: number,
+  ): void {
+    if (overrides.size === 0 || prevDensity === nextDensity) {
       return;
     }
-    if (this.tileColorOverrides.get(index) === color) {
-      return;
+    const next = new Map<number, string>();
+    if (nextDensity > prevDensity) {
+      const ratio = nextDensity / prevDensity;
+      for (const [oldIdx, color] of overrides.entries()) {
+        const base = oldIdx * ratio;
+        for (let s = 0; s < ratio; s += 1) {
+          const idx = base + s;
+          if (idx >= 0 && idx < maxLength) {
+            next.set(idx, color);
+          }
+        }
+      }
+    } else {
+      const ratio = prevDensity / nextDensity;
+      for (const [oldIdx, color] of overrides.entries()) {
+        const idx = Math.floor(oldIdx / ratio);
+        if (idx >= 0 && idx < maxLength) {
+          next.set(idx, color);
+        }
+      }
     }
-    this.tileColorOverrides.set(index, color);
-    if (this.activeVizIndex === 0) {
-      this.drawBase();
+    overrides.clear();
+    for (const [idx, color] of next.entries()) {
+      overrides.set(idx, color);
     }
   }
 
-  private applyOtherTileOverride(index: number, color: string) {
-    if (!this.otherLayouts[index]) {
+  /**
+   * Records tile color overrides for `count` visual sub-slots starting at `startVisualIndex`
+   * across all active voices and appends changed tile indices for incremental painting.
+   */
+  private recordVisualSlotsOverrides(
+    startVisualIndex: number,
+    count: number,
+    changedMain: number[],
+    changedOther: number[],
+  ): void {
+    const isDual = this.isDualMode();
+    const isQuad = isDual && this.quadMode;
+    const isOctuple = isDual && this.dualVoiceCount === 8;
+    const isSingleMulti = !isDual && this.singleVoiceCount >= 3;
+    const isSingleQuad = !isDual && this.singleVoiceCount >= 4;
+    const isSingleExtended = !isDual && this.singleVoiceCount >= 5;
+
+    const markMain = (idx: number, color: string) => {
+      if (this.setTileOverride(idx, color)) {
+        changedMain.push(idx);
+      }
+    };
+    const markOther = (idx: number, color: string) => {
+      if (this.setOtherTileOverride(idx, color)) {
+        changedOther.push(idx);
+      }
+    };
+
+    for (let s = 0; s < count; s += 1) {
+      const slot = startVisualIndex + s;
+      const beat = this.beats[slot];
+      if (!beat) {
+        break;
+      }
+      markMain(slot, AUTOCANONIZER_MAIN_COLOR);
+      if (isQuad) {
+        if (beat.other && beat.otherGain > 0) {
+          markMain(beat.other.which, AUTOCANONIZER_OTHER_COLOR);
+        }
+        if (beat.pink && (beat.pinkGain ?? 1) > 0) {
+          markOther(beat.pink.which, AUTOCANONIZER_PINK_COLOR);
+        }
+        if (beat.gold && (beat.goldGain ?? 1) > 0) {
+          markOther(beat.gold.which, AUTOCANONIZER_GOLD_COLOR);
+        }
+        if (isOctuple) {
+          for (const branch of this.octupleBranches) {
+            const target = branch.pickTarget(beat);
+            if (target && branch.pickGain(beat) > 0) {
+              if (branch.lane === "main") {
+                markMain(target.which, branch.color);
+              } else {
+                markOther(target.which, branch.color);
+              }
+            }
+          }
+        }
+      } else if (beat.other) {
+        if (isDual) {
+          if (beat.otherGain > 0) {
+            markOther(beat.other.which, AUTOCANONIZER_OTHER_COLOR);
+          }
+        } else {
+          if (beat.otherGain > 0) {
+            markMain(beat.other.which, AUTOCANONIZER_OTHER_COLOR);
+          }
+          if (isSingleMulti && beat.gold && (beat.goldGain ?? 0) > 0) {
+            markMain(beat.gold.which, AUTOCANONIZER_GOLD_COLOR);
+          }
+          if (isSingleQuad && beat.pink && (beat.pinkGain ?? 0) > 0) {
+            markMain(beat.pink.which, AUTOCANONIZER_PINK_COLOR);
+          }
+          if (isSingleExtended) {
+            for (const branch of this.octupleBranches) {
+              if (this.singleVoiceCount < branch.singleMinVoices) {
+                continue;
+              }
+              const target = branch.pickTarget(beat);
+              if (target && branch.pickGain(beat) > 0) {
+                markMain(target.which, branch.color);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Incrementally paints only the newly overridden Classic waveform tiles onto
+   * `baseCanvas` so high-density (8x/16x) sub-beat updates stay O(1) per tick.
+   */
+  private drawIncrementalClassicTiles(
+    mainIndices: readonly number[],
+    otherIndices: readonly number[],
+  ): void {
+    if (
+      !this.visible ||
+      this.activeVizIndex !== 0 ||
+      (mainIndices.length === 0 && otherIndices.length === 0)
+    ) {
       return;
+    }
+    const transformed = this.hasViewportTransform;
+    if (transformed) {
+      this.baseCtx.save();
+      this.applyViewportTransform(this.baseCtx);
+    }
+    if (mainIndices.length > 0) {
+      this.baseCtx.save();
+      for (const i of mainIndices) {
+        const layout = this.layouts[i];
+        if (!layout) {
+          continue;
+        }
+        const next = this.layouts[i + 1] ?? null;
+        const fillColor = this.tileColorOverrides.get(i) ?? layout.color;
+        const x = layout.x;
+        const y = layout.y;
+        const w = layout.width;
+        const h = layout.height;
+        const nextTop = next ? Math.min(next.y, y + h) : y;
+        const topRightX = next ? Math.max(next.x, x + w) : x + w;
+        this.baseCtx.fillStyle = fillColor;
+        this.baseCtx.strokeStyle = fillColor;
+        this.baseCtx.beginPath();
+        this.baseCtx.moveTo(x, y);
+        this.baseCtx.lineTo(topRightX, nextTop);
+        this.baseCtx.lineTo(topRightX, y + h);
+        this.baseCtx.lineTo(x, y + h);
+        this.baseCtx.closePath();
+        this.baseCtx.fill();
+        this.baseCtx.stroke();
+      }
+      this.baseCtx.restore();
+    }
+    if (otherIndices.length > 0 && this.isDualMode()) {
+      const { otherBaseY } = this.layoutMetrics;
+      this.baseCtx.save();
+      for (const i of otherIndices) {
+        const layout = this.otherLayouts[i];
+        if (!layout) {
+          continue;
+        }
+        const next = this.otherLayouts[i + 1] ?? null;
+        const fillColor = this.otherTileColorOverrides.get(i) ?? layout.color;
+        const x = layout.x;
+        const w = layout.width;
+        const h = layout.height;
+        const bottomY = otherBaseY + h;
+        const nextBottom = next
+          ? Math.max(next.y + next.height, otherBaseY)
+          : bottomY;
+        const topRightX = next ? Math.max(next.x, x + w) : x + w;
+        this.baseCtx.fillStyle = fillColor;
+        this.baseCtx.strokeStyle = fillColor;
+        this.baseCtx.beginPath();
+        this.baseCtx.moveTo(x, otherBaseY);
+        this.baseCtx.lineTo(topRightX, otherBaseY);
+        this.baseCtx.lineTo(topRightX, nextBottom);
+        this.baseCtx.lineTo(x, bottomY);
+        this.baseCtx.closePath();
+        this.baseCtx.fill();
+        this.baseCtx.stroke();
+      }
+      this.baseCtx.restore();
+    }
+    if (transformed) {
+      this.baseCtx.restore();
+    }
+  }
+
+  /**
+   * Paints `count` visual sub-slots starting at `startVisualIndex` and updates
+   * only the changed Classic tiles on `baseCanvas`.
+   */
+  private paintVisualSlots(startVisualIndex: number, count: number): void {
+    const changedMain: number[] = [];
+    const changedOther: number[] = [];
+    this.recordVisualSlotsOverrides(
+      startVisualIndex,
+      count,
+      changedMain,
+      changedOther,
+    );
+    this.drawIncrementalClassicTiles(changedMain, changedOther);
+  }
+
+  private setTileOverride(index: number, color: string): boolean {
+    if (!this.layouts[index]) {
+      return false;
+    }
+    if (this.tileColorOverrides.get(index) === color) {
+      return false;
+    }
+    this.tileColorOverrides.set(index, color);
+    return true;
+  }
+
+  private setOtherTileOverride(index: number, color: string): boolean {
+    if (!this.otherLayouts[index]) {
+      return false;
     }
     if (this.otherTileColorOverrides.get(index) === color) {
-      return;
+      return false;
     }
     this.otherTileColorOverrides.set(index, color);
-    if (this.activeVizIndex === 0) {
-      this.drawBase();
-    }
+    return true;
   }
 
   private get hasViewportTransform(): boolean {

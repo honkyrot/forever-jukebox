@@ -1,4 +1,5 @@
 import { readWithProgress } from "@forever-jukebox/shared/net/readWithProgress";
+import type { VisualDensity } from "@forever-jukebox/shared/viz/JukeboxViz";
 import type { TrackMeta } from "@forever-jukebox/shared/types";
 import { getDeleteToken, removeDeleteToken, saveDeleteToken } from "./delete-tokens";
 import type { FavoriteTrack } from "./favorites";
@@ -17,7 +18,7 @@ type AnalysisBase = {
   bpm_multiplier?: number;
   bpm_locked?: boolean;
   forced_bpm?: number | null;
-  visual_subdivisions?: 1 | 2 | 4;
+  visual_subdivisions?: VisualDensity;
 };
 
 export type AnalysisInProgress = AnalysisBase & {
@@ -232,12 +233,16 @@ function parseAnalysisResponse(data: unknown): AnalysisResponse | null {
   } else if (data.forced_bpm === null) {
     forcedBpm = null;
   }
-  const visualSubdivisions: 1 | 2 | 4 | undefined =
-    data.visual_subdivisions === 2 || data.visual_subdivisions === 4
+  const visualSubdivisions: VisualDensity | undefined =
+    data.visual_subdivisions === 1 ||
+    data.visual_subdivisions === 2 ||
+    data.visual_subdivisions === 4 ||
+    data.visual_subdivisions === 8 ||
+    data.visual_subdivisions === 16 ||
+    data.visual_subdivisions === 32 ||
+    data.visual_subdivisions === 64
       ? data.visual_subdivisions
-      : data.visual_subdivisions === 1
-        ? 1
-        : undefined;
+      : undefined;
   const progress = typeof data.progress === "number" ? data.progress : undefined;
   const message = typeof data.message === "string" ? data.message : undefined;
   if (status === "downloading" || status === "queued" || status === "processing") {
@@ -524,7 +529,7 @@ export async function reanalyzeJob(
     bpm_multiplier?: 0.5 | 1 | 2;
     forced_bpm?: number | null;
     bpm_locked?: boolean;
-    visual_subdivisions?: 1 | 2 | 4;
+    visual_subdivisions?: VisualDensity;
   },
   adminKey?: string | null,
 ): Promise<AnalysisResponse | null> {

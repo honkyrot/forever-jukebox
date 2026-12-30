@@ -8,10 +8,22 @@ import type {
   VisualSubbeats,
 } from "../engine/types";
 
-export type VisualDensity = 1 | 2 | 4;
+export type VisualDensity = 1 | 2 | 4 | 8 | 16 | 32 | 64;
 
-export const VISUAL_DENSITY_OPTIONS: readonly VisualDensity[] = [1, 2, 4];
+export const VISUAL_DENSITY_OPTIONS: readonly VisualDensity[] = [
+  1, 2, 4, 8, 16, 32, 64,
+];
 export const DEFAULT_VISUAL_DENSITY: VisualDensity = 1;
+
+/**
+ * Computes the comet trail length (in rendered points) for a visual density preset,
+ * starting at 8 points at 1x and adding +4 points per density level
+ * (`8, 12, 16, 20, 24, 28, 32` for `1x..64x`).
+ */
+export function resolveVisualTrailLength(density: VisualDensity): number {
+  const level = Math.max(0, Math.round(Math.log2(Math.max(1, density))));
+  return 8 + level * 4;
+}
 
 export interface VisualizationDataInput {
   beats: QuantumBase[];
@@ -34,7 +46,7 @@ export interface VisualDensityExpansion<TData extends VisualizationDataInput> {
 }
 
 /**
- * Normalizes an unknown density value into one of the supported presets (`1`, `2`, or `4`).
+ * Normalizes an unknown density value into one of the supported presets (`1`, `2`, `4`, `8`, `16`, `32`, or `64`).
  */
 export function normalizeVisualDensity(value: unknown): VisualDensity {
   const num =
@@ -43,11 +55,15 @@ export function normalizeVisualDensity(value: unknown): VisualDensity {
       : typeof value === "string"
         ? Number.parseInt(value, 10)
         : Number.NaN;
-  if (num === 2) {
-    return 2;
-  }
-  if (num === 4) {
-    return 4;
+  if (
+    num === 2 ||
+    num === 4 ||
+    num === 8 ||
+    num === 16 ||
+    num === 32 ||
+    num === 64
+  ) {
+    return num;
   }
   return 1;
 }
@@ -125,7 +141,7 @@ function buildSubbeatSegmentFromFeatures(
 }
 
 /**
- * Resolves the highest visual density (`1`, `2`, or `4`) backed by real
+ * Resolves the highest visual density (`1`, `2`, `4`, `8`, `16`, `32`, or `64`) backed by real
  * `visualSubbeats` data for `beatCount` beats without exceeding `requested`.
  */
 export function resolveEffectiveVisualDensity(
@@ -138,7 +154,12 @@ export function resolveEffectiveVisualDensity(
   }
   const available = visualSubbeats.subdivisions;
   if (
-    (available !== 2 && available !== 4) ||
+    (available !== 2 &&
+      available !== 4 &&
+      available !== 8 &&
+      available !== 16 &&
+      available !== 32 &&
+      available !== 64) ||
     visualSubbeats.items.length !== beatCount * available
   ) {
     return 1;

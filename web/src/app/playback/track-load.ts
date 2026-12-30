@@ -537,10 +537,14 @@ export function applyAnalysisResult(
       visual_subbeats?: { subdivisions?: unknown; items?: unknown };
     }
   )?.visual_subbeats;
-  const parsedResultSubdivisions: 1 | 2 | 4 =
+  const parsedResultSubdivisions: 1 | 2 | 4 | 8 | 16 | 32 | 64 =
     resultVisualSubbeats &&
     (resultVisualSubbeats.subdivisions === 2 ||
-      resultVisualSubbeats.subdivisions === 4) &&
+      resultVisualSubbeats.subdivisions === 4 ||
+      resultVisualSubbeats.subdivisions === 8 ||
+      resultVisualSubbeats.subdivisions === 16 ||
+      resultVisualSubbeats.subdivisions === 32 ||
+      resultVisualSubbeats.subdivisions === 64) &&
     Array.isArray(resultVisualSubbeats.items) &&
     resultVisualSubbeats.items.length > 0
       ? resultVisualSubbeats.subdivisions
@@ -874,7 +878,11 @@ function normalizeTrackIdentityFromResponse(
   if (
     response.visual_subdivisions === 1 ||
     response.visual_subdivisions === 2 ||
-    response.visual_subdivisions === 4
+    response.visual_subdivisions === 4 ||
+    response.visual_subdivisions === 8 ||
+    response.visual_subdivisions === 16 ||
+    response.visual_subdivisions === 32 ||
+    response.visual_subdivisions === 64
   ) {
     useAppStore.setState({
       trackVisualSubdivisions: response.visual_subdivisions,

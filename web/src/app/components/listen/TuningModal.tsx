@@ -278,7 +278,7 @@ export function TuningModal() {
   );
   const audioVisualizerEnabled = useAppStore((s) => s.audioVisualizerEnabled);
   const [pendingVisualDensityPrompt, setPendingVisualDensityPrompt] = useState<
-    2 | 4 | null
+    2 | 4 | 8 | 16 | 32 | 64 | null
   >(null);
   const [visualReanalyzeBusy, setVisualReanalyzeBusy] = useState(false);
   const branchLookaheadEnabled = useAppStore((s) => s.branchLookaheadEnabled);
@@ -1929,12 +1929,12 @@ export function TuningModal() {
               trackVisualSubdivisions >= requestedDensity
                 ? requestedDensity
                 : trackVisualSubdivisions;
-            const promptTarget: 2 | 4 | null =
+            const promptTarget: 2 | 4 | 8 | 16 | 32 | 64 | null =
               pendingVisualDensityPrompt &&
               pendingVisualDensityPrompt > trackVisualSubdivisions
                 ? pendingVisualDensityPrompt
                 : requestedDensity > trackVisualSubdivisions
-                  ? (requestedDensity as 2 | 4)
+                  ? (requestedDensity as 2 | 4 | 8 | 16 | 32 | 64)
                   : null;
             const selectValue = promptTarget ?? effectiveVisualDensity;
             const hasAdminKey = Boolean(getAdminKey());

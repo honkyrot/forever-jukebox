@@ -15,7 +15,7 @@ from .segmentation import compute_novelty, segment_from_novelty
 VALID_BPM_MULTIPLIERS = (0.5, 1.0, 2.0)
 MIN_FORCED_BPM = 20.0
 MAX_FORCED_BPM = 300.0
-VALID_VISUAL_SUBDIVISIONS = (1, 2, 4)
+VALID_VISUAL_SUBDIVISIONS = (1, 2, 4, 8, 16, 32, 64)
 VISUAL_SUBBEATS_PER_BEAT = 4
 
 
@@ -769,17 +769,40 @@ def _compute_visual_subbeats(
             left = int(np.searchsorted(times, sub_start, side="left"))
             right = int(np.searchsorted(times, sub_end, side="left"))
             if right <= left:
-                # Fall back to the nearest analysis frame when the sub-beat window is narrower than a hop.
+                # Linearly interpolate between the two bracketing analysis frames when the
+                # sub-beat window is narrower than a hop (common at 32x/64x) so trajectories stay smooth.
                 mid = 0.5 * (sub_start + sub_end)
                 pos = int(np.searchsorted(times, mid, side="left"))
                 if pos <= 0:
-                    nearest = 0
+                    idx0 = idx1 = 0
+                    alpha = 0.0
                 elif pos >= n_frames:
-                    nearest = n_frames - 1
+                    idx0 = idx1 = n_frames - 1
+                    alpha = 0.0
                 else:
-                    nearest = pos - 1 if abs(times[pos - 1] - mid) <= abs(times[pos] - mid) else pos
-                left = nearest
-                right = nearest + 1
+                    idx0 = pos - 1
+                    idx1 = pos
+                    span = float(times[idx1] - times[idx0])
+                    alpha = max(0.0, min(1.0, (mid - float(times[idx0])) / span)) if span > 1e-9 else 0.0
+
+                timbre_vec = (1.0 - alpha) * mfcc[idx0, 1:5] + alpha * mfcc[idx1, 1:5]
+                hpcp_interp = (1.0 - alpha) * hpcp_all[idx0] + alpha * hpcp_all[idx1]
+                if hpcp_interp.size < 12:
+                    hpcp_interp = np.pad(hpcp_interp, (0, 12 - hpcp_interp.size), mode="constant")
+                else:
+                    hpcp_interp = hpcp_interp[:12]
+                max_hpcp = float(np.max(hpcp_interp))
+                pitches_vec = (hpcp_interp / max_hpcp) if max_hpcp > 0.0 else np.zeros(12, dtype=float)
+                loud_val = float((1.0 - alpha) * rms_all[idx0] + alpha * rms_all[idx1])
+                items.append(
+                    {
+                        "loudness_start": _round_value(loud_val, 2),
+                        "loudness_max": _round_value(loud_val, 2),
+                        "pitches": [_round_value(float(v), 3) for v in pitches_vec],
+                        "timbre": [_round_value(float(v), 2) for v in timbre_vec],
+                    }
+                )
+                continue
 
             mfcc_frames = mfcc[left:right]
             hpcp_frames = hpcp_all[left:right]
@@ -830,7 +853,7 @@ def _compute_visual_subbeats(
 
 
 def normalize_visual_subdivisions(value: Any) -> int:
-    """Validate and normalize requested visual sub-beat density into 1, 2, or 4."""
+    """Validate and normalize requested visual sub-beat density into 1, 2, 4, 8, 16, 32, or 64."""
     if value is None:
         return 1
     if isinstance(value, bool):

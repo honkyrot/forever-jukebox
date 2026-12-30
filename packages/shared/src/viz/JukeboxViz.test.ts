@@ -1688,6 +1688,7 @@ describe("JukeboxViz", () => {
         "Orrery",
         "Highway",
         "River",
+        "Manifold",
       ]);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Arc"))).toBe(true);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Matrix"))).toBe(true);
@@ -1714,6 +1715,8 @@ describe("JukeboxViz", () => {
       expect(isNonLinearVisualization(VISUALIZATION_LABELS.indexOf("Orrery"))).toBe(true);
       expect(isNonLinearVisualization(VISUALIZATION_LABELS.indexOf("Highway"))).toBe(true);
       expect(isNonLinearVisualization(VISUALIZATION_LABELS.indexOf("River"))).toBe(true);
+      expect(isNonLinearVisualization(VISUALIZATION_LABELS.indexOf("Manifold"))).toBe(true);
+      expect(isThreeDVisualization(VISUALIZATION_LABELS.indexOf("Manifold"))).toBe(true);
       expect(isNonLinearVisualization(-1)).toBe(false);
       expect(isNonLinearVisualization(VISUALIZATION_LABELS.length)).toBe(false);
       expect(getVisualizationDimension(-1)).toBe("2D");
@@ -1776,6 +1779,57 @@ describe("JukeboxViz", () => {
       ctx.stroke.mockClear();
       viz.update(3, false, 2);
       expect(ctx.stroke).toHaveBeenCalled();
+    });
+
+    it("suppresses long cross-cloud Soundscape trajectory lines so dense clusters keep the heatmap visible", () => {
+      const soundscapeIndex = VISUALIZATION_LABELS.indexOf("Soundscape");
+      const beats = Array.from({ length: 8 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        neighbors: [] as any[],
+        allNeighbors: [] as any[],
+        overlappingSegments: [
+          {
+            start: which,
+            duration: 1,
+            pitches:
+              which % 2 === 0
+                ? [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+                : [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+            timbre: which % 2 === 0 ? [90, 90, 90, 90] : [-90, -90, -90, -90],
+            loudness_max: which % 2 === 0 ? -4 : -24,
+            loudness_start: -12,
+          },
+        ],
+      }));
+      const viz = new JukeboxViz(createContainer(), { initialIndex: soundscapeIndex });
+      const baseCtx = canvases[0].getContext("2d") as unknown as {
+        fillRect: ReturnType<typeof vi.fn>;
+        lineTo: ReturnType<typeof vi.fn>;
+      };
+      baseCtx.fillRect = vi.fn();
+      baseCtx.lineTo = vi.fn();
+      viz.setVisualPreferences({
+        visualEffectMode: "0",
+        useSquareBeats: false,
+        useAltSeekShape: false,
+        visualDensity: 4,
+      });
+      viz.setData({
+        beats,
+        beatVisits: beats.map(() => 0),
+        beatColors: beats.map(() => "#4ac7ff"),
+        edges: [],
+        lastBranchPoint: -1,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+
+      // Heatmap cells render while alternating cross-cloud trajectory hops are skipped
+      // (only the 2 coordinate crosshair lines call lineTo when there are no branch edges).
+      expect(baseCtx.fillRect).toHaveBeenCalled();
+      expect(baseCtx.lineTo).toHaveBeenCalledTimes(2);
     });
 
     it("plots Horizon loudness elevation and separates forward/backward arc directions", () => {
@@ -3616,6 +3670,87 @@ describe("JukeboxViz", () => {
       });
       expect(inner.currentIndex).toBe(12);
 
+      viz.destroy();
+    });
+
+    it("computes 3D Acoustic Manifold PCA geometry, section clusters, and renders birdsong comet overlay", () => {
+      const manifoldIdx = VISUALIZATION_LABELS.indexOf("Manifold");
+      expect(manifoldIdx).toBeGreaterThanOrEqual(24);
+      expect(isThreeDVisualization(manifoldIdx)).toBe(true);
+
+      const secA = { start: 0, duration: 2 } as any;
+      const secB = { start: 2, duration: 2 } as any;
+      const secC = { start: 4, duration: 2 } as any;
+      const sections = [secA, secB, secC];
+
+      const beats = Array.from({ length: 12 }, (_, which) => {
+        const pitches = new Array<number>(12).fill(0);
+        pitches[(which * 3) % 12] = 1;
+        return {
+          which,
+          start: which * 0.5,
+          duration: 0.5,
+          confidence: 0.9,
+          parent: { parent: sections[Math.floor(which / 4)] },
+          overlappingSegments: [
+            {
+              start: which * 0.5,
+              duration: 0.5,
+              loudness_max: -24 + (which % 4) * 5,
+              loudness_start: -26 + (which % 4) * 5,
+              pitches,
+              timbre: [which * 4 - 20, Math.sin(which) * 15, Math.cos(which) * 10, 0],
+            },
+          ],
+          neighbors: [],
+          allNeighbors: [],
+        };
+      });
+
+      const geometry = computeViz3DGeometry("manifold", beats as any);
+      expect(geometry.points).toHaveLength(12);
+      expect(geometry.manifold?.clusters).toHaveLength(3);
+      for (const pt of geometry.points) {
+        expect(Number.isFinite(pt.x)).toBe(true);
+        expect(Number.isFinite(pt.y)).toBe(true);
+        expect(Number.isFinite(pt.z)).toBe(true);
+      }
+
+      const follow = computeFollowTarget3D(
+        "manifold",
+        geometry.points[4],
+        0.5,
+        geometry,
+        4,
+      );
+      expect(follow.zoom).toBeCloseTo(1.52);
+
+      const edge = {
+        id: 1,
+        src: beats[10],
+        dest: beats[2],
+        distance: 8,
+        deleted: false,
+      };
+      (beats[10].neighbors as any[]).push(edge);
+
+      const viz = new JukeboxViz(createContainer(), { initialIndex: manifoldIdx });
+      viz.setData({
+        beats: beats as any,
+        edges: [edge as any],
+        lastBranchPoint: 10,
+        anchorEdgeId: 1,
+        userAnchorEdgeId: null,
+        putBackAnchorEdgeId: null,
+        beatVisits: new Array(12).fill(0),
+        beatColors: new Array(12).fill("#4ac7ff"),
+      });
+      viz.setVisible(true);
+      viz.update(0, false, null);
+      viz.update(1, false, null);
+      viz.update(2, false, null);
+      viz.update(3, true, edge as any);
+      expect(viz.getCount()).toBe(VISUALIZATION_LABELS.length);
       viz.destroy();
     });
   });

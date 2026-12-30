@@ -3,6 +3,7 @@ import type { Edge } from "../engine/types";
 import { PITCH_CLASS_LABELS } from "./dataDrivenLayouts";
 import type { CustomVizRenderHelpers, VizThemeColors } from "./dataDrivenRenderers";
 import { getMultiTrackHue } from "./multiTrackLayouts";
+import { resolveVisualTrailLength } from "./visualDensity";
 import {
   computeViz3DGeometry,
   projectPoint3D,
@@ -11,6 +12,10 @@ import {
   type ThreeDVizMode,
   type Vec3,
 } from "./viz3dLayouts";
+import {
+  webglDrawsCompleteBackdrop,
+  type WebGL3DLayer,
+} from "./viz3dWebGL";
 
 const MAX_3D_EDGES = 450;
 
@@ -466,6 +471,63 @@ function drawBackdrop3D(
     return;
   }
 
+  if (mode === "manifold") {
+    const geometry = computeViz3DGeometry("manifold", data.beats);
+    const manifold = geometry.manifold;
+    const axisSpan = 0.96;
+
+    // Subtle scientific XYZ reference axes and equatorial ring.
+    ctx.strokeStyle = themeHighlightRgba(theme, 0.14, "rgba(148, 163, 184, 0.14)");
+    ctx.lineWidth = 0.9;
+    for (const seg of [
+      [{ x: -axisSpan, y: 0, z: 0 }, { x: axisSpan, y: 0, z: 0 }],
+      [{ x: 0, y: -axisSpan, z: 0 }, { x: 0, y: axisSpan, z: 0 }],
+      [{ x: 0, y: 0, z: -axisSpan }, { x: 0, y: 0, z: axisSpan }],
+    ] as const) {
+      strokeProjectedRing(ctx, seg, camera, width, height, false);
+    }
+
+    const equator: Vec3[] = [];
+    for (let s = 0; s < 36; s += 1) {
+      const a = (s / 36) * Math.PI * 2;
+      equator.push({ x: Math.cos(a) * axisSpan, y: 0, z: Math.sin(a) * axisSpan });
+    }
+    ctx.strokeStyle = themeHighlightRgba(theme, 0.1, "rgba(148, 163, 184, 0.1)");
+    strokeProjectedRing(ctx, equator, camera, width, height, true);
+
+    // Soft section nebula halos sorted back-to-front for volumetric depth.
+    if (manifold && manifold.clusters.length > 0 && typeof ctx.createRadialGradient === "function") {
+      const sorted = manifold.clusters
+        .map((c) => ({ cluster: c, proj: projectPoint3D(c.center, camera, width, height) }))
+        .sort((a, b) => a.proj.z - b.proj.z);
+      for (const { cluster, proj } of sorted) {
+        if (proj.behindCamera) continue;
+        const rPx = clamp(
+          cluster.radius * proj.scale * Math.min(width, height) * 0.28,
+          16,
+          Math.min(width, height) * 0.26,
+        );
+        ctx.save();
+        const grad = ctx.createRadialGradient(
+          proj.x,
+          proj.y,
+          rPx * 0.08,
+          proj.x,
+          proj.y,
+          rPx,
+        );
+        grad.addColorStop(0, `hsla(${cluster.hue}, 88%, 62%, 0.13)`);
+        grad.addColorStop(1, `hsla(${cluster.hue}, 88%, 48%, 0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(proj.x, proj.y, rPx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+    return;
+  }
+
   if (mode === "multi-cloud") {
     const geometry = computeViz3DGeometry("multi-cloud", data.beats, data.tracks);
     const cloud = geometry.multiCloud;
@@ -578,20 +640,96 @@ export function drawViz3DBase(
   helpers: CustomVizRenderHelpers,
   camera: Camera3D,
   projected: readonly ProjectedPoint3D[],
-): void {
+  webglLayer: WebGL3DLayer | null = null,
+  preSampledEdges?: {
+    edges: readonly Edge[];
+    anchorEdge: Edge | null;
+    maxDistance: number;
+  },
+): boolean {
   const { baseCtx: ctx, data, positions, theme, visualPreferences } = helpers;
   if (positions.length === 0) {
-    return;
+    webglLayer?.clear();
+    return false;
   }
 
-  // 1. Structural wireframe backdrop.
+  const isMultiTrackSpace = mode === "multi-orrery" || mode === "multi-cloud";
+  const isManifold = mode === "manifold";
+  const density = visualPreferences.visualDensity ?? 1;
+
+  // Use pre-sampled branch edges when provided (avoiding O(E) scan per drag frame).
+  let activeEdgesForDraw: readonly Edge[];
+  let maxDistance = 0;
+  let highlightedAnchorEdge: Edge | null = null;
+  if (preSampledEdges) {
+    activeEdgesForDraw = preSampledEdges.edges;
+    maxDistance = preSampledEdges.maxDistance;
+    highlightedAnchorEdge = preSampledEdges.anchorEdge;
+  } else {
+    const activeEdges: Edge[] = [];
+    for (const edge of data.edges) {
+      if (edge.deleted) continue;
+      activeEdges.push(edge);
+      if (edge.distance > maxDistance) {
+        maxDistance = edge.distance;
+      }
+    }
+    const edgeStep =
+      activeEdges.length > MAX_3D_EDGES
+        ? Math.ceil(activeEdges.length / MAX_3D_EDGES)
+        : 1;
+    const sampled: Edge[] = [];
+    for (let i = 0; i < activeEdges.length; i += edgeStep) {
+      sampled.push(activeEdges[i]);
+    }
+    activeEdgesForDraw = sampled;
+    const highlightedAnchorEdgeId =
+      data.userAnchorEdgeId ??
+      (helpers.anchorHighlightEnabled ? data.anchorEdgeId : null);
+    if (highlightedAnchorEdgeId !== null) {
+      for (const edge of activeEdges) {
+        if (edge.id === highlightedAnchorEdgeId) {
+          highlightedAnchorEdge = edge;
+          break;
+        }
+      }
+    }
+  }
+
+  // Render backdrop wireframes, curved 3D branch arcs, spine trajectories, and particles
+  // directly on the GPU WebGL canvas layer so baseCanvas stays idle during 180Hz dragging.
+  let usedWebGL = false;
+  if (webglLayer) {
+    const geometry3D = computeViz3DGeometry(mode, data.beats, data.tracks);
+    usedWebGL = webglLayer.render(
+      mode,
+      geometry3D,
+      camera,
+      helpers,
+      activeEdgesForDraw,
+      highlightedAnchorEdge,
+      data.edges,
+      maxDistance,
+    );
+    if (usedWebGL) {
+      if (!webglDrawsCompleteBackdrop(mode)) {
+        drawBackdrop3D(mode, helpers, camera);
+      }
+      return true;
+    }
+  }
+
+  // CPU Canvas2D fallback: backdrop, spine, branch edges, and perspective beat markers.
   drawBackdrop3D(mode, helpers, camera);
 
-  const isMultiTrackSpace = mode === "multi-orrery" || mode === "multi-cloud";
-
-  // 2. Depth-modulated chronological spine connecting sequential beats.
+  // 2. Depth-modulated chronological spine connecting sequential beats (CPU fallback only).
   if (positions.length > 1) {
-    ctx.lineWidth = 1.1;
+    const geometry3D = isManifold
+      ? computeViz3DGeometry("manifold", data.beats)
+      : null;
+    const manifoldHopLimit =
+      density >= 32 ? 0.28 : density >= 8 ? 0.42 : density >= 4 ? 0.55 : 0.72;
+    ctx.lineWidth = isManifold ? (density >= 8 ? 0.75 : 0.95) : 1.1;
     for (let i = 0; i < positions.length - 1; i += 1) {
       if (
         isMultiTrackSpace &&
@@ -606,6 +744,42 @@ export function drawViz3DBase(
       const to = positions[i + 1];
       const depth =
         ((pFrom?.depthNorm ?? 0.5) + (pTo?.depthNorm ?? 0.5)) * 0.5;
+      if (isManifold && geometry3D) {
+        const a3 = geometry3D.points[i];
+        const b3 = geometry3D.points[i + 1];
+        const hop3 = a3 && b3 ? Math.hypot(b3.x - a3.x, b3.y - a3.y, b3.z - a3.z) : 0;
+        // Skip jarring cross-cloud jumps so local birdsong-style arcs stay crisp.
+        if (hop3 > manifoldHopLimit) {
+          continue;
+        }
+        const densityFade =
+          density >= 64
+            ? 0.34
+            : density >= 32
+              ? 0.44
+              : density >= 16
+                ? 0.55
+                : density >= 8
+                  ? 0.68
+                  : density >= 4
+                    ? 0.82
+                    : 1;
+        const alpha = (0.14 + 0.42 * Math.pow(depth, 1.3)) * densityFade;
+        const fallback = themeHighlightRgba(
+          theme,
+          alpha,
+          `rgba(120, 210, 255, ${alpha.toFixed(3)})`,
+        );
+        ctx.strokeStyle =
+          visualPreferences.visualEffectMode === "0"
+            ? helpers.resolvePitchBeatColor(i, alpha, fallback)
+            : helpers.resolveModeBeatColor(i, alpha, fallback);
+        ctx.beginPath();
+        ctx.moveTo(from.x, from.y);
+        ctx.lineTo(to.x, to.y);
+        ctx.stroke();
+        continue;
+      }
       const alpha =
         mode === "orrery" || mode === "multi-orrery"
           ? 0.1 + 0.36 * Math.pow(depth, 1.5)
@@ -627,23 +801,10 @@ export function drawViz3DBase(
     }
   }
 
-  // 3. Collect and depth-sort active branch edges (sampled up to MAX_3D_EDGES).
-  const activeEdges: Edge[] = [];
-  let maxDistance = 0;
-  for (const edge of data.edges) {
-    if (edge.deleted) continue;
-    activeEdges.push(edge);
-    if (edge.distance > maxDistance) {
-      maxDistance = edge.distance;
-    }
-  }
-  const edgeStep =
-    activeEdges.length > MAX_3D_EDGES
-      ? Math.ceil(activeEdges.length / MAX_3D_EDGES)
-      : 1;
+  // 3. Depth-sort sampled branch edges (at most MAX_3D_EDGES).
   const sampledEdges: Array<{ edge: Edge; avgZ: number; avgDepth: number }> = [];
-  for (let i = 0; i < activeEdges.length; i += edgeStep) {
-    const edge = activeEdges[i];
+  for (let i = 0; i < activeEdgesForDraw.length; i += 1) {
+    const edge = activeEdgesForDraw[i];
     const pFrom = projected[edge.src.which];
     const pTo = projected[edge.dest.which];
     if (!pFrom || !pTo || pFrom.behindCamera || pTo.behindCamera) continue;
@@ -670,8 +831,14 @@ export function drawViz3DBase(
     const alpha =
       mode === "orrery" || mode === "multi-orrery"
         ? clamp(0.14 + 0.72 * Math.pow(avgDepth, 1.5), 0.1, 0.88)
-        : clamp(0.22 + 0.65 * avgDepth, 0.12, 0.92);
-    ctx.lineWidth = isCrossTrack ? 1.4 : isMultiTrackSpace ? 0.9 : 1.05;
+        : isManifold
+          ? clamp(0.1 + 0.32 * avgDepth, 0.06, 0.44)
+          : clamp(0.22 + 0.65 * avgDepth, 0.12, 0.92);
+    ctx.lineWidth = isCrossTrack
+      ? 1.4
+      : isMultiTrackSpace || isManifold
+        ? 0.85
+        : 1.05;
 
     if (effectMode === "0") {
       if (isMultiTrackSpace) {
@@ -724,19 +891,11 @@ export function drawViz3DBase(
   }
 
   // Highlight pinned/default anchor edge above regular edges.
-  const highlightedAnchorEdgeId =
-    data.userAnchorEdgeId ??
-    (helpers.anchorHighlightEnabled ? data.anchorEdgeId : null);
-  if (highlightedAnchorEdgeId !== null) {
-    for (const edge of activeEdges) {
-      if (edge.id === highlightedAnchorEdgeId) {
-        helpers.drawEdge(ctx, edge, ANCHOR_HIGHLIGHT_COLOR, 1.9);
-        break;
-      }
-    }
+  if (highlightedAnchorEdge) {
+    helpers.drawEdge(ctx, highlightedAnchorEdge, ANCHOR_HIGHLIGHT_COLOR, 1.9);
   }
 
-  // 4. Depth-sorted perspective-scaled beat markers.
+  // 4. Depth-sorted perspective-scaled beat markers (CPU fallback only).
   const beatOrder = Array.from({ length: positions.length }, (_, i) => i).sort(
     (a, b) => (projected[a]?.z ?? 0) - (projected[b]?.z ?? 0),
   );
@@ -745,6 +904,34 @@ export function drawViz3DBase(
     typeof ctx.translate === "function" &&
     typeof ctx.rotate === "function" &&
     typeof ctx.fillRect === "function";
+
+  // Precompute best outgoing edge distance per beat in O(E) for effectMode === "2".
+  let bestDistanceByBeat: Float64Array | null = null;
+  if (effectMode === "2") {
+    bestDistanceByBeat = new Float64Array(positions.length).fill(maxDistance);
+    for (const e of data.edges) {
+      if (e.deleted) continue;
+      const srcIdx = e.src.which;
+      if (srcIdx >= 0 && srcIdx < positions.length && e.distance < bestDistanceByBeat[srcIdx]) {
+        bestDistanceByBeat[srcIdx] = e.distance;
+      }
+    }
+  }
+
+  const densityRadiusScale =
+    density >= 64
+      ? 0.28
+      : density >= 32
+        ? 0.35
+        : density >= 16
+          ? 0.44
+          : density >= 8
+            ? 0.56
+            : density >= 4
+              ? 0.68
+              : density === 2
+                ? 0.84
+                : 1;
 
   for (const i of beatOrder) {
     const pos = positions[i];
@@ -755,25 +942,40 @@ export function drawViz3DBase(
     const alpha =
       mode === "orrery" || mode === "multi-orrery"
         ? clamp(0.24 + 0.76 * Math.pow(depth, 1.4), 0.2, 1)
-        : clamp(0.35 + 0.65 * depth, 0.25, 1);
-    const radius = clamp(1.4 + depth * 2.2, 1.2, 3.8);
+        : isManifold
+          ? clamp(0.28 + 0.72 * Math.pow(depth, 1.3), 0.22, 0.96)
+          : clamp(0.35 + 0.65 * depth, 0.25, 1);
+    const baseRadius = clamp(1.4 + depth * 2.2, 1.2, 3.8);
+    const radius = isManifold
+      ? clamp(baseRadius * densityRadiusScale, 0.55, 3.4)
+      : clamp(
+          baseRadius *
+            (density >= 32 ? 0.45 : density >= 8 ? 0.65 : density >= 4 ? 0.8 : 1),
+          0.7,
+          3.8,
+        );
 
     let fill = isMultiTrackSpace
       ? `hsla(${getMultiTrackHue(data.beats[i]?.trackIndex ?? 0)}, 88%, 66%, ${alpha.toFixed(3)})`
-      : themeHighlightRgba(
-          theme,
-          alpha,
-          `rgba(255, 215, 130, ${alpha.toFixed(3)})`,
-        );
+      : isManifold
+        ? helpers.resolvePitchBeatColor(
+            i,
+            alpha,
+            themeHighlightRgba(
+              theme,
+              alpha,
+              `rgba(130, 215, 255, ${alpha.toFixed(3)})`,
+            ),
+          )
+        : themeHighlightRgba(
+            theme,
+            alpha,
+            `rgba(255, 215, 130, ${alpha.toFixed(3)})`,
+          );
     if (effectMode === "1") {
       fill = `hsla(${(i / Math.max(1, positions.length)) * 360}, 100%, 65%, ${alpha.toFixed(3)})`;
     } else if (effectMode === "2") {
-      let bestDistance = maxDistance;
-      for (const e of activeEdges) {
-        if (e.src.which === i && e.distance < bestDistance) {
-          bestDistance = e.distance;
-        }
-      }
+      const bestDistance = bestDistanceByBeat ? bestDistanceByBeat[i] : maxDistance;
       const similarity = maxDistance > 0 ? 1 - bestDistance / maxDistance : 1;
       fill = `hsla(${similarity * 140}, 100%, 62%, ${alpha.toFixed(3)})`;
     } else if (effectMode === "3") {
@@ -791,7 +993,7 @@ export function drawViz3DBase(
       );
       ctx.fillRect(-radius, -radius, radius * 2, radius * 2);
       ctx.restore();
-    } else if (useSquare && typeof ctx.fillRect === "function") {
+    } else if ((useSquare || radius <= 1.2) && typeof ctx.fillRect === "function") {
       ctx.fillRect(pos.x - radius, pos.y - radius, radius * 2, radius * 2);
     } else {
       ctx.beginPath();
@@ -799,6 +1001,7 @@ export function drawViz3DBase(
       ctx.fill();
     }
   }
+  return false;
 }
 
 /**
@@ -821,6 +1024,102 @@ export function drawViz3DOverlay(
   const geometry = computeViz3DGeometry(mode, data.beats, data.tracks);
   const pt3 = geometry.points[beatIndex];
   if (!pt3) {
+    return;
+  }
+
+  if (mode === "manifold") {
+    // Draw a glowing birdsong-style 3D comet ribbon scaled by +4 points per density level.
+    const density = helpers.visualPreferences.visualDensity ?? 1;
+    const trail = helpers.recentTrail;
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    const maxTrailPoints = resolveVisualTrailLength(density);
+    const trailIndices: number[] = [];
+    if (trail && trail.length > 1) {
+      const start = Math.max(0, trail.length - maxTrailPoints);
+      for (let k = start; k < trail.length; k += 1) {
+        trailIndices.push(trail[k]);
+      }
+    } else {
+      const start = Math.max(0, beatIndex - maxTrailPoints);
+      for (let idx = start; idx <= beatIndex; idx += 1) {
+        trailIndices.push(idx);
+      }
+    }
+
+    for (let k = 0; k < trailIndices.length - 1; k += 1) {
+      const fromIdx = trailIndices[k];
+      const toIdx = trailIndices[k + 1];
+      const fromPos = positions[fromIdx];
+      const toPos = positions[toIdx];
+      const fromProj = projected[fromIdx];
+      const toProj = projected[toIdx];
+      if (
+        !fromPos ||
+        !toPos ||
+        !fromProj ||
+        !toProj ||
+        fromProj.behindCamera ||
+        toProj.behindCamera
+      ) {
+        continue;
+      }
+      const t = (k + 1) / Math.max(1, trailIndices.length - 1);
+      const isJump = Math.abs(toIdx - fromIdx) > density * 2;
+      const depthAvg = (fromProj.depthNorm + toProj.depthNorm) * 0.5;
+      const baseAlpha = (0.14 + 0.78 * Math.pow(t, 1.35)) * (0.45 + 0.55 * depthAvg);
+
+      // Soft outer glow pass.
+      ctx.strokeStyle = helpers.resolvePitchBeatColor(
+        toIdx,
+        baseAlpha * (isJump ? 0.3 : 0.42),
+        color,
+      );
+      ctx.lineWidth = (isJump ? 2.0 : 3.2) + t * (isJump ? 2.2 : 4.2);
+      ctx.beginPath();
+      ctx.moveTo(fromPos.x, fromPos.y);
+      ctx.lineTo(toPos.x, toPos.y);
+      ctx.stroke();
+
+      // Bright inner filament core.
+      ctx.strokeStyle = isJump
+        ? helpers.resolveBeatHighlightColor(baseAlpha * 0.75)
+        : helpers.resolvePitchBeatColor(toIdx, clamp(baseAlpha * 1.1, 0, 1), color);
+      ctx.lineWidth = 1.0 + t * (isJump ? 1.2 : 2.1);
+      ctx.beginPath();
+      ctx.moveTo(fromPos.x, fromPos.y);
+      ctx.lineTo(toPos.x, toPos.y);
+      ctx.stroke();
+    }
+
+    // Luminous comet head orb + crisp ring.
+    const headRadius = 5.5 + proj.depthNorm * 4.5;
+    if (typeof ctx.createRadialGradient === "function") {
+      const grad = ctx.createRadialGradient(
+        pos.x,
+        pos.y,
+        1,
+        pos.x,
+        pos.y,
+        headRadius * 2.2,
+      );
+      grad.addColorStop(0, "rgba(255, 255, 255, 0.96)");
+      grad.addColorStop(0.45, helpers.resolvePitchBeatColor(beatIndex, 0.8, color));
+      grad.addColorStop(1, "rgba(255, 255, 255, 0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, headRadius * 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.9;
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, headRadius + 3.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
     return;
   }
 

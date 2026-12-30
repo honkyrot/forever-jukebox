@@ -1,4 +1,5 @@
 import { deleteRenderedTracks } from "@forever-jukebox/shared/audio/renderedTrackCache";
+import type { VisualDensity } from "@forever-jukebox/shared/viz/JukeboxViz";
 import { getAdminKey } from "./admin";
 import { isAnalysisComplete, isAnalysisInProgress } from "./analysisStatus";
 import { reanalyzeJob } from "./api";
@@ -27,7 +28,7 @@ export type PendingReanalyze = {
   currentTempoBpm: number | null;
   currentMultiplier: BpmMultiplier;
   currentForcedBpm: number | null;
-  currentVisualSubdivisions?: 1 | 2 | 4;
+  currentVisualSubdivisions?: VisualDensity;
   bpmLocked: boolean;
   adminKey: string | null;
 };
@@ -118,7 +119,7 @@ export async function performReanalyze(
     bpmMultiplier?: BpmMultiplier;
     forcedBpm?: number | null;
     bpmLocked?: boolean;
-    visualSubdivisions?: 1 | 2 | 4;
+    visualSubdivisions?: VisualDensity;
   },
 ): Promise<boolean> {
   const hasBpmChange = next.bpmMultiplier !== undefined || next.forcedBpm !== undefined;
@@ -132,7 +133,7 @@ export async function performReanalyze(
     bpm_multiplier?: BpmMultiplier;
     forced_bpm?: number | null;
     bpm_locked?: boolean;
-    visual_subdivisions?: 1 | 2 | 4;
+    visual_subdivisions?: VisualDensity;
   } = {};
   if (next.forcedBpm !== undefined) {
     requestPayload.forced_bpm = next.forcedBpm;
@@ -201,7 +202,7 @@ export async function performReanalyze(
     const nextForcedBpm = hasBpmChange
       ? (next.forcedBpm ?? null)
       : pending.currentForcedBpm;
-    const nextVisualSubdivisions: 1 | 2 | 4 =
+    const nextVisualSubdivisions: VisualDensity =
       next.visualSubdivisions ?? pending.currentVisualSubdivisions ?? 1;
     useAppStore.setState({
       analysisLoaded: false,

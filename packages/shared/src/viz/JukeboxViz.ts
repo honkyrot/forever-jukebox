@@ -12,6 +12,7 @@ import {
   expandVisualizationData,
   normalizeVisualDensity,
   resolveEffectiveVisualDensity,
+  resolveVisualTrailLength,
   type VisualDensity,
 } from "./visualDensity";
 
@@ -58,6 +59,8 @@ import {
   createHighwayPositioner,
   createHorizonControlPointResolver,
   createHorizonPositioner,
+  createManifoldControlPointResolver,
+  createManifoldPositioner,
   createMatrixControlPointResolver,
   createMatrixPositioner,
   createMetroControlPointResolver,
@@ -94,6 +97,7 @@ import {
   isThreeDVizMode,
   projectBandHighwayNote,
   projectHighwayNote,
+  projectSelectedViz3DIndices,
   projectViz3DBeats,
   resolveBandDeckFocusBeat,
   resolveTrackBeatWindow,
@@ -110,6 +114,11 @@ import {
   drawViz3DBase,
   drawViz3DOverlay,
 } from "./viz3dRenderers";
+import {
+  createWebGL3DLayer,
+  webglDrawsCompleteBackdrop,
+  type WebGL3DLayer,
+} from "./viz3dWebGL";
 import {
   drawConstellationBase,
   drawConstellationOverlay,
@@ -464,6 +473,7 @@ class CanvasViz {
   private predictedJumpControls: Array<[number, number] | null> = [];
   private overlayTimerId: number | null = null;
   private overlayRafId: number | null = null;
+  private camera3DRedrawRafId: number | null = null;
   private jumpFadeColors: string[] = [];
   private readonly background: CanvasVizOptions["background"];
   private backgroundFill: CanvasGradient | null = null;
@@ -491,6 +501,17 @@ class CanvasViz {
   private pitchColors: Array<string | null> = [];
   private matrixGrid: MatrixSimilarityGrid | null = null;
   private camera3D: Camera3D | null = null;
+  private webgl3D: WebGL3DLayer | null = null;
+  private baseCanvasNeedsClearForWebGL = true;
+  private positions3DStale = false;
+  private sampled3DEdgeCache: {
+    edgesRef: readonly Edge[];
+    anchorKey: string;
+    edges: Edge[];
+    anchorEdge: Edge | null;
+    maxDistance: number;
+    endpointIndices: number[];
+  } | null = null;
   private projected3D: ProjectedPoint3D[] = [];
   private geometry3D: Viz3DGeometry | null = null;
   private orbitDrag: {
@@ -567,6 +588,10 @@ class CanvasViz {
     if (isThreeDVizMode(this.customMode)) {
       this.camera3D = getDefaultCamera3D(this.customMode);
       this.camera3D.zoom = this.resolveDesired3DZoom(this.camera3D.zoom);
+      this.webgl3D = createWebGL3DLayer();
+      if (this.webgl3D) {
+        this.webgl3D.canvas.style.pointerEvents = "none";
+      }
     }
     this.background = options.background;
     this.baseCanvas = document.createElement("canvas");
@@ -830,7 +855,10 @@ class CanvasViz {
     }
     const nextBoundarySec = ((step + 1) / density) * beatDuration;
     const remainingSec = Math.max(0, nextBoundarySec - clampedElapsed);
-    const nextDelayMs = Math.max(12, Math.ceil((remainingSec / rate) * 1000));
+    const nextDelayMs = Math.max(
+      density >= 32 ? 6 : 8,
+      Math.ceil((remainingSec / rate) * 1000),
+    );
     return { step, nextDelayMs };
   }
 
@@ -876,8 +904,8 @@ class CanvasViz {
       this.currentIndex = this.toVisualBeatIndex(this.rawCurrentIndex, step);
       if (this.currentIndex >= 0) {
         this.recentTrail.push(this.currentIndex);
-        const maxTrail = 20 * this.visualDensity;
-        if (this.recentTrail.length > maxTrail) {
+        const maxTrail = Math.max(20, resolveVisualTrailLength(this.visualDensity));
+        while (this.recentTrail.length > maxTrail) {
           this.recentTrail.shift();
         }
       }
@@ -912,7 +940,15 @@ class CanvasViz {
 
     this.pitchColors = computePitchBeatColors(this.data.beats);
     const matrixResolution =
-      this.visualDensity === 1 ? 96 : this.visualDensity === 2 ? 160 : 224;
+      this.visualDensity === 1
+        ? 96
+        : this.visualDensity === 2
+          ? 160
+          : this.visualDensity === 4
+            ? 224
+            : this.visualDensity === 8
+              ? 288
+              : 352;
     this.matrixGrid = this.isMatrixMode
       ? computeMatrixSimilarityGrid(this.data.beats, matrixResolution)
       : null;
@@ -1130,8 +1166,8 @@ class CanvasViz {
     }
     if (visualIndex >= 0) {
       this.recentTrail.push(visualIndex);
-      const maxTrail = 20 * this.visualDensity;
-      if (this.recentTrail.length > maxTrail) {
+      const maxTrail = Math.max(20, resolveVisualTrailLength(this.visualDensity));
+      while (this.recentTrail.length > maxTrail) {
         this.recentTrail.shift();
       }
     }
@@ -1248,7 +1284,12 @@ class CanvasViz {
     this.overlayCanvas.removeEventListener("wheel", this.handleWheel);
     this.overlayCanvas.removeEventListener("contextmenu", this.handleContextMenu);
     // Removed canvases hold their bitmaps until GC, too long on low-memory devices.
-    for (const canvas of this.canvases) {
+    const canvasesToRemove = this.canvases;
+    this.webgl3D?.dispose();
+    this.webgl3D = null;
+    this.sampled3DEdgeCache = null;
+    this.positions3DStale = false;
+    for (const canvas of canvasesToRemove) {
       canvas.width = 0;
       canvas.height = 0;
       canvas.remove();
@@ -1505,6 +1546,9 @@ class CanvasViz {
 
   // In stacking order, bottom to top.
   private get canvases() {
+    if (this.webgl3D) {
+      return [this.baseCanvas, this.webgl3D.canvas, this.overlayCanvas];
+    }
     return this.tileCanvas
       ? [this.baseCanvas, this.tileCanvas, this.overlayCanvas]
       : [this.baseCanvas, this.overlayCanvas];
@@ -1534,10 +1578,15 @@ class CanvasViz {
     }
     this.dpr = dpr;
     this.size = { width: rect.width, height: rect.height };
+    this.baseCanvasNeedsClearForWebGL = true;
     this.clearHoveredBeat();
     for (const canvas of this.canvases) {
-      canvas.width = rect.width * dpr;
-      canvas.height = rect.height * dpr;
+      const scale =
+        this.webgl3D && canvas === this.webgl3D.canvas
+          ? Math.min(2, dpr)
+          : dpr;
+      canvas.width = Math.max(1, Math.round(rect.width * scale));
+      canvas.height = Math.max(1, Math.round(rect.height * scale));
     }
     this.baseCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1576,14 +1625,18 @@ class CanvasViz {
         width,
         height,
         this.data.tracks,
+        this.positions,
+        this.projected3D,
       );
       this.positions = result.positions;
       this.projected3D = result.projected;
       this.geometry3D = result.geometry;
+      this.positions3DStale = false;
     } else {
       this.positions = this.positioner(this.data, width, height);
       this.projected3D = [];
       this.geometry3D = null;
+      this.positions3DStale = false;
     }
     this.center = { x: width / 2, y: height / 2 };
     this.bendCache.clear();
@@ -1591,6 +1644,139 @@ class CanvasViz {
       this.jumpLine.control = this.resolveJumpControl(this.jumpLine.from, this.jumpLine.to);
     }
     this.syncPredictedJumpControls();
+  }
+
+  /**
+   * Caches the sampled 3D branch edges (`<= 450`) and their deduplicated endpoint
+   * indices so drag/orbit frames never iterate all edges.
+   */
+  private getSampled3DEdges(): {
+    edges: Edge[];
+    anchorEdge: Edge | null;
+    maxDistance: number;
+    endpointIndices: number[];
+  } | null {
+    if (!this.data || !this.threeDMode) {
+      return null;
+    }
+    const highlightedAnchorEdgeId =
+      this.data.userAnchorEdgeId ??
+      (this.anchorHighlightEnabled ? this.data.anchorEdgeId : null);
+    let deletedCount = 0;
+    for (let i = 0; i < this.data.edges.length; i += 1) {
+      if (this.data.edges[i].deleted) {
+        deletedCount += 1;
+      }
+    }
+    const anchorKey = `${highlightedAnchorEdgeId ?? "none"}|${this.data.edges.length}|${deletedCount}`;
+    if (
+      this.sampled3DEdgeCache &&
+      this.sampled3DEdgeCache.edgesRef === this.data.edges &&
+      this.sampled3DEdgeCache.anchorKey === anchorKey
+    ) {
+      return this.sampled3DEdgeCache;
+    }
+
+    const activeEdges: Edge[] = [];
+    let maxDistance = 0;
+    let anchorEdge: Edge | null = null;
+    for (const edge of this.data.edges) {
+      if (edge.deleted) continue;
+      activeEdges.push(edge);
+      if (edge.distance > maxDistance) {
+        maxDistance = edge.distance;
+      }
+      if (highlightedAnchorEdgeId !== null && edge.id === highlightedAnchorEdgeId) {
+        anchorEdge = edge;
+      }
+    }
+    const edgeStep =
+      activeEdges.length > 450 ? Math.ceil(activeEdges.length / 450) : 1;
+    const sampled: Edge[] = [];
+    const indexSet = new Set<number>();
+    for (let i = 0; i < activeEdges.length; i += edgeStep) {
+      const edge = activeEdges[i];
+      sampled.push(edge);
+      indexSet.add(edge.src.which);
+      indexSet.add(edge.dest.which);
+    }
+    if (anchorEdge) {
+      indexSet.add(anchorEdge.src.which);
+      indexSet.add(anchorEdge.dest.which);
+    }
+    const endpointIndices = Array.from(indexSet);
+    this.sampled3DEdgeCache = {
+      edgesRef: this.data.edges,
+      anchorKey,
+      edges: sampled,
+      anchorEdge,
+      maxDistance,
+      endpointIndices,
+    };
+    return this.sampled3DEdgeCache;
+  }
+
+  /**
+   * Projects only the sparse indices needed by 2D branch edges and the active
+   * overlay comet when WebGL is drawing the full 3D point cloud on the GPU.
+   */
+  private computeCameraMotion3DPositions(): void {
+    if (!this.data || !this.threeDMode || !this.camera3D) {
+      return;
+    }
+    if (
+      !this.webgl3D ||
+      !this.geometry3D ||
+      this.positions.length !== this.geometry3D.points.length ||
+      this.projected3D.length !== this.geometry3D.points.length ||
+      this.positions.length <= 1000
+    ) {
+      this.computePositions();
+      return;
+    }
+    const indices = new Set<number>();
+    if (this.currentIndex >= 0) {
+      indices.add(this.currentIndex);
+    }
+    for (const idx of this.recentTrail) {
+      indices.add(idx);
+    }
+    if (this.hoveredBeat !== null) {
+      indices.add(this.hoveredBeat);
+    }
+    if (this.selectedEdge) {
+      indices.add(this.selectedEdge.src.which);
+      indices.add(this.selectedEdge.dest.which);
+    }
+    if (this.jumpLine) {
+      indices.add(this.jumpLine.from);
+      indices.add(this.jumpLine.to);
+    }
+    for (const jump of this.predictedJumps) {
+      indices.add(jump.fromIndex);
+      indices.add(jump.toIndex);
+    }
+    projectSelectedViz3DIndices(
+      this.geometry3D,
+      indices,
+      this.camera3D,
+      this.size.width,
+      this.size.height,
+      this.positions,
+      this.projected3D,
+    );
+    this.positions3DStale = true;
+    this.center = { x: this.size.width / 2, y: this.size.height / 2 };
+    if (this.jumpLine) {
+      this.jumpLine.control = this.resolveJumpControl(this.jumpLine.from, this.jumpLine.to);
+    }
+    this.syncPredictedJumpControls();
+  }
+
+  private ensureFresh3DPositions(): void {
+    if (this.positions3DStale && this.threeDMode && this.camera3D && this.data) {
+      this.computePositions();
+    }
   }
 
   private syncPredictedJumpControls() {
@@ -1604,6 +1790,11 @@ class CanvasViz {
       return;
     }
     this.edgeGeometry = new WeakMap();
+    // 3D modes lazily compute & cache only the sampled edges actually rendered
+    // (<= MAX_3D_EDGES) via `getEdgeGeometry`, avoiding O(E) trig work per camera frame.
+    if (this.threeDMode) {
+      return;
+    }
     for (const edge of this.data.edges) {
       if (edge.deleted) {
         continue;
@@ -1884,6 +2075,43 @@ class CanvasViz {
       return;
     }
     const { width, height } = this.size;
+
+    // Fast pure-GPU WebGL path: when WebGL draws backdrop + edges + spine + particles,
+    // keep baseCanvas untouched during 180Hz drag/orbit frames so Chromium never re-composites it.
+    if (
+      this.data &&
+      this.threeDMode &&
+      this.camera3D &&
+      this.webgl3D &&
+      webglDrawsCompleteBackdrop(this.threeDMode)
+    ) {
+      if (this.baseCanvasNeedsClearForWebGL) {
+        if (this.backgroundFill) {
+          this.baseCtx.fillStyle = this.backgroundFill;
+          this.baseCtx.fillRect(0, 0, width, height);
+        } else {
+          this.baseCtx.clearRect(0, 0, width, height);
+        }
+        this.baseCanvasNeedsClearForWebGL = false;
+      }
+      const helpers = this.createCustomRenderHelpers();
+      if (helpers) {
+        const sampled = this.getSampled3DEdges();
+        const usedWebGL = drawViz3DBase(
+          this.threeDMode,
+          helpers,
+          this.camera3D,
+          this.projected3D,
+          this.webgl3D,
+          sampled ?? undefined,
+        );
+        if (usedWebGL) {
+          return;
+        }
+      }
+    }
+
+    this.baseCanvasNeedsClearForWebGL = true;
     if (this.backgroundFill) {
       this.baseCtx.fillStyle = this.backgroundFill;
       this.baseCtx.fillRect(0, 0, width, height);
@@ -1891,6 +2119,7 @@ class CanvasViz {
       this.baseCtx.clearRect(0, 0, width, height);
     }
     if (!this.data) {
+      this.webgl3D?.clear();
       return;
     }
     this.baseCtx.save();
@@ -1905,7 +2134,15 @@ class CanvasViz {
     } else if (this.threeDMode && this.camera3D) {
       const helpers = this.createCustomRenderHelpers();
       if (helpers) {
-        drawViz3DBase(this.threeDMode, helpers, this.camera3D, this.projected3D);
+        const sampled = this.getSampled3DEdges();
+        drawViz3DBase(
+          this.threeDMode,
+          helpers,
+          this.camera3D,
+          this.projected3D,
+          this.webgl3D,
+          sampled ?? undefined,
+        );
         this.baseCtx.restore();
         return;
       }
@@ -2284,6 +2521,7 @@ class CanvasViz {
   }
 
   private beatIndexAt(x: number, y: number) {
+    this.ensureFresh3DPositions();
     if (this.tileCanvas) {
       return this.tileIndexAt(x, y);
     }
@@ -2956,7 +3194,7 @@ class CanvasViz {
         if (!keepRunning) {
           return;
         }
-        this.computePositions();
+        this.computeCameraMotion3DPositions();
         this.computeEdgeGeometry();
         this.drawBase();
         this.drawOverlay();
@@ -2966,6 +3204,7 @@ class CanvasViz {
   }
 
   private cancelAutoOrbit(): void {
+    this.cancelCamera3DRedraw();
     if (this.autoOrbitRafId !== null) {
       if (
         typeof window !== "undefined" &&
@@ -2975,6 +3214,51 @@ class CanvasViz {
       }
       this.autoOrbitRafId = null;
     }
+  }
+
+  /**
+   * Coalesces high-frequency 3D camera drag/wheel events to at most one full
+   * redraw per display vsync frame.
+   */
+  private scheduleCamera3DRedraw(): void {
+    if (this.camera3DRedrawRafId !== null) {
+      return;
+    }
+    if (
+      typeof window === "undefined" ||
+      typeof window.requestAnimationFrame !== "function"
+    ) {
+      this.flushCamera3DRedraw();
+      return;
+    }
+    this.camera3DRedrawRafId = window.requestAnimationFrame(() => {
+      this.camera3DRedrawRafId = null;
+      this.flushCamera3DRedraw();
+    });
+  }
+
+  private cancelCamera3DRedraw(): void {
+    if (this.camera3DRedrawRafId !== null) {
+      if (
+        typeof window !== "undefined" &&
+        typeof window.cancelAnimationFrame === "function"
+      ) {
+        window.cancelAnimationFrame(this.camera3DRedrawRafId);
+      }
+      this.camera3DRedrawRafId = null;
+    }
+  }
+
+  private flushCamera3DRedraw(): void {
+    this.cancelCamera3DRedraw();
+    if (!this.data || !this.visible || !this.threeDMode || !this.camera3D) {
+      return;
+    }
+    this.computeCameraMotion3DPositions();
+    this.computeEdgeGeometry();
+    this.drawBase();
+    this.drawOverlay();
+    this.syncViewportDirty();
   }
 
   /**
@@ -3458,17 +3742,18 @@ class CanvasViz {
       return;
     }
     if (this.threeDMode && this.camera3D && !this.orbitDrag) {
-      const pos = this.screenPointerPosition(event);
+      // Use raw clientX/clientY for orbit deltas to avoid getBoundingClientRect()
+      // layout reflows on high-frequency 1000Hz mouse input.
       this.orbitDragMode =
         event.shiftKey || event.button === 1 || event.button === 2
           ? "pan"
           : "orbit";
       this.orbitDrag = {
         pointerId: event.pointerId,
-        startX: pos.x,
-        startY: pos.y,
-        lastX: pos.x,
-        lastY: pos.y,
+        startX: event.clientX,
+        startY: event.clientY,
+        lastX: event.clientX,
+        lastY: event.clientY,
         moved: false,
       };
       return;
@@ -3515,11 +3800,8 @@ class CanvasViz {
         0.5,
         Math.min(3.2, this.camera3D.zoom * factor),
       );
-      this.computePositions();
-      this.computeEdgeGeometry();
-      this.drawBase();
-      this.drawOverlay();
       this.syncViewportDirty();
+      this.scheduleCamera3DRedraw();
       return;
     }
 
@@ -3589,6 +3871,10 @@ class CanvasViz {
   private readonly handlePointerUp = (event: PointerEvent) => {
     if (this.orbitDrag && event.pointerId === this.orbitDrag.pointerId) {
       if (this.orbitDrag.moved) {
+        if (this.camera3DRedrawRafId !== null) {
+          this.flushCamera3DRedraw();
+        }
+        this.ensureFresh3DPositions();
         this.suppressNextClick = true;
         if (event.button === 2) {
           this.suppressNextContextMenu = true;
@@ -3748,6 +4034,7 @@ class CanvasViz {
     y: number,
     thresholdPx: number,
   ): Edge | null {
+    this.ensureFresh3DPositions();
     if (!this.data) {
       return null;
     }
@@ -3809,13 +4096,14 @@ class CanvasViz {
       event.pointerId === this.orbitDrag.pointerId &&
       this.camera3D
     ) {
-      const pos = this.screenPointerPosition(event);
+      const px = event.clientX;
+      const py = event.clientY;
       if (!this.orbitDrag.moved) {
         if (
-          Math.hypot(pos.x - this.orbitDrag.startX, pos.y - this.orbitDrag.startY) >
-          5
+          Math.hypot(px - this.orbitDrag.startX, py - this.orbitDrag.startY) > 5
         ) {
           this.orbitDrag.moved = true;
+          this.clearHoveredBeat();
           this.overlayCanvas.style.cursor = "grabbing";
           try {
             this.overlayCanvas.setPointerCapture(event.pointerId);
@@ -3826,10 +4114,10 @@ class CanvasViz {
           return;
         }
       }
-      const dx = pos.x - this.orbitDrag.lastX;
-      const dy = pos.y - this.orbitDrag.lastY;
-      this.orbitDrag.lastX = pos.x;
-      this.orbitDrag.lastY = pos.y;
+      const dx = px - this.orbitDrag.lastX;
+      const dy = py - this.orbitDrag.lastY;
+      this.orbitDrag.lastX = px;
+      this.orbitDrag.lastY = py;
       if (this.orbitDragMode === "pan") {
         this.camera3D.panX = (this.camera3D.panX ?? 0) + dx;
         this.camera3D.panY = (this.camera3D.panY ?? 0) + dy;
@@ -3841,11 +4129,8 @@ class CanvasViz {
         );
         this.userOrbited3D = true;
       }
-      this.computePositions();
-      this.computeEdgeGeometry();
-      this.drawBase();
-      this.drawOverlay();
       this.syncViewportDirty();
+      this.scheduleCamera3DRedraw();
       return;
     }
     if (this.panDrag && event.pointerId === this.panDrag.pointerId) {
@@ -3887,6 +4172,14 @@ class CanvasViz {
     }
     if (event.pointerType === "touch") {
       this.setHoveredBeat(null);
+      return;
+    }
+    // Skip expensive O(N) hover hit-testing while 3D camera is actively animating on huge clouds.
+    if (
+      this.threeDMode &&
+      this.positions.length > 2000 &&
+      (this.autoOrbitRafId !== null || this.camera3DRedrawRafId !== null)
+    ) {
       return;
     }
     const world = this.pointerPosition(event);
@@ -4150,7 +4443,12 @@ class CanvasViz {
       data: this.data,
       positions: this.positions,
       theme: this.theme,
-      visualPreferences: this.visualPreferences,
+      // Pass effective rendered density so custom renderers match the actual expanded beat count.
+      visualPreferences: {
+        ...this.visualPreferences,
+        visualDensity: this.visualDensity,
+        subBeatSnap: this.shouldUseSubBeatSnap(),
+      },
       anchorHighlightEnabled: this.anchorHighlightEnabled,
       matrixGrid: this.matrixGrid,
       traversedEdgeCounts: this.traversedEdgeCounts,
@@ -4939,6 +5237,14 @@ function getDefaultVisualizationDefinitions(): VisualizationDefinition[] {
         forceBendEdges: true,
         edgeControlPointResolver: createRiverControlPointResolver(),
         customMode: "river",
+      },
+    },
+    {
+      positioner: createManifoldPositioner(),
+      options: {
+        forceBendEdges: true,
+        edgeControlPointResolver: createManifoldControlPointResolver(),
+        customMode: "manifold",
       },
     },
   ];

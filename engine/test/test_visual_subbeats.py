@@ -125,14 +125,57 @@ class VisualSubbeatsTests(unittest.TestCase):
         self.assertEqual(result["items"][0]["pitches"], [0.0] * 12)
         self.assertEqual(result["items"][0]["timbre"], [0.0, 0.0, 0.0, 0.0])
 
+    def test_samples_high_density_and_interpolates_sub_hop_subdivisions(self) -> None:
+        """High-density 8x, 16x, 32x, and 64x subdivisions emit smooth interpolated features."""
+        beats = [{"start": 0.0, "duration": 0.5}]
+        frame_times = np.linspace(0.0, 0.5, 22, dtype=float)
+        mfcc = np.zeros((22, 13), dtype=float)
+        hpcp = np.zeros((22, 12), dtype=float)
+        rms_db = np.linspace(-24.0, -4.0, 22, dtype=float)
+        for idx in range(22):
+            mfcc[idx, 1:5] = [float(idx), -float(idx) * 0.5, 1.0, 2.0]
+            hpcp[idx, idx % 12] = 1.0
+
+        for subdivisions in (8, 16, 32, 64):
+            result = _compute_visual_subbeats(
+                beats,
+                {
+                    "frame_times": frame_times,
+                    "mfcc": mfcc,
+                    "hpcp": hpcp,
+                    "rms_db": rms_db,
+                },
+                subdivisions=subdivisions,
+            )
+            self.assertEqual(result["subdivisions"], subdivisions)
+            self.assertEqual(len(result["items"]), subdivisions)
+            self.assertLess(
+                result["items"][0]["loudness_max"],
+                result["items"][-1]["loudness_max"],
+            )
+        # Verify 64x sub-hop linear interpolation produces strictly increasing timbre between hops.
+        result_64 = _compute_visual_subbeats(
+            beats,
+            {
+                "frame_times": frame_times,
+                "mfcc": mfcc,
+                "hpcp": hpcp,
+                "rms_db": rms_db,
+            },
+            subdivisions=64,
+        )
+        distinct_timbre0 = {item["timbre"][0] for item in result_64["items"]}
+        self.assertGreater(len(distinct_timbre0), 40)
+
     def test_normalize_visual_subdivisions_validates_presets(self) -> None:
-        """Only 1, 2, and 4 are accepted; None defaults to 1 and invalid values raise ValueError."""
+        """Only 1, 2, 4, 8, 16, 32, and 64 are accepted; None defaults to 1 and invalid values raise."""
         self.assertEqual(normalize_visual_subdivisions(None), 1)
-        self.assertEqual(normalize_visual_subdivisions(1), 1)
-        self.assertEqual(normalize_visual_subdivisions(2), 2)
-        self.assertEqual(normalize_visual_subdivisions(4), 4)
+        for preset in (1, 2, 4, 8, 16, 32, 64):
+            self.assertEqual(normalize_visual_subdivisions(preset), preset)
         with self.assertRaises(ValueError):
             normalize_visual_subdivisions(3)
+        with self.assertRaises(ValueError):
+            normalize_visual_subdivisions(128)
         with self.assertRaises(ValueError):
             normalize_visual_subdivisions(True)
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   expandVisualizationData,
   normalizeVisualDensity,
+  resolveVisualTrailLength,
   type VisualizationDataInput,
 } from "./visualDensity";
 import type { Edge, QuantumBase, Segment, VisualSubbeats } from "../engine/types";
@@ -105,9 +106,18 @@ describe("visualDensity", () => {
     expect(normalizeVisualDensity(1)).toBe(1);
     expect(normalizeVisualDensity(2)).toBe(2);
     expect(normalizeVisualDensity(4)).toBe(4);
+    expect(normalizeVisualDensity(8)).toBe(8);
+    expect(normalizeVisualDensity(16)).toBe(16);
+    expect(normalizeVisualDensity(32)).toBe(32);
+    expect(normalizeVisualDensity(64)).toBe(64);
     expect(normalizeVisualDensity("2")).toBe(2);
     expect(normalizeVisualDensity("4")).toBe(4);
+    expect(normalizeVisualDensity("8")).toBe(8);
+    expect(normalizeVisualDensity("16")).toBe(16);
+    expect(normalizeVisualDensity("32")).toBe(32);
+    expect(normalizeVisualDensity("64")).toBe(64);
     expect(normalizeVisualDensity("3")).toBe(1);
+    expect(normalizeVisualDensity("128")).toBe(1);
     expect(normalizeVisualDensity(undefined)).toBe(1);
     expect(normalizeVisualDensity(null)).toBe(1);
   });
@@ -173,5 +183,77 @@ describe("visualDensity", () => {
     expect(expanded.density).toBe(1);
     expect(expanded.data).toBe(raw);
     expect(expanded.data.beats).toHaveLength(2);
+  });
+
+  it("expands beats to 16x and downsamples 16x visualSubbeats cleanly to 8x", () => {
+    const raw = makeRawData(false);
+    raw.visualSubbeats = {
+      subdivisions: 16,
+      items: Array.from({ length: 32 }, (_, idx) => {
+        const pitches = new Array<number>(12).fill(0);
+        pitches[idx % 12] = 1;
+        return {
+          loudness_start: -32 + idx,
+          loudness_max: -30 + idx,
+          pitches,
+          timbre: [idx * 2, idx, -idx, idx * 0.5],
+        };
+      }),
+    };
+
+    const expanded16 = expandVisualizationData(raw, 16);
+    expect(expanded16.density).toBe(16);
+    expect(expanded16.data.beats).toHaveLength(32);
+    expect(expanded16.data.lastBranchPoint).toBe(16);
+    expect(expanded16.data.beats[1].start).toBeCloseTo(1 / 16);
+    expect(expanded16.data.edges[0].src.which).toBe(16);
+    expect(expanded16.data.edges[0].dest.which).toBe(0);
+
+    const expanded8 = expandVisualizationData(raw, 8);
+    expect(expanded8.density).toBe(8);
+    expect(expanded8.data.beats).toHaveLength(16);
+    expect(expanded8.data.beats[1].start).toBeCloseTo(1 / 8);
+    const firstPitches = expanded8.data.beats[0].overlappingSegments[0].pitches;
+    expect(firstPitches[0]).toBeCloseTo(1);
+    expect(firstPitches[1]).toBeCloseTo(1);
+    expect(firstPitches[2]).toBe(0);
+  });
+
+  it("expands beats to 64x and downsamples 64x visualSubbeats cleanly to 32x", () => {
+    const raw = makeRawData(false);
+    raw.visualSubbeats = {
+      subdivisions: 64,
+      items: Array.from({ length: 128 }, (_, idx) => {
+        const pitches = new Array<number>(12).fill(0);
+        pitches[idx % 12] = 1;
+        return {
+          loudness_start: -40 + idx * 0.25,
+          loudness_max: -36 + idx * 0.25,
+          pitches,
+          timbre: [idx, idx * 0.5, -idx * 0.25, idx * 0.1],
+        };
+      }),
+    };
+
+    const expanded64 = expandVisualizationData(raw, 64);
+    expect(expanded64.density).toBe(64);
+    expect(expanded64.data.beats).toHaveLength(128);
+    expect(expanded64.data.lastBranchPoint).toBe(64);
+    expect(expanded64.data.beats[1].start).toBeCloseTo(1 / 64);
+
+    const expanded32 = expandVisualizationData(raw, 32);
+    expect(expanded32.density).toBe(32);
+    expect(expanded32.data.beats).toHaveLength(64);
+    expect(expanded32.data.beats[1].start).toBeCloseTo(1 / 32);
+  });
+
+  it("scales comet trail length by +4 points per density level (8..32 across 1x..64x)", () => {
+    expect(resolveVisualTrailLength(1)).toBe(8);
+    expect(resolveVisualTrailLength(2)).toBe(12);
+    expect(resolveVisualTrailLength(4)).toBe(16);
+    expect(resolveVisualTrailLength(8)).toBe(20);
+    expect(resolveVisualTrailLength(16)).toBe(24);
+    expect(resolveVisualTrailLength(32)).toBe(28);
+    expect(resolveVisualTrailLength(64)).toBe(32);
   });
 });

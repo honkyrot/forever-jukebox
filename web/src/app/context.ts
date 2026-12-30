@@ -135,7 +135,7 @@ export type AppState = {
   trackBpmMultiplier: number;
   trackBpmLocked: boolean;
   trackForcedBpm: number | null;
-  trackVisualSubdivisions: 1 | 2 | 4;
+  trackVisualSubdivisions: 1 | 2 | 4 | 8 | 16 | 32 | 64;
   deleteEligible: boolean;
   deleteEligibilityJobId: string | null;
   appConfig: AppConfig | null;

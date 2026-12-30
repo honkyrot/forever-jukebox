@@ -18,6 +18,7 @@ export type CustomVizMode =
   | "torus"
   | "ridge"
   | "orrery"
+  | "manifold"
   | "highway"
   | "river"
   | "multi-turntables"
