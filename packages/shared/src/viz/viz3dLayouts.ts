@@ -133,6 +133,8 @@ export type ManifoldSectionClusterData = {
 
 export type ManifoldData = {
   clusters: ManifoldSectionClusterData[];
+  /** Per-beat relative amplitude alpha in `[0, 1]` (loud peaks = `1.0`, quiet/silent fades toward `0`). */
+  amplitudes: Float32Array;
 };
 
 export type Viz3DGeometry = {
@@ -522,6 +524,92 @@ function powerIteration3D(
     for (let i = 0; i < dim; i += 1) vec[i] = -vec[i];
   }
   return { vector: vec, eigenvalue: Math.max(0, eigenvalue) };
+}
+
+/**
+ * Computes per-beat relative amplitude alpha in `[0, 1]` from beat segment dB loudness.
+ * Loud peaks (>= 98th percentile) resolve to `1.0`, quieter beats scale smoothly by
+ * relative linear amplitude (`10^((db - peakDb) / 20)`), and near-silent gaps roll off
+ * to `0` to prevent stacked noise-floor haze.
+ */
+export function computeManifoldRelativeAmplitudes(
+  beats: readonly QuantumBase[],
+): Float32Array {
+  const count = beats.length;
+  const result = new Float32Array(count);
+  if (count === 0) {
+    return result;
+  }
+
+  const rawDb = new Float64Array(count);
+  const valid = new Uint8Array(count);
+  const validValues: number[] = [];
+
+  for (let i = 0; i < count; i += 1) {
+    const segs = getBeatSegments(beats[i]);
+    let sum = 0;
+    let weight = 0;
+    for (const seg of segs) {
+      const w =
+        typeof seg.duration === "number" &&
+        Number.isFinite(seg.duration) &&
+        seg.duration > 0
+          ? seg.duration
+          : 1;
+      const loud =
+        typeof seg.loudness_max === "number" && Number.isFinite(seg.loudness_max)
+          ? seg.loudness_max
+          : typeof seg.loudness_start === "number" &&
+              Number.isFinite(seg.loudness_start)
+            ? seg.loudness_start
+            : null;
+      if (loud !== null) {
+        sum += loud * w;
+        weight += w;
+      }
+    }
+    if (weight > 0) {
+      const db = sum / weight;
+      rawDb[i] = db;
+      valid[i] = 1;
+      validValues.push(db);
+    }
+  }
+
+  if (validValues.length === 0) {
+    result.fill(1);
+    return result;
+  }
+
+  validValues.sort((a, b) => a - b);
+  const minDb = validValues[0];
+  const peakIdx = Math.min(
+    validValues.length - 1,
+    Math.round((validValues.length - 1) * 0.98),
+  );
+  const peakDb = validValues[peakIdx];
+  if (peakDb - minDb < 1e-3) {
+    result.fill(1);
+    return result;
+  }
+
+  // Noise-floor linear amplitude cutoff (~-36 dB below track peak) so stacked silent beats stay clear.
+  const floorAmp = 0.015;
+  const invSpan = 1 / (1 - floorAmp);
+  for (let i = 0; i < count; i += 1) {
+    if (!valid[i]) {
+      result[i] = 1;
+      continue;
+    }
+    const dbDelta = Math.min(0, rawDb[i] - peakDb);
+    const linearAmp = Math.pow(10, dbDelta / 20);
+    if (linearAmp <= floorAmp) {
+      result[i] = 0;
+    } else {
+      result[i] = clamp(Math.pow((linearAmp - floorAmp) * invSpan, 1.25), 0, 1);
+    }
+  }
+  return result;
 }
 
 /**
@@ -1080,9 +1168,10 @@ export function computeViz3DGeometry(
       };
     });
 
+    const amplitudes = computeManifoldRelativeAmplitudes(beats);
     const result: Viz3DGeometry = {
       points,
-      manifold: { clusters },
+      manifold: { clusters, amplitudes },
     };
     byMode[mode] = result;
     return result;

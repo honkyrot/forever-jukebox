@@ -745,6 +745,12 @@ export function drawViz3DBase(
       const depth =
         ((pFrom?.depthNorm ?? 0.5) + (pTo?.depthNorm ?? 0.5)) * 0.5;
       if (isManifold && geometry3D) {
+        const amps = geometry3D.manifold?.amplitudes;
+        const ampA = amps ? (amps[i] ?? 1) : 1;
+        const ampB = amps ? (amps[i + 1] ?? 1) : 1;
+        if (ampA < 0.012 && ampB < 0.012) {
+          continue;
+        }
         const a3 = geometry3D.points[i];
         const b3 = geometry3D.points[i + 1];
         const hop3 = a3 && b3 ? Math.hypot(b3.x - a3.x, b3.y - a3.y, b3.z - a3.z) : 0;
@@ -764,7 +770,10 @@ export function drawViz3DBase(
                   : density >= 4
                     ? 0.82
                     : 1;
-        const alpha = (0.14 + 0.42 * Math.pow(depth, 1.3)) * densityFade;
+        const alpha =
+          (0.14 + 0.42 * Math.pow(depth, 1.3)) *
+          densityFade *
+          ((ampA + ampB) * 0.5);
         const fallback = themeHighlightRgba(
           theme,
           alpha,
@@ -933,17 +942,24 @@ export function drawViz3DBase(
                 ? 0.84
                 : 1;
 
+  const manifoldAmps = isManifold
+    ? computeViz3DGeometry("manifold", data.beats).manifold?.amplitudes
+    : undefined;
+
   for (const i of beatOrder) {
     const pos = positions[i];
     const proj = projected[i];
     if (!pos || !proj || proj.behindCamera) continue;
+
+    const amp = manifoldAmps ? (manifoldAmps[i] ?? 1) : 1;
+    if (isManifold && amp < 0.012) continue;
 
     const depth = proj.depthNorm;
     const alpha =
       mode === "orrery" || mode === "multi-orrery"
         ? clamp(0.24 + 0.76 * Math.pow(depth, 1.4), 0.2, 1)
         : isManifold
-          ? clamp(0.28 + 0.72 * Math.pow(depth, 1.3), 0.22, 0.96)
+          ? clamp(0.28 + 0.72 * Math.pow(depth, 1.3), 0.22, 0.96) * amp
           : clamp(0.35 + 0.65 * depth, 0.25, 1);
     const baseRadius = clamp(1.4 + depth * 2.2, 1.2, 3.8);
     const radius = isManifold
@@ -1069,32 +1085,39 @@ export function drawViz3DOverlay(
       const t = (k + 1) / Math.max(1, trailIndices.length - 1);
       const isJump = Math.abs(toIdx - fromIdx) > density * 2;
       const depthAvg = (fromProj.depthNorm + toProj.depthNorm) * 0.5;
-      const baseAlpha = (0.14 + 0.78 * Math.pow(t, 1.35)) * (0.45 + 0.55 * depthAvg);
+      const amps = geometry.manifold?.amplitudes;
+      const segAmp = amps
+        ? ((amps[fromIdx] ?? 1) + (amps[toIdx] ?? 1)) * 0.5
+        : 1;
+      // Keep quiet pauses subtly visible while flaring bright on loud passages.
+      const ampMod = 0.28 + 0.72 * segAmp;
+      const baseAlpha =
+        (0.14 + 0.78 * Math.pow(t, 1.35)) * (0.45 + 0.55 * depthAvg) * ampMod;
 
-      // Soft outer glow pass.
-      ctx.strokeStyle = helpers.resolvePitchBeatColor(
-        toIdx,
-        baseAlpha * (isJump ? 0.3 : 0.42),
-        color,
+      // Soft outer glow pass in the theme highlight color so the trail stands out from pitch-colored points.
+      ctx.strokeStyle = helpers.resolveBeatHighlightColor(
+        baseAlpha * (isJump ? 0.34 : 0.46),
       );
-      ctx.lineWidth = (isJump ? 2.0 : 3.2) + t * (isJump ? 2.2 : 4.2);
+      ctx.lineWidth = (isJump ? 2.0 : 3.4) + t * (isJump ? 2.2 : 4.4);
       ctx.beginPath();
       ctx.moveTo(fromPos.x, fromPos.y);
       ctx.lineTo(toPos.x, toPos.y);
       ctx.stroke();
 
-      // Bright inner filament core.
-      ctx.strokeStyle = isJump
-        ? helpers.resolveBeatHighlightColor(baseAlpha * 0.75)
-        : helpers.resolvePitchBeatColor(toIdx, clamp(baseAlpha * 1.1, 0, 1), color);
-      ctx.lineWidth = 1.0 + t * (isJump ? 1.2 : 2.1);
+      // Bright inner filament core in the theme highlight color.
+      ctx.strokeStyle = helpers.resolveBeatHighlightColor(
+        clamp(baseAlpha * (isJump ? 0.82 : 1.0), 0, 1),
+      );
+      ctx.lineWidth = 1.1 + t * (isJump ? 1.2 : 2.2);
       ctx.beginPath();
       ctx.moveTo(fromPos.x, fromPos.y);
       ctx.lineTo(toPos.x, toPos.y);
       ctx.stroke();
     }
 
-    // Luminous comet head orb + crisp ring.
+    // Luminous comet head orb + crisp theme-highlight ring.
+    const headAmp = geometry.manifold?.amplitudes?.[beatIndex] ?? 1;
+    const headAlphaMod = 0.35 + 0.65 * headAmp;
     const headRadius = 5.5 + proj.depthNorm * 4.5;
     if (typeof ctx.createRadialGradient === "function") {
       const grad = ctx.createRadialGradient(
@@ -1105,16 +1128,16 @@ export function drawViz3DOverlay(
         pos.y,
         headRadius * 2.2,
       );
-      grad.addColorStop(0, "rgba(255, 255, 255, 0.96)");
-      grad.addColorStop(0.45, helpers.resolvePitchBeatColor(beatIndex, 0.8, color));
-      grad.addColorStop(1, "rgba(255, 255, 255, 0)");
+      grad.addColorStop(0, `rgba(255, 255, 255, ${(0.96 * headAlphaMod).toFixed(3)})`);
+      grad.addColorStop(0.45, helpers.resolveBeatHighlightColor(0.88 * headAlphaMod));
+      grad.addColorStop(1, helpers.resolveBeatHighlightColor(0));
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.arc(pos.x, pos.y, headRadius * 2.2, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.strokeStyle = color;
-    ctx.globalAlpha = 0.9;
+    ctx.strokeStyle = helpers.resolveBeatHighlightColor(0.95 * headAlphaMod);
+    ctx.globalAlpha = 1;
     ctx.lineWidth = 1.7;
     ctx.beginPath();
     ctx.arc(pos.x, pos.y, headRadius + 3.5, 0, Math.PI * 2);

@@ -274,7 +274,7 @@ export function TuningModal({
     (!visuals.bpmBarEnabled && requiresTimeSignature);
   const showBeatOffsetStepper =
     visuals.bpmBarTimeSignatureMode === "custom" ||
-    (visuals.bpmBarEnabled && visuals.metronomeEnabled) ||
+    (visuals.bpmBarEnabled && visuals.bpmBarTimeSignatureMode !== "off") ||
     requiresTimeSignature;
 
   const renderSimilarityRestrictGroup = (includeSingleTrackOffset: boolean) => {

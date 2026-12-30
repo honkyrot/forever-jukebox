@@ -1013,6 +1013,7 @@ describe("TuningModal", () => {
     expect(modeSelect).not.toBeNull();
     expect(modeSelect.value).toBe("auto");
     expect(document.getElementById("bpm-bar-numerator")).toBeNull();
+    expect(document.getElementById("bpm-bar-beat-offset")).not.toBeNull();
 
     fireEvent.change(modeSelect, { target: { value: "custom" } });
     expect(useAppStore.getState().bpmBarTimeSignatureMode).toBe("custom");

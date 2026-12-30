@@ -557,6 +557,7 @@ export class WebGL3DLayer {
 
     const count = points.length;
     const isManifold = mode === "manifold";
+    const manifoldAmps = isManifold ? geometry.manifold?.amplitudes : undefined;
     const isMultiTrackSpace = mode === "multi-orrery" || mode === "multi-cloud";
     const pointData = new Float32Array(count * VERTEX_STRIDE_FLOATS);
 
@@ -625,7 +626,8 @@ export class WebGL3DLayer {
       pointData[off + 3] = rgba[0];
       pointData[off + 4] = rgba[1];
       pointData[off + 5] = rgba[2];
-      pointData[off + 6] = 1.0;
+      // Modulate Manifold vertex alpha by per-beat relative amplitude (loud = 1.0, quiet fades out).
+      pointData[off + 6] = manifoldAmps ? (manifoldAmps[i] ?? 1.0) : 1.0;
     }
 
     // Build chronological spine / hop-filtered birdsong trajectory line buffer.
@@ -666,6 +668,13 @@ export class WebGL3DLayer {
         continue;
       }
       if (isManifold) {
+        if (
+          manifoldAmps &&
+          (manifoldAmps[i] ?? 1) < 0.012 &&
+          (manifoldAmps[i + 1] ?? 1) < 0.012
+        ) {
+          continue;
+        }
         const a = points[i];
         const b = points[i + 1];
         const dx = b.x - a.x;
@@ -689,7 +698,12 @@ export class WebGL3DLayer {
       }
       const a = points[i];
       const b = points[i + 1];
+      const ampA = manifoldAmps ? (manifoldAmps[i] ?? 1) : 1;
+      const ampB = manifoldAmps ? (manifoldAmps[i + 1] ?? 1) : 1;
       if (isManifold) {
+        if (ampA < 0.012 && ampB < 0.012) {
+          continue;
+        }
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const dz = b.z - a.z;
@@ -707,7 +721,7 @@ export class WebGL3DLayer {
       lineData[writeOff + 3] = usePointColor ? pointData[pOffA + 3] : spineFallbackRgba[0];
       lineData[writeOff + 4] = usePointColor ? pointData[pOffA + 4] : spineFallbackRgba[1];
       lineData[writeOff + 5] = usePointColor ? pointData[pOffA + 5] : spineFallbackRgba[2];
-      lineData[writeOff + 6] = lineAlphaScale;
+      lineData[writeOff + 6] = lineAlphaScale * ampA;
       writeOff += VERTEX_STRIDE_FLOATS;
 
       lineData[writeOff] = b.x;
@@ -716,7 +730,7 @@ export class WebGL3DLayer {
       lineData[writeOff + 3] = usePointColor ? pointData[pOffB + 3] : spineFallbackRgba[0];
       lineData[writeOff + 4] = usePointColor ? pointData[pOffB + 4] : spineFallbackRgba[1];
       lineData[writeOff + 5] = usePointColor ? pointData[pOffB + 5] : spineFallbackRgba[2];
-      lineData[writeOff + 6] = lineAlphaScale;
+      lineData[writeOff + 6] = lineAlphaScale * ampB;
       writeOff += VERTEX_STRIDE_FLOATS;
     }
 

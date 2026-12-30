@@ -179,28 +179,57 @@ describe("VizContainer", () => {
     expect(removeSpy).toHaveBeenCalledWith("resize", expect.any(Function));
   });
 
-  it("pulses #viz-stats solidly when time signatures are inactive and pulses 1/2/3/4 segments when active", () => {
+  it("pulses 1/2/3/4 segments by default in auto mode, solidly when off, and adapts to active signatures", () => {
     render(<VizContainer />);
     const vizStats = document.getElementById("viz-stats");
     expect(vizStats).not.toBeNull();
-    expect(document.getElementById("bpm-bar-segments")).toBeNull();
+    const defaultSegmentsContainer = document.getElementById("bpm-bar-segments");
+    expect(defaultSegmentsContainer).not.toBeNull();
+    const defaultSegments =
+      defaultSegmentsContainer?.querySelectorAll(".bpm-bar-segment");
+    expect(defaultSegments).toHaveLength(4);
 
+    // Default auto mode pulses segment 1 (downbeat) on beat 0 and segment 2 on beat 1.
     act(() => {
       useAppStore.setState({
         vizStatsPulseId: 1,
         vizStatsPulseBeatIndex: 0,
+        vizStatsPulseBeat: { which: 0 },
       });
     });
-    expect(vizStats?.classList.contains("pulse")).toBe(true);
+    expect(vizStats?.classList.contains("pulse")).toBe(false);
+    expect(defaultSegments?.[0]?.classList.contains("is-pulsing")).toBe(true);
+    expect(defaultSegments?.[1]?.classList.contains("is-pulsing")).toBe(false);
 
-    // Enable 4/4 similarity restriction in multi-track mode -> splits into 4 segments.
     act(() => {
       useAppStore.setState({
+        vizStatsPulseId: 2,
+        vizStatsPulseBeatIndex: 1,
+        vizStatsPulseBeat: { which: 1 },
+      });
+    });
+    expect(defaultSegments?.[1]?.classList.contains("is-pulsing")).toBe(true);
+
+    // Switching BPM bar time signature to "off" removes segments and pulses #viz-stats solidly.
+    act(() => {
+      useAppStore.setState({
+        bpmBarTimeSignatureMode: "off",
+        vizStatsPulseId: 3,
+        vizStatsPulseBeatIndex: 2,
+      });
+    });
+    expect(document.getElementById("bpm-bar-segments")).toBeNull();
+    expect(vizStats?.classList.contains("pulse")).toBe(true);
+
+    // Enable 4/4 similarity restriction in multi-track auto mode -> splits into 4 segments.
+    act(() => {
+      useAppStore.setState({
+        bpmBarTimeSignatureMode: "auto",
         multiTrackEnabled: true,
         timeSignatureSimilarityRestrictEnabled: true,
         timeSignatureSimilarityNumerator: 4,
         timeSignatureSimilarityDenominator: 4,
-        vizStatsPulseId: 2,
+        vizStatsPulseId: 4,
         vizStatsPulseBeatIndex: 0,
         vizStatsPulseBeat: { which: 0, localWhich: 0, trackIndex: 0 },
       });
@@ -217,7 +246,7 @@ describe("VizContainer", () => {
     // Beat 2 (index 1) pulses segment 2.
     act(() => {
       useAppStore.setState({
-        vizStatsPulseId: 3,
+        vizStatsPulseId: 5,
         vizStatsPulseBeatIndex: 1,
         vizStatsPulseBeat: { which: 1, localWhich: 1, trackIndex: 0 },
       });
@@ -231,7 +260,7 @@ describe("VizContainer", () => {
         bpmBarTimeSignatureMode: "custom",
         bpmBarNumerator: 4,
         bpmBarDenominator: 2,
-        vizStatsPulseId: 4,
+        vizStatsPulseId: 6,
         vizStatsPulseBeatIndex: 7,
         vizStatsPulseBeat: { which: 7 },
       });

@@ -51,6 +51,15 @@ describe("bpmBarTimeSignature", () => {
       ),
     ).toBeNull();
 
+    // Auto mode defaults to 4/4 segments (or detected bar length) even when metronome is off.
+    expect(resolveBpmBarSegmentCount(createInput())).toBe(4);
+    expect(
+      resolveBpmBarActiveSegment(createInput(), 0, { which: 0 }),
+    ).toEqual({ segmentCount: 4, activeSegmentIndex: 0 });
+    expect(
+      resolveBpmBarActiveSegment(createInput(), 2, { which: 2 }),
+    ).toEqual({ segmentCount: 4, activeSegmentIndex: 2 });
+
     expect(
       resolveBpmBarSegmentCount(
         createInput({

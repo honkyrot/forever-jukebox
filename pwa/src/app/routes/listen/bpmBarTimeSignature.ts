@@ -13,6 +13,7 @@ import {
   DEFAULT_METRONOME_BEAT_OFFSET,
   MAX_REASONABLE_BAR_BEATS,
   isMetronomeDownbeat,
+  resolveBeatsPerBar,
 } from "@forever-jukebox/shared/audio/MetronomeOverlayService";
 
 const BPM_BAR_MODE_STORAGE_KEY = "fj-bpm-bar-ts-mode";
@@ -468,6 +469,8 @@ export function resolveEffectiveMetronomeConfig(
 /**
  * Resolves how many horizontal bar segments the BPM bar should split into,
  * or null when the BPM bar should flash as a single solid bar.
+ * In "auto" mode without an explicit branching/restriction override, defaults
+ * to the track's detected bar length (4/4 by default).
  */
 export function resolveBpmBarSegmentCount(
   input: BpmBarTimeSignatureInput,
@@ -490,14 +493,10 @@ export function resolveBpmBarSegmentCount(
     );
     return step >= 2 ? Math.min(MAX_BPM_BAR_SEGMENTS, step) : null;
   }
-  if (input.metronomeEnabled) {
-    const beatsPerBar = input.metronomeDetectedBeatsPerBar;
-    if (typeof beatsPerBar === "number" && Number.isFinite(beatsPerBar)) {
-      const rounded = Math.round(beatsPerBar);
-      return rounded >= 2 ? Math.min(MAX_BPM_BAR_SEGMENTS, rounded) : null;
-    }
-  }
-  return null;
+  // Fall back to the track's detected bar length (defaulting to 4/4) so "auto"
+  // renders the segmented pulse style out of the box.
+  const beatsPerBar = resolveBeatsPerBar(input.metronomeDetectedBeatsPerBar);
+  return beatsPerBar >= 2 ? Math.min(MAX_BPM_BAR_SEGMENTS, beatsPerBar) : null;
 }
 
 /**
@@ -547,30 +546,28 @@ export function resolveBpmBarActiveSegment(
     };
   }
 
-  if (input.metronomeEnabled) {
-    const offset = resolveBpmBarBeatTrackOffset(input, beat);
-    const barBeatCount = beat?.parent?.children?.length;
-    const hasValidBarIndex =
-      typeof beat?.indexInParent === "number" &&
-      Number.isInteger(beat.indexInParent) &&
-      beat.indexInParent >= 0 &&
-      (barBeatCount === undefined ||
-        (barBeatCount >= 1 && barBeatCount <= MAX_REASONABLE_BAR_BEATS));
-    if (hasValidBarIndex) {
-      const cycle = barBeatCount ?? segmentCount;
-      const barPos = positiveMod((beat?.indexInParent as number) - offset, cycle);
-      return {
-        segmentCount,
-        activeSegmentIndex: barPos % segmentCount,
-      };
-    }
+  // Align default auto segments to the track's analyzed bar structure (or 4/4
+  // modular beat count) and per-song beat offset.
+  const offset = resolveBpmBarBeatTrackOffset(input, beat);
+  const barBeatCount = beat?.parent?.children?.length;
+  const hasValidBarIndex =
+    typeof beat?.indexInParent === "number" &&
+    Number.isInteger(beat.indexInParent) &&
+    beat.indexInParent >= 0 &&
+    (barBeatCount === undefined ||
+      (barBeatCount >= 1 && barBeatCount <= MAX_REASONABLE_BAR_BEATS));
+  if (hasValidBarIndex) {
+    const cycle = barBeatCount ?? segmentCount;
+    const barPos = positiveMod((beat?.indexInParent as number) - offset, cycle);
     return {
       segmentCount,
-      activeSegmentIndex: positiveMod(localIndex - offset, segmentCount),
+      activeSegmentIndex: barPos % segmentCount,
     };
   }
-
-  return { segmentCount, activeSegmentIndex: null };
+  return {
+    segmentCount,
+    activeSegmentIndex: positiveMod(localIndex - offset, segmentCount),
+  };
 }
 
 /**

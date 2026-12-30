@@ -138,8 +138,44 @@ describe("bpmBarTimeSignature", () => {
     expect(resolveStoredBpmBarBeatOffsetForTrack("song-b")).toBe(0);
   });
 
-  it("resolves solid bar when off or no time-signature feature is active in auto mode", () => {
-    expect(resolveBpmBarSegmentCount(makeInput())).toBeNull();
+  it("defaults auto mode to 4/4 segments (or detected bar length) and resolves solid bar when off", () => {
+    const defaultAuto = makeInput();
+    expect(resolveBpmBarSegmentCount(defaultAuto)).toBe(4);
+    expect(resolveBpmBarActiveSegment(defaultAuto, 0, makeBeat(0))).toEqual({
+      segmentCount: 4,
+      activeSegmentIndex: 0,
+    });
+    expect(resolveBpmBarActiveSegment(defaultAuto, 1, makeBeat(1))).toEqual({
+      segmentCount: 4,
+      activeSegmentIndex: 1,
+    });
+    expect(resolveBpmBarActiveSegment(defaultAuto, 3, makeBeat(3))).toEqual({
+      segmentCount: 4,
+      activeSegmentIndex: 3,
+    });
+    expect(resolveBpmBarActiveSegment(defaultAuto, 4, makeBeat(4))).toEqual({
+      segmentCount: 4,
+      activeSegmentIndex: 0,
+    });
+
+    // Follows detected track bar length even when metronome is disabled, and falls back to 4/4 on invalid values.
+    const detected34 = makeInput({
+      metronomeEnabled: false,
+      metronomeDetectedBeatsPerBar: 3,
+      bpmBarBeatOffset: 1,
+    });
+    expect(resolveBpmBarSegmentCount(detected34)).toBe(3);
+    expect(resolveBpmBarActiveSegment(detected34, 1, makeBeat(1))).toEqual({
+      segmentCount: 3,
+      activeSegmentIndex: 0,
+    });
+    expect(
+      resolveBpmBarSegmentCount(
+        makeInput({ metronomeDetectedBeatsPerBar: Number.NaN }),
+      ),
+    ).toBe(4);
+
+    // Explicit "off" mode renders a single solid bar even if branching is active.
     expect(
       resolveBpmBarActiveSegment(
         makeInput({

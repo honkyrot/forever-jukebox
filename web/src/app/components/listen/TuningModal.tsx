@@ -543,7 +543,7 @@ export function TuningModal() {
     (!bpmBarEnabled && requiresTimeSignature);
   const showBeatOffsetStepper =
     bpmBarTimeSignatureMode === "custom" ||
-    (bpmBarEnabled && metronomeEnabled) ||
+    (bpmBarEnabled && bpmBarTimeSignatureMode !== "off") ||
     requiresTimeSignature;
 
   const toggleBranchLookahead = (enabled: boolean) => {
