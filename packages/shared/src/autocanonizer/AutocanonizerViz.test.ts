@@ -700,7 +700,7 @@ describe("AutocanonizerViz", () => {
     const viz = new AutocanonizerViz(container);
     viz.setVisible(true);
 
-    expect(viz.getVizCount()).toBe(9);
+    expect(viz.getVizCount()).toBe(11);
     expect(viz.getActiveVizIndex()).toBe(0);
 
     const makeBeats = (count: number) => {
@@ -882,6 +882,16 @@ describe("AutocanonizerViz", () => {
       expect(selected).toBeLessThan(beats.length);
     }
 
+    // 3D Manifold (style 10) supports wheel zoom, drag orbit, and Reset View.
+    viz.setActiveVizIndex(10);
+    viz.setCurrentIndex(2, false);
+    onViewportChange.mockClear();
+    const wheelHandler = listeners.get("wheel")!;
+    wheelHandler({ deltaY: -80, clientX: 220, clientY: 150, preventDefault: vi.fn() });
+    expect(onViewportChange).toHaveBeenLastCalledWith(true);
+    viz.resetViewport();
+    expect(onViewportChange).toHaveBeenLastCalledWith(false);
+
     // Canon Rings seeks directly by angle to the main beat even when clicking an
     // inner ring whose canon voice never visits that region of the song.
     beats.forEach((b) => {
@@ -907,7 +917,6 @@ describe("AutocanonizerViz", () => {
     expect(onSelect.mock.calls[0][0]).toBeLessThanOrEqual(4);
 
     // Wheel zoom marks viewport dirty; resetViewport clears it.
-    const wheelHandler = listeners.get("wheel")!;
     wheelHandler({
       deltaY: -100,
       clientX: 200,

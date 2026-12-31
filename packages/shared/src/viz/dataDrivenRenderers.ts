@@ -416,7 +416,7 @@ function blurPremultipliedRgbaGrid(
  * field whose opacity automatically softens at high visual densities (`8x..128x`) so outer
  * clusters stay framed without creating checkerboard noise in the dense core.
  */
-function drawSmoothSoundscapeHeatmap(
+export function drawSmoothSoundscapeHeatmap(
   ctx: CanvasRenderingContext2D,
   helpers: CustomVizRenderHelpers,
   bounds: { left: number; top: number; width: number; height: number },

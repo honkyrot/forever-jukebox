@@ -2,6 +2,7 @@ import type { TFunction } from "i18next";
 import type { JukeboxAudioMode } from "@forever-jukebox/shared/audio/BufferedAudioPlayer";
 import {
   AUTOCANONIZER_NON_LINEAR_VISUALIZATIONS,
+  AUTOCANONIZER_THREE_D_VISUALIZATIONS,
   AUTOCANONIZER_VISUALIZATION_LABELS,
   MULTI_TRACK_VISUALIZATION_DESCRIPTION,
   MULTI_TRACK_VISUALIZATION_LABELS,
@@ -9,6 +10,7 @@ import {
   SONG_SYNC_VISUALIZATION_LABELS,
   VISUALIZATION_LABELS,
   getAutocanonizerVisualizationDescription,
+  getAutocanonizerVisualizationDimension,
   getMultiTrackVisualizationDescription,
   getMultiTrackVisualizationDimension,
   getSongSyncVisualizationDescription,
@@ -16,6 +18,7 @@ import {
   getVisualizationDimension,
   isNonLinearAutocanonizerVisualization,
   isNonLinearVisualization,
+  isThreeDAutocanonizerVisualization,
   isThreeDMultiTrackVisualization,
   isThreeDVisualization,
   type VisualizationDimension,
@@ -25,12 +28,14 @@ import type { PlayMode } from "@forever-jukebox/shared/constants/playback";
 
 export {
   AUTOCANONIZER_NON_LINEAR_VISUALIZATIONS,
+  AUTOCANONIZER_THREE_D_VISUALIZATIONS,
   AUTOCANONIZER_VISUALIZATION_LABELS,
   MULTI_TRACK_VISUALIZATION_DESCRIPTION,
   MULTI_TRACK_VISUALIZATION_LABELS,
   NON_LINEAR_VISUALIZATIONS,
   SONG_SYNC_VISUALIZATION_LABELS,
   getAutocanonizerVisualizationDescription,
+  getAutocanonizerVisualizationDimension,
   getMultiTrackVisualizationDescription,
   getMultiTrackVisualizationDimension,
   getSongSyncVisualizationDescription,
@@ -38,6 +43,7 @@ export {
   getVisualizationDimension,
   isNonLinearAutocanonizerVisualization,
   isNonLinearVisualization,
+  isThreeDAutocanonizerVisualization,
   isThreeDMultiTrackVisualization,
   isThreeDVisualization,
   type VisualizationDimension,

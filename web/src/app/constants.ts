@@ -1,5 +1,6 @@
 export {
   AUTOCANONIZER_NON_LINEAR_VISUALIZATIONS,
+  AUTOCANONIZER_THREE_D_VISUALIZATIONS,
   AUTOCANONIZER_VISUALIZATION_DESCRIPTIONS,
   AUTOCANONIZER_VISUALIZATION_LABELS,
   DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX,
@@ -15,6 +16,7 @@ export {
   VISUALIZATION_DESCRIPTIONS,
   VISUALIZATION_LABELS,
   getAutocanonizerVisualizationDescription,
+  getAutocanonizerVisualizationDimension,
   getMultiTrackVisualizationDescription,
   getMultiTrackVisualizationDimension,
   getSongSyncVisualizationDescription,
@@ -22,6 +24,7 @@ export {
   getVisualizationDimension,
   isNonLinearAutocanonizerVisualization,
   isNonLinearVisualization,
+  isThreeDAutocanonizerVisualization,
   isThreeDMultiTrackVisualization,
   isThreeDVisualization,
   multiTrackVisualizationSeparatesPairedEdges,

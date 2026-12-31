@@ -8,11 +8,13 @@ import {
 	VISUALIZATION_LABELS,
 	WUB_MACHINE_LOOP_KEY,
 	getAutocanonizerVisualizationDescription,
+	getAutocanonizerVisualizationDimension,
 	getMultiTrackVisualizationDescription,
 	getMultiTrackVisualizationDimension,
 	getSongSyncVisualizationDescription,
 	getVisualizationDescription,
 	getVisualizationDimension,
+	isThreeDAutocanonizerVisualization,
 	isThreeDMultiTrackVisualization,
 	isThreeDVisualization,
 } from "../../constants";
@@ -269,9 +271,17 @@ export function VizTop() {
 		getAppContext().autocanonizer?.getVizCount?.() ??
 			AUTOCANONIZER_VISUALIZATION_LABELS.length,
 	);
-	const isActiveThreeD = isMultiTrackJukebox
-		? isThreeDMultiTrackVisualization(activeMultiTrackVizIndex)
-		: !multiTrackEnabled && isThreeDVisualization(activeVizIndex);
+	const autocanonizerEntries2D = autocanonizerEntries.filter(
+		(entry) => getAutocanonizerVisualizationDimension(entry.index) === "2D",
+	);
+	const autocanonizerEntries3D = autocanonizerEntries.filter(
+		(entry) => getAutocanonizerVisualizationDimension(entry.index) === "3D",
+	);
+	const isActiveThreeD = isCanonizer
+		? isThreeDAutocanonizerVisualization(activeAutocanonizerVizIndex)
+		: isMultiTrackJukebox
+			? isThreeDMultiTrackVisualization(activeMultiTrackVizIndex)
+			: !multiTrackEnabled && isThreeDVisualization(activeVizIndex);
 	const vizDescription = isCanonizer
 		? getAutocanonizerVisualizationDescription(activeAutocanonizerVizIndex)
 		: isSongSync
@@ -667,7 +677,7 @@ export function VizTop() {
 						Reset View
 					</button>
 				) : null}
-				{playMode === "jukebox" &&
+				{(playMode === "jukebox" || isCanonizer) &&
 				audioLoaded &&
 				analysisLoaded &&
 				isActiveThreeD ? (
@@ -720,18 +730,40 @@ export function VizTop() {
 									}
 								}}
 							>
-								{autocanonizerEntries.map((entry) => (
-									<option
-										key={entry.index}
-										value={String(entry.index)}
-										title={
-											getAutocanonizerVisualizationDescription(entry.index) ??
-											undefined
-										}
-									>
-										{entry.label}
-									</option>
-								))}
+								{autocanonizerEntries2D.length > 0 ? (
+									<optgroup label="2D">
+										{autocanonizerEntries2D.map((entry) => (
+											<option
+												key={entry.index}
+												value={String(entry.index)}
+												title={
+													getAutocanonizerVisualizationDescription(
+														entry.index,
+													) ?? undefined
+												}
+											>
+												{entry.label}
+											</option>
+										))}
+									</optgroup>
+								) : null}
+								{autocanonizerEntries3D.length > 0 ? (
+									<optgroup label="3D">
+										{autocanonizerEntries3D.map((entry) => (
+											<option
+												key={entry.index}
+												value={String(entry.index)}
+												title={
+													getAutocanonizerVisualizationDescription(
+														entry.index,
+													) ?? undefined
+												}
+											>
+												{entry.label}
+											</option>
+										))}
+									</optgroup>
+								) : null}
 							</select>
 							<span
 								className="material-symbols-outlined viz-select-arrow"

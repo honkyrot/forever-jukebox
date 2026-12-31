@@ -684,9 +684,11 @@ describe("VizTop", () => {
       "Counterpoint Loom",
       "Harmony Mandala",
       "Piano Roll",
+      "Soundscape",
       "Stereo Soundstage",
       "Tape Loop",
       "Voice Lanes",
+      "Manifold",
     ]);
 
     const resetBtn = document.getElementById("viz-reset-view");
@@ -707,5 +709,13 @@ describe("VizTop", () => {
     expect(document.getElementById("viz-description")?.textContent).toBe(
       getAutocanonizerVisualizationDescription(lanesIdx),
     );
+    expect(document.getElementById("viz-3d-camera-select")).toBeNull();
+
+    // Selecting 3D Manifold in Autocanonizer reveals the 3D camera mode selector.
+    const manifoldIdx = AUTOCANONIZER_VISUALIZATION_LABELS.indexOf("Manifold");
+    act(() => {
+      useAppStore.setState({ activeAutocanonizerVizIndex: manifoldIdx });
+    });
+    expect(document.getElementById("viz-3d-camera-select")).not.toBeNull();
   });
 });

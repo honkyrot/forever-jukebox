@@ -153,12 +153,17 @@ export const AUTOCANONIZER_VISUALIZATION_LABELS = [
   "Harmony Mandala",
   "Stereo Soundstage",
   "Piano Roll",
+  "Soundscape",
+  "Manifold",
 ] as const;
 
 export const DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX = 0;
 
 type AutocanonizerVisualizationLabel =
   (typeof AUTOCANONIZER_VISUALIZATION_LABELS)[number];
+
+export const AUTOCANONIZER_THREE_D_VISUALIZATIONS: ReadonlySet<AutocanonizerVisualizationLabel> =
+  new Set(["Manifold"]);
 
 export const AUTOCANONIZER_VISUALIZATION_DESCRIPTIONS: Record<
   AutocanonizerVisualizationLabel,
@@ -182,6 +187,10 @@ export const AUTOCANONIZER_VISUALIZATION_DESCRIPTIONS: Record<
     "Live spatial concert stage positioning active voices by stereo L/R pan, mix gain, and canon offset.",
   "Piano Roll":
     "Scrolling DAW-style chromatic score highlighting each active voice's strongest chroma notes in real time.",
+  Soundscape:
+    "2D acoustic map clustering beats by chroma and timbre with color-coded multi-voice comet trails.",
+  Manifold:
+    "3D birdsong-style acoustic manifold with color-coded multi-voice comet ribbons—drag to orbit.",
 };
 
 export const AUTOCANONIZER_NON_LINEAR_VISUALIZATIONS: ReadonlySet<AutocanonizerVisualizationLabel> =
@@ -190,7 +199,28 @@ export const AUTOCANONIZER_NON_LINEAR_VISUALIZATIONS: ReadonlySet<AutocanonizerV
     "Harmony Mandala",
     "Stereo Soundstage",
     "Piano Roll",
+    "Soundscape",
+    "Manifold",
   ]);
+
+/**
+ * Returns `true` when the Autocanonizer visualization at `index` is a 3D view.
+ */
+export function isThreeDAutocanonizerVisualization(index: number): boolean {
+  const label = AUTOCANONIZER_VISUALIZATION_LABELS[index];
+  return (
+    label !== undefined && AUTOCANONIZER_THREE_D_VISUALIZATIONS.has(label)
+  );
+}
+
+/**
+ * Returns the UI dimension grouping (`"2D"` or `"3D"`) for the Autocanonizer visualization at `index`.
+ */
+export function getAutocanonizerVisualizationDimension(
+  index: number,
+): VisualizationDimension {
+  return isThreeDAutocanonizerVisualization(index) ? "3D" : "2D";
+}
 
 /**
  * Returns `true` when the Autocanonizer visualization at `index` uses a

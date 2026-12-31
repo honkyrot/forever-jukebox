@@ -1,3 +1,25 @@
+import { computePitchBeatColors } from "../engine/beatColors";
+import {
+  computeSoundscapeProjection,
+  getSoundscapeBounds,
+} from "../viz/dataDrivenLayouts";
+import {
+  drawSmoothSoundscapeHeatmap,
+  type CustomVizRenderHelpers,
+  type VizThemeColors,
+} from "../viz/dataDrivenRenderers";
+import {
+  resolveVisualTrailLength,
+  type VisualDensity,
+} from "../viz/visualDensity";
+import type { VisualEffectMode } from "../viz/JukeboxViz";
+import {
+  computeViz3DGeometry,
+  getDefaultCamera3D,
+  projectPoint3D,
+  type Camera3D,
+} from "../viz/viz3dLayouts";
+import type { WebGL3DLayer } from "../viz/viz3dWebGL";
 import type { CanonizerBeat } from "./AutocanonizerViz";
 
 export type CanonizerSection = { start: number; duration: number };
@@ -57,6 +79,11 @@ export interface AutocanonizerRenderState {
   inFinishOut: boolean;
   width: number;
   height: number;
+  visualDensity?: VisualDensity;
+  visualEffectMode?: VisualEffectMode;
+  useSquareBeats?: boolean;
+  camera3D?: Camera3D;
+  webgl3D?: WebGL3DLayer | null;
 }
 
 interface VoiceLaneGeometry {
@@ -3500,11 +3527,898 @@ function hitTestPianoRoll(
 }
 
 // ============================================================================
+// Style 9: Soundscape (2D) & Style 10: Manifold (3D)
+// ============================================================================
+
+type CombinedAutocanonizerAcousticCache = {
+  otherBeatsRef: readonly CanonizerBeat[];
+  combined: CanonizerBeat[];
+  pitchColors: string[];
+};
+
+const combinedAcousticCache = new WeakMap<
+  readonly CanonizerBeat[],
+  CombinedAutocanonizerAcousticCache
+>();
+
+/**
+ * Returns a stable combined beat list (Song 1 + Song 2 when in dual-song mix)
+ * and precomputed pitch colors so PCA projections and WebGL GPU buffers stay
+ * cached across frames with zero per-frame reallocation.
+ */
+export function resolveCombinedAutocanonizerBeats(
+  beats: readonly CanonizerBeat[],
+  otherBeats: readonly CanonizerBeat[],
+  isDual: boolean,
+): CombinedAutocanonizerAcousticCache {
+  const existing = combinedAcousticCache.get(beats);
+  if (existing && existing.otherBeatsRef === otherBeats) {
+    return existing;
+  }
+  const combined: CanonizerBeat[] =
+    isDual && otherBeats.length > 0
+      ? [...beats, ...otherBeats]
+      : (beats as CanonizerBeat[]);
+  const pitchColors = computePitchBeatColors(combined).map((c) => c ?? "");
+  const entry: CombinedAutocanonizerAcousticCache = {
+    otherBeatsRef: otherBeats,
+    combined,
+    pitchColors,
+  };
+  combinedAcousticCache.set(beats, entry);
+  return entry;
+}
+
+/**
+ * Convenience wrapper extracting the cached combined acoustic beats from render state.
+ */
+function resolveCombinedAcousticBeats(
+  state: AutocanonizerRenderState,
+): CombinedAutocanonizerAcousticCache {
+  return resolveCombinedAutocanonizerBeats(
+    state.beats,
+    state.otherBeats,
+    state.isDual,
+  );
+}
+
+/**
+ * Reads live CSS visualizer theme variables (with dark-theme defaults for tests).
+ */
+function readAutocanonizerVizTheme(): VizThemeColors {
+  let beatFill = "#FFD46A";
+  let beatHighlight = "#FFD46A";
+  let edgeStroke = "rgba(74, 199, 255, 0.5)";
+  let edgeSelected = "#FFD46A";
+  if (
+    typeof window !== "undefined" &&
+    typeof document !== "undefined" &&
+    typeof window.getComputedStyle === "function"
+  ) {
+    const styles = window.getComputedStyle(document.documentElement);
+    beatFill = styles.getPropertyValue("--beat-fill").trim() || beatFill;
+    beatHighlight =
+      styles.getPropertyValue("--beat-highlight").trim() || beatHighlight;
+    edgeStroke =
+      styles.getPropertyValue("--edge-stroke").trim() || edgeStroke;
+    edgeSelected =
+      styles.getPropertyValue("--edge-selected").trim() || beatHighlight;
+  }
+  const parseRgb = (hex: string): { r: number; g: number; b: number } | null => {
+    const clean = hex.trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(clean)) {
+      return {
+        r: parseInt(clean.slice(1, 3), 16),
+        g: parseInt(clean.slice(3, 5), 16),
+        b: parseInt(clean.slice(5, 7), 16),
+      };
+    }
+    return null;
+  };
+  return {
+    edgeStroke,
+    beatFill,
+    edgeSelected,
+    beatHighlight,
+    beatHighlightRgb: parseRgb(beatHighlight) ?? { r: 255, g: 212, b: 106 },
+  };
+}
+
+/**
+ * Builds a lightweight `CustomVizRenderHelpers` adapter so Autocanonizer Soundscape
+ * and 3D Manifold can reuse the shared smooth heatmap and WebGL3DLayer GPU renderer.
+ */
+function createAutocanonizerVizHelpers(
+  ctx: CanvasRenderingContext2D,
+  state: AutocanonizerRenderState,
+  combined: CanonizerBeat[],
+  pitchColors: readonly string[],
+): CustomVizRenderHelpers {
+  const theme = readAutocanonizerVizTheme();
+  const density = state.visualDensity ?? 1;
+  const effectMode: VisualEffectMode = state.visualEffectMode ?? "0";
+  const count = combined.length;
+
+  const withAlpha = (cssColor: string, alpha: number, fallback: string): string => {
+    const a = clamp(alpha, 0, 1);
+    const trimmed = cssColor.trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+      return colorWithAlpha(trimmed, a);
+    }
+    const hslMatch = /^hsl\(([^)]+)\)$/i.exec(trimmed);
+    if (hslMatch) {
+      return `hsla(${hslMatch[1]}, ${a.toFixed(3)})`;
+    }
+    const rgbMatch = /^rgb\(([^)]+)\)$/i.exec(trimmed);
+    if (rgbMatch) {
+      return `rgba(${rgbMatch[1]}, ${a.toFixed(3)})`;
+    }
+    return fallback;
+  };
+
+  const resolvePitchBeatColor = (
+    beatIdx: number,
+    alpha: number,
+    fallback: string,
+  ): string => {
+    const base = pitchColors[beatIdx];
+    return base ? withAlpha(base, alpha, fallback) : fallback;
+  };
+
+  const resolveEngineBeatColor = (
+    beatIdx: number,
+    alpha: number,
+    fallback: string,
+  ): string => {
+    const base = combined[beatIdx]?.color;
+    return base ? withAlpha(base, alpha, fallback) : fallback;
+  };
+
+  const resolveBeatHighlightColor = (alpha: number): string => {
+    const rgb = theme.beatHighlightRgb;
+    return rgb
+      ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${clamp(alpha, 0, 1).toFixed(3)})`
+      : theme.beatHighlight;
+  };
+
+  const resolveModeBeatColor = (
+    beatIdx: number,
+    alpha: number,
+    fallback: string,
+    similarityHint = 0.7,
+  ): string => {
+    if (effectMode === "1") {
+      const hue = (beatIdx / Math.max(1, count)) * 360;
+      return `hsla(${hue.toFixed(1)}, 100%, 64%, ${clamp(alpha, 0, 1).toFixed(3)})`;
+    }
+    if (effectMode === "2") {
+      return `hsla(${(clamp(similarityHint, 0, 1) * 140).toFixed(1)}, 100%, 58%, ${clamp(alpha, 0, 1).toFixed(3)})`;
+    }
+    if (effectMode === "3") {
+      return resolveEngineBeatColor(beatIdx, alpha, fallback);
+    }
+    if (effectMode === "4") {
+      return resolvePitchBeatColor(beatIdx, alpha, fallback);
+    }
+    return resolvePitchBeatColor(beatIdx, alpha, fallback);
+  };
+
+  return {
+    baseCtx: ctx,
+    overlayCtx: ctx,
+    size: { width: state.width, height: state.height },
+    center: { x: state.width * 0.5, y: state.height * 0.5 },
+    data: {
+      beats: combined,
+      edges: [],
+      beatVisits: [],
+      beatColors: pitchColors,
+      lastBranchPoint: 0,
+      anchorEdgeId: null,
+      userAnchorEdgeId: null,
+    },
+    positions: [],
+    theme,
+    visualPreferences: {
+      useSquareBeats: Boolean(state.useSquareBeats),
+      useAltSeekShape: false,
+      visualEffectMode: effectMode,
+      visualDensity: density,
+    },
+    anchorHighlightEnabled: false,
+    matrixGrid: null,
+    getEdgeGeometry: () => null,
+    drawEdge: () => {},
+    resolvePitchBeatColor,
+    resolveEngineBeatColor,
+    resolveModeBeatColor,
+    resolveBeatHighlightColor,
+  };
+}
+
+/**
+ * Maps a voice's local beat index into the combined acoustic beat index.
+ */
+function resolveCombinedVoiceBeatIndex(
+  voice: AutocanonizerVoiceDescriptor,
+  localIndex: number,
+  state: AutocanonizerRenderState,
+): number {
+  if (localIndex < 0 || localIndex >= voice.sourceBeats.length) {
+    return -1;
+  }
+  return state.isDual && voice.sourceIndex === 1
+    ? state.beats.length + localIndex
+    : localIndex;
+}
+
+/**
+ * Collects the recent global acoustic indices for one voice up to the current beat.
+ */
+function collectVoiceTrailIndices(
+  voice: AutocanonizerVoiceDescriptor,
+  state: AutocanonizerRenderState,
+  maxTrailPoints: number,
+): number[] {
+  const result: number[] = [];
+  if (state.currentIndex < 0) {
+    return result;
+  }
+  if (state.inFinishOut) {
+    if (voice.activeBeatIndex !== null) {
+      const startLocal = Math.max(0, voice.activeBeatIndex - maxTrailPoints + 1);
+      for (let local = startLocal; local <= voice.activeBeatIndex; local += 1) {
+        const globalIdx = resolveCombinedVoiceBeatIndex(voice, local, state);
+        if (globalIdx >= 0) {
+          result.push(globalIdx);
+        }
+      }
+    }
+    return result;
+  }
+  const startMain = Math.max(0, state.currentIndex - maxTrailPoints + 1);
+  for (let mainIdx = startMain; mainIdx <= state.currentIndex; mainIdx += 1) {
+    const target = voice.targetAt(mainIdx);
+    if (!target) {
+      continue;
+    }
+    const globalIdx = resolveCombinedVoiceBeatIndex(voice, target.which, state);
+    if (globalIdx >= 0) {
+      result.push(globalIdx);
+    }
+  }
+  if (voice.activeBeatIndex !== null) {
+    const headGlobal = resolveCombinedVoiceBeatIndex(
+      voice,
+      voice.activeBeatIndex,
+      state,
+    );
+    if (headGlobal >= 0 && result[result.length - 1] !== headGlobal) {
+      result.push(headGlobal);
+    }
+  }
+  return result;
+}
+
+/**
+ * Draws the Autocanonizer 2D Soundscape base layer: coordinate reticle, smooth blurred
+ * acoustic density heatmap, section cluster rings, and density-scaled beat dust.
+ */
+function drawAutocanonizerSoundscapeBase(
+  ctx: CanvasRenderingContext2D,
+  state: AutocanonizerRenderState,
+): void {
+  const bounds = getSoundscapeBounds(state.width, state.height);
+  if (bounds.width <= 0 || bounds.height <= 0 || state.beats.length === 0) {
+    return;
+  }
+
+  const { combined, pitchColors } = resolveCombinedAcousticBeats(state);
+  const cache = computeSoundscapeProjection(combined);
+  const helpers = createAutocanonizerVizHelpers(ctx, state, combined, pitchColors);
+  const density = state.visualDensity ?? 1;
+  const effectMode = state.visualEffectMode ?? "0";
+
+  // 1. Subtle coordinate crosshair and concentric framing rings.
+  ctx.save();
+  ctx.strokeStyle = "rgba(130, 175, 225, 0.13)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(bounds.left, bounds.cy);
+  ctx.lineTo(bounds.left + bounds.width, bounds.cy);
+  ctx.moveTo(bounds.cx, bounds.top);
+  ctx.lineTo(bounds.cx, bounds.top + bounds.height);
+  const baseRadius = Math.min(bounds.width, bounds.height) * 0.5;
+  for (const scale of [0.33, 0.66, 0.96]) {
+    const r = baseRadius * scale;
+    ctx.moveTo(bounds.cx + r, bounds.cy);
+    ctx.arc(bounds.cx, bounds.cy, r, 0, Math.PI * 2);
+  }
+  ctx.stroke();
+
+  // 2. Smooth Gaussian-blurred, bilinearly upscaled acoustic density heatmap.
+  drawSmoothSoundscapeHeatmap(ctx, helpers, bounds, cache, density, effectMode);
+
+  // 3. Dashed section cluster halos.
+  if (cache.sectionClusters.length > 0) {
+    if (typeof ctx.setLineDash === "function") {
+      ctx.setLineDash([4, 4]);
+    }
+    ctx.lineWidth = 1;
+    for (const cluster of cache.sectionClusters) {
+      const cx = bounds.cx + cluster.nx * (bounds.width * 0.5);
+      const cy = bounds.cy + cluster.ny * (bounds.height * 0.5);
+      const r = Math.max(
+        10,
+        cluster.nr * Math.min(bounds.width, bounds.height) * 0.5,
+      );
+      ctx.strokeStyle = helpers.resolveModeBeatColor(
+        cluster.repBeat,
+        0.24,
+        "rgba(74, 199, 255, 0.24)",
+        0.8,
+      );
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    if (typeof ctx.setLineDash === "function") {
+      ctx.setLineDash([]);
+    }
+  }
+
+  // 4. Density-scaled beat dots across the acoustic field.
+  const dotRadius =
+    density >= 128
+      ? 0.45
+      : density >= 64
+        ? 0.55
+        : density >= 32
+          ? 0.7
+          : density >= 16
+            ? 0.85
+            : density >= 8
+              ? 1.05
+              : density >= 4
+                ? 1.3
+                : density === 2
+                  ? 1.6
+                  : 2.2;
+  const dotAlpha = density >= 32 ? 0.46 : density >= 8 ? 0.6 : 0.78;
+  const useRect =
+    (Boolean(state.useSquareBeats) || dotRadius <= 1.2) &&
+    typeof ctx.fillRect === "function";
+  const halfW = bounds.width * 0.5;
+  const halfH = bounds.height * 0.5;
+
+  for (let i = 0; i < combined.length; i += 1) {
+    const x = bounds.cx + cache.nx[i] * halfW;
+    const y = bounds.cy + cache.ny[i] * halfH;
+    ctx.fillStyle = helpers.resolveModeBeatColor(
+      i,
+      dotAlpha,
+      "rgba(255, 212, 106, 0.6)",
+    );
+    if (useRect) {
+      ctx.fillRect(x - dotRadius, y - dotRadius, dotRadius * 2, dotRadius * 2);
+    } else {
+      ctx.beginPath();
+      ctx.arc(x, y, dotRadius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Draws multi-voice glowing comet trails, harmonic convergence tethers, and head orbs
+ * on the Autocanonizer 2D Soundscape overlay.
+ */
+function drawAutocanonizerSoundscapeOverlay(
+  ctx: CanvasRenderingContext2D,
+  state: AutocanonizerRenderState,
+): void {
+  if (state.currentIndex < 0 || state.beats.length === 0) {
+    return;
+  }
+  const bounds = getSoundscapeBounds(state.width, state.height);
+  if (bounds.width <= 0 || bounds.height <= 0) {
+    return;
+  }
+
+  const { combined } = resolveCombinedAcousticBeats(state);
+  const cache = computeSoundscapeProjection(combined);
+  const density = state.visualDensity ?? 1;
+  const maxTrailPoints = resolveVisualTrailLength(density);
+  const halfW = bounds.width * 0.5;
+  const halfH = bounds.height * 0.5;
+  const minDim = Math.min(bounds.width, bounds.height);
+  const jumpThresholdSq = (minDim * 0.42) ** 2;
+
+  const project2D = (idx: number): { x: number; y: number } => ({
+    x: bounds.cx + cache.nx[idx] * halfW,
+    y: bounds.cy + cache.ny[idx] * halfH,
+  });
+
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  const activeHeads: Array<{
+    voice: AutocanonizerVoiceDescriptor;
+    x: number;
+    y: number;
+  }> = [];
+
+  // Draw secondary voices first so Main (Blue) renders cleanly on top.
+  const orderedVoices = [...state.voices].sort((a, b) =>
+    a.isMain === b.isMain ? 0 : a.isMain ? 1 : -1,
+  );
+
+  for (const voice of orderedVoices) {
+    const trail = collectVoiceTrailIndices(voice, state, maxTrailPoints);
+    if (trail.length > 1) {
+      for (let k = 0; k < trail.length - 1; k += 1) {
+        const from = project2D(trail[k]);
+        const to = project2D(trail[k + 1]);
+        const dx = to.x - from.x;
+        const dy = to.y - from.y;
+        const isJump = dx * dx + dy * dy > jumpThresholdSq;
+        const t = (k + 1) / Math.max(1, trail.length - 1);
+        const baseAlpha = 0.14 + 0.78 * Math.pow(t, 1.3);
+
+        // Outer soft glow pass in voice color.
+        ctx.strokeStyle = colorWithAlpha(
+          voice.color,
+          baseAlpha * (isJump ? 0.22 : 0.42),
+        );
+        ctx.lineWidth = (isJump ? 1.8 : 3.2) + t * (isJump ? 1.8 : 4.0);
+        ctx.beginPath();
+        ctx.moveTo(from.x, from.y);
+        ctx.lineTo(to.x, to.y);
+        ctx.stroke();
+
+        // Crisp inner filament core.
+        ctx.strokeStyle = colorWithAlpha(
+          voice.color,
+          clamp(baseAlpha * (isJump ? 0.65 : 1.0), 0, 1),
+        );
+        ctx.lineWidth = 1.0 + t * (isJump ? 1.0 : 2.1);
+        ctx.beginPath();
+        ctx.moveTo(from.x, from.y);
+        ctx.lineTo(to.x, to.y);
+        ctx.stroke();
+      }
+    }
+
+    if (voice.activeBeatIndex !== null) {
+      const headIdx = resolveCombinedVoiceBeatIndex(
+        voice,
+        voice.activeBeatIndex,
+        state,
+      );
+      if (headIdx >= 0 && headIdx < combined.length) {
+        const pt = project2D(headIdx);
+        activeHeads.push({ voice, x: pt.x, y: pt.y });
+      }
+    }
+  }
+
+  // Draw harmonic convergence tethers from Main to each active canon voice.
+  const mainHead = activeHeads.find((h) => h.voice.isMain);
+  if (mainHead) {
+    for (const head of activeHeads) {
+      if (head === mainHead) continue;
+      const dist = Math.hypot(head.x - mainHead.x, head.y - mainHead.y);
+      const closeness = clamp(1 - dist / Math.max(1, minDim * 0.45), 0, 1);
+      ctx.strokeStyle =
+        closeness > 0.6
+          ? `rgba(255, 255, 255, ${(0.28 + closeness * 0.42).toFixed(3)})`
+          : colorWithAlpha(head.voice.color, 0.24 + closeness * 0.34);
+      ctx.lineWidth = 1.1 + closeness * 1.4;
+      ctx.beginPath();
+      ctx.moveTo(mainHead.x, mainHead.y);
+      ctx.lineTo(head.x, head.y);
+      ctx.stroke();
+    }
+  }
+
+  // Draw glowing head orbs + rings per active voice.
+  for (const head of activeHeads) {
+    const r = head.voice.isMain ? 6.5 : 5.2;
+    if (typeof ctx.createRadialGradient === "function") {
+      const grad = ctx.createRadialGradient(
+        head.x,
+        head.y,
+        1,
+        head.x,
+        head.y,
+        r * 2.2,
+      );
+      grad.addColorStop(0, "rgba(255, 255, 255, 0.96)");
+      grad.addColorStop(0.45, colorWithAlpha(head.voice.color, 0.88));
+      grad.addColorStop(1, colorWithAlpha(head.voice.color, 0));
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(head.x, head.y, r * 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = head.voice.color;
+    ctx.lineWidth = head.voice.isMain ? 1.8 : 1.5;
+    ctx.beginPath();
+    ctx.arc(head.x, head.y, r + 2.8, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Click-to-seek hit-testing for Autocanonizer 2D Soundscape: picks the closest main beat.
+ */
+function hitTestAutocanonizerSoundscape(
+  wx: number,
+  wy: number,
+  state: AutocanonizerRenderState,
+): number | null {
+  const bounds = getSoundscapeBounds(state.width, state.height);
+  if (bounds.width <= 0 || bounds.height <= 0 || state.beats.length === 0) {
+    return null;
+  }
+  const { combined } = resolveCombinedAcousticBeats(state);
+  const cache = computeSoundscapeProjection(combined);
+  const halfW = bounds.width * 0.5;
+  const halfH = bounds.height * 0.5;
+  const mainCount = state.beats.length;
+  const step = mainCount > 4000 ? Math.ceil(mainCount / 4000) : 1;
+  let bestIdx = -1;
+  let bestDistSq = 28 * 28;
+  for (let i = 0; i < mainCount; i += step) {
+    const x = bounds.cx + cache.nx[i] * halfW;
+    const y = bounds.cy + cache.ny[i] * halfH;
+    const dx = x - wx;
+    const dy = y - wy;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestIdx = i;
+    }
+  }
+  return bestIdx >= 0 ? bestIdx : null;
+}
+
+/**
+ * Draws the Autocanonizer 3D Manifold base layer using the hardware-composited WebGL3DLayer
+ * when available, or a depth-modulated Canvas2D fallback in headless environments.
+ */
+function drawAutocanonizerManifoldBase(
+  ctx: CanvasRenderingContext2D,
+  state: AutocanonizerRenderState,
+): void {
+  if (state.beats.length === 0 || state.width <= 0 || state.height <= 0) {
+    return;
+  }
+  const { combined, pitchColors } = resolveCombinedAcousticBeats(state);
+  const geometry = computeViz3DGeometry("manifold", combined);
+  const camera = state.camera3D ?? getDefaultCamera3D("manifold");
+  const helpers = createAutocanonizerVizHelpers(ctx, state, combined, pitchColors);
+
+  if (state.webgl3D) {
+    const rendered = state.webgl3D.render(
+      "manifold",
+      geometry,
+      camera,
+      helpers,
+      [],
+      null,
+      [],
+      1,
+    );
+    if (rendered) {
+      return;
+    }
+  }
+
+  // CPU Canvas2D fallback for non-WebGL / headless test environments.
+  const pts = geometry.points;
+  const amps = geometry.manifold?.amplitudes;
+  const density = state.visualDensity ?? 1;
+  const hopLimit =
+    density >= 128
+      ? 0.22
+      : density >= 32
+        ? 0.28
+        : density >= 8
+          ? 0.42
+          : density >= 4
+            ? 0.55
+            : 0.72;
+  const projected = pts.map((p) =>
+    projectPoint3D(p, camera, state.width, state.height),
+  );
+
+  ctx.save();
+  ctx.lineWidth = density >= 8 ? 0.75 : 0.95;
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    if (state.isDual && i === state.beats.length - 1) {
+      continue;
+    }
+    const ampA = amps ? (amps[i] ?? 1) : 1;
+    const ampB = amps ? (amps[i + 1] ?? 1) : 1;
+    if (ampA < 0.012 && ampB < 0.012) continue;
+    const pFrom = projected[i];
+    const pTo = projected[i + 1];
+    if (pFrom.behindCamera || pTo.behindCamera) continue;
+    const hop = Math.hypot(
+      pts[i + 1].x - pts[i].x,
+      pts[i + 1].y - pts[i].y,
+      pts[i + 1].z - pts[i].z,
+    );
+    if (hop > hopLimit) continue;
+    const depth = (pFrom.depthNorm + pTo.depthNorm) * 0.5;
+    const alpha =
+      (0.14 + 0.4 * Math.pow(depth, 1.3)) *
+      (density >= 32 ? 0.34 : density >= 8 ? 0.6 : 0.9) *
+      ((ampA + ampB) * 0.5);
+    ctx.strokeStyle = helpers.resolveModeBeatColor(
+      i,
+      alpha,
+      "rgba(120, 210, 255, 0.25)",
+    );
+    ctx.beginPath();
+    ctx.moveTo(pFrom.x, pFrom.y);
+    ctx.lineTo(pTo.x, pTo.y);
+    ctx.stroke();
+  }
+
+  const radiusScale =
+    density >= 128
+      ? 0.22
+      : density >= 64
+        ? 0.28
+        : density >= 32
+          ? 0.35
+          : density >= 16
+            ? 0.44
+            : density >= 8
+              ? 0.56
+              : density >= 4
+                ? 0.68
+                : density === 2
+                  ? 0.84
+                  : 1;
+  for (let i = 0; i < pts.length; i += 1) {
+    const p = projected[i];
+    if (p.behindCamera) continue;
+    const amp = amps ? (amps[i] ?? 1) : 1;
+    if (amp < 0.012) continue;
+    const alpha = clamp(0.28 + 0.72 * Math.pow(p.depthNorm, 1.3), 0.22, 0.96) * amp;
+    const r = clamp((1.4 + p.depthNorm * 2.2) * radiusScale, 0.55, 3.4);
+    ctx.fillStyle = helpers.resolveModeBeatColor(
+      i,
+      alpha,
+      "rgba(130, 215, 255, 0.5)",
+    );
+    if (r <= 1.2 && typeof ctx.fillRect === "function") {
+      ctx.fillRect(p.x - r, p.y - r, r * 2, r * 2);
+    } else {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Draws multi-voice glowing 3D comet ribbons, harmonic convergence tethers, and head orbs
+ * on the Autocanonizer 3D Manifold overlay using sparse projection (~40–280 points).
+ */
+function drawAutocanonizerManifoldOverlay(
+  ctx: CanvasRenderingContext2D,
+  state: AutocanonizerRenderState,
+): void {
+  if (state.currentIndex < 0 || state.beats.length === 0) {
+    return;
+  }
+  if (state.width <= 0 || state.height <= 0) {
+    return;
+  }
+
+  const { combined } = resolveCombinedAcousticBeats(state);
+  const geometry = computeViz3DGeometry("manifold", combined);
+  const pts = geometry.points;
+  const amps = geometry.manifold?.amplitudes;
+  const camera = state.camera3D ?? getDefaultCamera3D("manifold");
+  const density = state.visualDensity ?? 1;
+  const maxTrailPoints = resolveVisualTrailLength(density);
+  const minDim = Math.min(state.width, state.height);
+
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  const activeHeads: Array<{
+    voice: AutocanonizerVoiceDescriptor;
+    x: number;
+    y: number;
+    depthNorm: number;
+    amp: number;
+    pt3: { x: number; y: number; z: number };
+  }> = [];
+
+  const orderedVoices = [...state.voices].sort((a, b) =>
+    a.isMain === b.isMain ? 0 : a.isMain ? 1 : -1,
+  );
+
+  for (const voice of orderedVoices) {
+    const trail = collectVoiceTrailIndices(voice, state, maxTrailPoints);
+    if (trail.length > 1) {
+      for (let k = 0; k < trail.length - 1; k += 1) {
+        const fromIdx = trail[k];
+        const toIdx = trail[k + 1];
+        const from3 = pts[fromIdx];
+        const to3 = pts[toIdx];
+        if (!from3 || !to3) continue;
+        const fromProj = projectPoint3D(from3, camera, state.width, state.height);
+        const toProj = projectPoint3D(to3, camera, state.width, state.height);
+        if (fromProj.behindCamera || toProj.behindCamera) continue;
+
+        const t = (k + 1) / Math.max(1, trail.length - 1);
+        const isJump = Math.abs(toIdx - fromIdx) > density * 2;
+        const depthAvg = (fromProj.depthNorm + toProj.depthNorm) * 0.5;
+        const segAmp = amps
+          ? ((amps[fromIdx] ?? 1) + (amps[toIdx] ?? 1)) * 0.5
+          : 1;
+        const ampMod = 0.3 + 0.7 * segAmp;
+        const baseAlpha =
+          (0.14 + 0.78 * Math.pow(t, 1.35)) * (0.45 + 0.55 * depthAvg) * ampMod;
+
+        // Soft outer glow pass in the voice's signature color.
+        ctx.strokeStyle = colorWithAlpha(
+          voice.color,
+          baseAlpha * (isJump ? 0.28 : 0.44),
+        );
+        ctx.lineWidth = (isJump ? 1.8 : 3.2) + t * (isJump ? 2.0 : 4.2);
+        ctx.beginPath();
+        ctx.moveTo(fromProj.x, fromProj.y);
+        ctx.lineTo(toProj.x, toProj.y);
+        ctx.stroke();
+
+        // Bright inner filament core.
+        ctx.strokeStyle = colorWithAlpha(
+          voice.color,
+          clamp(baseAlpha * (isJump ? 0.78 : 1.0), 0, 1),
+        );
+        ctx.lineWidth = 1.0 + t * (isJump ? 1.1 : 2.1);
+        ctx.beginPath();
+        ctx.moveTo(fromProj.x, fromProj.y);
+        ctx.lineTo(toProj.x, toProj.y);
+        ctx.stroke();
+      }
+    }
+
+    if (voice.activeBeatIndex !== null) {
+      const headIdx = resolveCombinedVoiceBeatIndex(
+        voice,
+        voice.activeBeatIndex,
+        state,
+      );
+      const pt3 = headIdx >= 0 ? pts[headIdx] : undefined;
+      if (pt3) {
+        const proj = projectPoint3D(pt3, camera, state.width, state.height);
+        if (!proj.behindCamera) {
+          activeHeads.push({
+            voice,
+            x: proj.x,
+            y: proj.y,
+            depthNorm: proj.depthNorm,
+            amp: amps ? (amps[headIdx] ?? 1) : 1,
+            pt3,
+          });
+        }
+      }
+    }
+  }
+
+  // Draw 3D harmonic convergence tethers from Main to each active canon voice.
+  const mainHead = activeHeads.find((h) => h.voice.isMain);
+  if (mainHead) {
+    for (const head of activeHeads) {
+      if (head === mainHead) continue;
+      const dist3 = Math.hypot(
+        head.pt3.x - mainHead.pt3.x,
+        head.pt3.y - mainHead.pt3.y,
+        head.pt3.z - mainHead.pt3.z,
+      );
+      const closeness = clamp(1 - dist3 / 1.15, 0, 1);
+      ctx.strokeStyle =
+        closeness > 0.6
+          ? `rgba(255, 255, 255, ${(0.28 + closeness * 0.44).toFixed(3)})`
+          : colorWithAlpha(head.voice.color, 0.24 + closeness * 0.36);
+      ctx.lineWidth = 1.1 + closeness * 1.5;
+      ctx.beginPath();
+      ctx.moveTo(mainHead.x, mainHead.y);
+      ctx.lineTo(head.x, head.y);
+      ctx.stroke();
+    }
+  }
+
+  // Draw depth-scaled glowing comet head orbs + rings per active voice.
+  for (const head of activeHeads) {
+    const headAlphaMod = 0.35 + 0.65 * head.amp;
+    const baseR = head.voice.isMain ? 5.6 : 4.5;
+    const headRadius = baseR + head.depthNorm * 4.2;
+    if (typeof ctx.createRadialGradient === "function" && minDim > 0) {
+      const grad = ctx.createRadialGradient(
+        head.x,
+        head.y,
+        1,
+        head.x,
+        head.y,
+        headRadius * 2.2,
+      );
+      grad.addColorStop(
+        0,
+        `rgba(255, 255, 255, ${(0.96 * headAlphaMod).toFixed(3)})`,
+      );
+      grad.addColorStop(0.45, colorWithAlpha(head.voice.color, 0.88 * headAlphaMod));
+      grad.addColorStop(1, colorWithAlpha(head.voice.color, 0));
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(head.x, head.y, headRadius * 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = colorWithAlpha(head.voice.color, 0.95 * headAlphaMod);
+    ctx.lineWidth = head.voice.isMain ? 1.8 : 1.5;
+    ctx.beginPath();
+    ctx.arc(head.x, head.y, headRadius + 3.0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Click-to-seek hit-testing for Autocanonizer 3D Manifold: picks the nearest projected main beat.
+ */
+function hitTestAutocanonizerManifold(
+  wx: number,
+  wy: number,
+  state: AutocanonizerRenderState,
+): number | null {
+  if (state.beats.length === 0 || state.width <= 0 || state.height <= 0) {
+    return null;
+  }
+  const { combined } = resolveCombinedAcousticBeats(state);
+  const geometry = computeViz3DGeometry("manifold", combined);
+  const camera = state.camera3D ?? getDefaultCamera3D("manifold");
+  const mainCount = state.beats.length;
+  const step = mainCount > 2500 ? Math.ceil(mainCount / 2500) : 1;
+  let bestIdx = -1;
+  let bestDistSq = 24 * 24;
+  for (let i = 0; i < mainCount; i += step) {
+    const pt = geometry.points[i];
+    if (!pt) continue;
+    const proj = projectPoint3D(pt, camera, state.width, state.height);
+    if (proj.behindCamera) continue;
+    const dx = proj.x - wx;
+    const dy = proj.y - wy;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestIdx = i;
+    }
+  }
+  return bestIdx >= 0 ? bestIdx : null;
+}
+
+// ============================================================================
 // Dispatcher API used by AutocanonizerViz
 // ============================================================================
 
 /**
- * Renders the static base canvas layer for non-Classic Autocanonizer styles (1..8).
+ * Renders the static base canvas layer for non-Classic Autocanonizer styles (1..10).
  */
 export function drawAutocanonizerCustomBase(
   vizIndex: number,
@@ -3536,13 +4450,19 @@ export function drawAutocanonizerCustomBase(
     case 8:
       drawPianoRollBase(ctx, state);
       break;
+    case 9:
+      drawAutocanonizerSoundscapeBase(ctx, state);
+      break;
+    case 10:
+      drawAutocanonizerManifoldBase(ctx, state);
+      break;
     default:
       break;
   }
 }
 
 /**
- * Renders the dynamic overlay canvas layer for non-Classic Autocanonizer styles (1..8).
+ * Renders the dynamic overlay canvas layer for non-Classic Autocanonizer styles (1..10).
  */
 export function drawAutocanonizerCustomOverlay(
   vizIndex: number,
@@ -3573,6 +4493,12 @@ export function drawAutocanonizerCustomOverlay(
       break;
     case 8:
       drawPianoRollOverlay(ctx, state);
+      break;
+    case 9:
+      drawAutocanonizerSoundscapeOverlay(ctx, state);
+      break;
+    case 10:
+      drawAutocanonizerManifoldOverlay(ctx, state);
       break;
     default:
       break;
@@ -3606,6 +4532,10 @@ export function hitTestAutocanonizerCustomViz(
       return hitTestStereoSoundstage(wx, wy, state);
     case 8:
       return hitTestPianoRoll(wx, wy, state);
+    case 9:
+      return hitTestAutocanonizerSoundscape(wx, wy, state);
+    case 10:
+      return hitTestAutocanonizerManifold(wx, wy, state);
     default:
       return null;
   }

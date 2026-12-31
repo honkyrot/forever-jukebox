@@ -1,14 +1,24 @@
 import {
   AUTOCANONIZER_VISUALIZATION_LABELS,
   DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX,
+  isThreeDAutocanonizerVisualization,
 } from "../constants/visualization";
 import type { QuantumBase, VisualSubbeats } from "../engine/types";
 import {
   normalizeVisualDensity,
   readStoredVisualPreferences,
+  type ThreeDCameraMode,
   type VisualDensity,
+  type VisualEffectMode,
   type VisualPreferences,
 } from "../viz/JukeboxViz";
+import {
+  computeFollowTarget3D,
+  computeViz3DGeometry,
+  getDefaultCamera3D,
+  type Camera3D,
+} from "../viz/viz3dLayouts";
+import { createWebGL3DLayer, type WebGL3DLayer } from "../viz/viz3dWebGL";
 import { expandCanonizerBeats } from "./autocanonizerVisualDensity";
 import {
   type AutocanonizerRenderState,
@@ -17,6 +27,7 @@ import {
   drawAutocanonizerCustomBase,
   drawAutocanonizerCustomOverlay,
   hitTestAutocanonizerCustomViz,
+  resolveCombinedAutocanonizerBeats,
 } from "./autocanonizerRenderers";
 
 const DRAG_PAN_THRESHOLD_PX = 5;
@@ -170,6 +181,20 @@ export class AutocanonizerViz {
   private readonly overlayCanvas: HTMLCanvasElement;
   private readonly baseCtx: CanvasRenderingContext2D;
   private readonly overlayCtx: CanvasRenderingContext2D;
+  private webgl3D: WebGL3DLayer | null = null;
+  private camera3D: Camera3D = getDefaultCamera3D("manifold");
+  private threeDCameraMode: ThreeDCameraMode =
+    readStoredVisualPreferences().threeDCameraMode ?? "orbit";
+  private threeDCameraZoom =
+    readStoredVisualPreferences().threeDCameraZoom ?? 1;
+  private visualEffectMode: VisualEffectMode =
+    readStoredVisualPreferences().visualEffectMode ?? "0";
+  private useSquareBeats = Boolean(
+    readStoredVisualPreferences().useSquareBeats,
+  );
+  private camera3DRafId: number | null = null;
+  private orbit3DRafId: number | null = null;
+  private orbit3DLastMs = 0;
   private rawBeats: CanonizerBeat[] = [];
   private beats: CanonizerBeat[] = [];
   private sections: CanonizerSections = [];
@@ -296,8 +321,17 @@ export class AutocanonizerViz {
     }
     this.baseCtx = baseCtx;
     this.overlayCtx = overlayCtx;
+    this.webgl3D = createWebGL3DLayer();
     this.applyCanvasStyles();
-    this.container.append(this.baseCanvas, this.overlayCanvas);
+    if (this.webgl3D) {
+      this.container.append(
+        this.baseCanvas,
+        this.webgl3D.canvas,
+        this.overlayCanvas,
+      );
+    } else {
+      this.container.append(this.baseCanvas, this.overlayCanvas);
+    }
     this.resizeNow();
     this.overlayCanvas.addEventListener("click", this.handleClick);
     this.overlayCanvas.addEventListener("wheel", this.handleWheel, {
@@ -330,9 +364,159 @@ export class AutocanonizerViz {
     return this.activeVizIndex;
   }
 
+  private get isThreeDActive(): boolean {
+    return isThreeDAutocanonizerVisualization(this.activeVizIndex);
+  }
+
+  private get effectiveCamera3D(): Camera3D {
+    return {
+      ...this.camera3D,
+      zoom: this.camera3D.zoom * this.threeDCameraZoom,
+    };
+  }
+
+  private syncWebGLVisibility(): void {
+    if (!this.webgl3D) {
+      return;
+    }
+    const show = this.visible && this.isThreeDActive;
+    this.webgl3D.canvas.style.display = show ? "block" : "none";
+    if (!show) {
+      this.webgl3D.clear();
+    }
+  }
+
+  private cancelCamera3DRedraw(): void {
+    if (this.camera3DRafId !== null) {
+      if (
+        typeof window !== "undefined" &&
+        typeof window.cancelAnimationFrame === "function"
+      ) {
+        window.cancelAnimationFrame(this.camera3DRafId);
+      }
+      this.camera3DRafId = null;
+    }
+  }
+
+  private scheduleCamera3DRedraw(): void {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.requestAnimationFrame === "function"
+    ) {
+      if (this.camera3DRafId !== null) {
+        return;
+      }
+      this.camera3DRafId = window.requestAnimationFrame(() => {
+        this.camera3DRafId = null;
+        if (!this.visible || !this.isThreeDActive) {
+          return;
+        }
+        this.drawBase();
+        this.drawOverlay();
+      });
+      return;
+    }
+    this.drawBase();
+    this.drawOverlay();
+  }
+
+  private stopOrbit3DLoop(): void {
+    if (this.orbit3DRafId !== null) {
+      if (
+        typeof window !== "undefined" &&
+        typeof window.cancelAnimationFrame === "function"
+      ) {
+        window.cancelAnimationFrame(this.orbit3DRafId);
+      }
+      this.orbit3DRafId = null;
+    }
+    this.orbit3DLastMs = 0;
+  }
+
+  private syncOrbit3DLoop(): void {
+    const shouldRun =
+      this.visible &&
+      this.playing &&
+      this.isThreeDActive &&
+      this.beats.length > 0 &&
+      this.threeDCameraMode !== "still" &&
+      typeof window !== "undefined" &&
+      typeof window.requestAnimationFrame === "function";
+    if (!shouldRun) {
+      this.stopOrbit3DLoop();
+      return;
+    }
+    if (this.orbit3DRafId !== null) {
+      return;
+    }
+    this.orbit3DLastMs = performance.now();
+    const step = (now: number) => {
+      this.orbit3DRafId = null;
+      if (
+        !this.visible ||
+        !this.playing ||
+        !this.isThreeDActive ||
+        this.threeDCameraMode === "still" ||
+        !this.beats.length
+      ) {
+        return;
+      }
+      const dt = Math.min(0.05, Math.max(0.001, (now - this.orbit3DLastMs) / 1000));
+      this.orbit3DLastMs = now;
+      if (!this.panDrag) {
+        if (this.threeDCameraMode === "orbit") {
+          this.camera3D.yaw += dt * 0.24;
+        } else if (
+          this.threeDCameraMode === "follow" &&
+          this.currentIndex >= 0
+        ) {
+          // Reuse the WeakMap-cached combined beat list so dual-song Focus mode
+          // hits computeViz3DGeometry's cache instead of recomputing PCA every frame.
+          const { combined } = resolveCombinedAutocanonizerBeats(
+            this.beats,
+            this.otherBeats,
+            this.isDualMode(),
+          );
+          const geom = computeViz3DGeometry("manifold", combined);
+          const pt3 = geom.points[this.currentIndex];
+          if (pt3) {
+            const targetPose = computeFollowTarget3D(
+              "manifold",
+              pt3,
+              this.camera3D.yaw,
+              geom,
+              this.currentIndex,
+            );
+            const lerp = 1 - Math.exp(-dt * 4.5);
+            const dyaw = Math.atan2(
+              Math.sin(targetPose.yaw - this.camera3D.yaw),
+              Math.cos(targetPose.yaw - this.camera3D.yaw),
+            );
+            this.camera3D.yaw += dyaw * lerp;
+            this.camera3D.pitch +=
+              (targetPose.pitch - this.camera3D.pitch) * lerp;
+            const curT = this.camera3D.target ?? { x: 0, y: 0, z: 0 };
+            this.camera3D.target = {
+              x: curT.x + (targetPose.target.x - curT.x) * lerp,
+              y: curT.y + (targetPose.target.y - curT.y) * lerp,
+              z: curT.z + (targetPose.target.z - curT.z) * lerp,
+            };
+            if (targetPose.zoom !== undefined) {
+              this.camera3D.zoom += (targetPose.zoom - this.camera3D.zoom) * lerp;
+            }
+          }
+        }
+        this.drawBase();
+        this.drawOverlay();
+      }
+      this.orbit3DRafId = window.requestAnimationFrame(step);
+    };
+    this.orbit3DRafId = window.requestAnimationFrame(step);
+  }
+
   /**
-   * Switches the active Autocanonizer visualization style, resets the 2D
-   * viewport transform, and redraws both canvas layers.
+   * Switches the active Autocanonizer visualization style, resets the viewport
+   * or 3D camera, and redraws all canvas layers.
    */
   setActiveVizIndex(index: number): void {
     if (
@@ -349,11 +533,16 @@ export class AutocanonizerViz {
     this.viewZoom = 1;
     this.viewPanX = 0;
     this.viewPanY = 0;
+    this.camera3D = getDefaultCamera3D("manifold");
     this.panDrag = null;
     this.overlayCanvas.style.cursor = "";
+    this.cancelCamera3DRedraw();
+    this.clearCanvas(this.baseCtx);
+    this.syncWebGLVisibility();
     this.syncViewportDirty();
     this.drawBase();
     this.drawOverlay();
+    this.syncOrbit3DLoop();
   }
 
   /**
@@ -419,6 +608,40 @@ export class AutocanonizerViz {
     if (prefs.lock2DViewport !== undefined) {
       this.setLock2DViewport(prefs.lock2DViewport);
     }
+    let visualStyleChanged = false;
+    if (
+      prefs.visualEffectMode !== undefined &&
+      prefs.visualEffectMode !== this.visualEffectMode
+    ) {
+      this.visualEffectMode = prefs.visualEffectMode;
+      visualStyleChanged = true;
+    }
+    if (
+      prefs.useSquareBeats !== undefined &&
+      Boolean(prefs.useSquareBeats) !== this.useSquareBeats
+    ) {
+      this.useSquareBeats = Boolean(prefs.useSquareBeats);
+      visualStyleChanged = true;
+    }
+    if (
+      prefs.threeDCameraMode !== undefined &&
+      prefs.threeDCameraMode !== this.threeDCameraMode
+    ) {
+      this.threeDCameraMode = prefs.threeDCameraMode;
+      if (this.threeDCameraMode !== "follow") {
+        this.camera3D.target = { x: 0, y: 0, z: 0 };
+      }
+      this.syncOrbit3DLoop();
+      visualStyleChanged = true;
+    }
+    if (
+      typeof prefs.threeDCameraZoom === "number" &&
+      Number.isFinite(prefs.threeDCameraZoom) &&
+      Math.abs(prefs.threeDCameraZoom - this.threeDCameraZoom) > 1e-4
+    ) {
+      this.threeDCameraZoom = Math.max(0.5, Math.min(3.2, prefs.threeDCameraZoom));
+      visualStyleChanged = true;
+    }
     const nextDensity =
       prefs.visualDensity !== undefined
         ? normalizeVisualDensity(prefs.visualDensity)
@@ -458,22 +681,27 @@ export class AutocanonizerViz {
       this.drawBase();
       this.drawOverlay();
       this.scheduleSubBeatSnap();
-    } else if (subSnapChanged) {
-      this.cancelSubBeatSnap();
-      if (this.rawCurrentIndex >= 0 && this.beats.length > 0) {
-        if (!this.subBeatSnap || this.visualDensity <= 1) {
-          this.currentSubStep = 0;
-          this.currentIndex = this.toVisualIndex(this.rawCurrentIndex, 0);
+    } else if (subSnapChanged || visualStyleChanged) {
+      if (subSnapChanged) {
+        this.cancelSubBeatSnap();
+        if (this.rawCurrentIndex >= 0 && this.beats.length > 0) {
+          if (!this.subBeatSnap || this.visualDensity <= 1) {
+            this.currentSubStep = 0;
+            this.currentIndex = this.toVisualIndex(this.rawCurrentIndex, 0);
+          }
+          this.scheduleSubBeatSnap();
         }
-        this.drawOverlay();
-        this.scheduleSubBeatSnap();
       }
+      if (visualStyleChanged && this.beats.length > 0) {
+        this.drawBase();
+      }
+      this.drawOverlay();
     }
   }
 
   /**
    * Notifies the visualization whether Autocanonizer playback is currently running
-   * so discrete sub-beat snap timers only tick during active playback.
+   * so discrete sub-beat snap timers and 3D camera orbit only tick during active playback.
    */
   setPlaying(playing: boolean): void {
     this.playing = Boolean(playing);
@@ -482,6 +710,7 @@ export class AutocanonizerViz {
     } else {
       this.scheduleSubBeatSnap();
     }
+    this.syncOrbit3DLoop();
   }
 
   private toVisualIndex(rawIndex: number, subStep = 0): number {
@@ -578,12 +807,13 @@ export class AutocanonizerViz {
   }
 
   /**
-   * Resets 2D viewport zoom and pan back to the default framing.
+   * Resets 2D viewport zoom/pan or 3D camera orbit back to default framing.
    */
   resetViewport(): void {
     this.viewZoom = 1;
     this.viewPanX = 0;
     this.viewPanY = 0;
+    this.camera3D = getDefaultCamera3D("manifold");
     this.panDrag = null;
     this.overlayCanvas.style.cursor = "";
     this.drawBase();
@@ -603,12 +833,16 @@ export class AutocanonizerViz {
     const display = visible ? "block" : "none";
     this.baseCanvas.style.display = display;
     this.overlayCanvas.style.display = display;
+    this.syncWebGLVisibility();
     if (visible) {
       this.drawBase();
       this.drawOverlay();
       this.scheduleSubBeatSnap();
+      this.syncOrbit3DLoop();
     } else {
       this.cancelSubBeatSnap();
+      this.cancelCamera3DRedraw();
+      this.stopOrbit3DLoop();
     }
   }
 
@@ -662,8 +896,10 @@ export class AutocanonizerViz {
     this.goldAnimEndedAt = null;
     this.pinkAnimEndedAt = null;
     this.computeLayout();
+    this.syncWebGLVisibility();
     this.drawBase();
     this.drawOverlay();
+    this.syncOrbit3DLoop();
   }
 
   /**
@@ -721,8 +957,10 @@ export class AutocanonizerViz {
     this.goldAnimEndedAt = null;
     this.pinkAnimEndedAt = null;
     this.computeLayout();
+    this.syncWebGLVisibility();
     this.drawBase();
     this.drawOverlay();
+    this.syncOrbit3DLoop();
   }
 
   reset() {
@@ -767,6 +1005,12 @@ export class AutocanonizerViz {
     this.baseCanvas.style.height = `${rect.height}px`;
     this.overlayCanvas.style.width = `${rect.width}px`;
     this.overlayCanvas.style.height = `${rect.height}px`;
+    if (this.webgl3D) {
+      this.webgl3D.canvas.width = Math.max(1, Math.round(rect.width * dpr));
+      this.webgl3D.canvas.height = Math.max(1, Math.round(rect.height * dpr));
+      this.webgl3D.canvas.style.width = `${rect.width}px`;
+      this.webgl3D.canvas.style.height = `${rect.height}px`;
+    }
     this.baseCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.computeLayout();
@@ -776,6 +1020,8 @@ export class AutocanonizerViz {
 
   destroy() {
     this.cancelSubBeatSnap();
+    this.cancelCamera3DRedraw();
+    this.stopOrbit3DLoop();
     this.overlayCanvas.removeEventListener("click", this.handleClick);
     this.overlayCanvas.removeEventListener("wheel", this.handleWheel);
     this.overlayCanvas.removeEventListener(
@@ -796,6 +1042,11 @@ export class AutocanonizerViz {
       this.handlePointerLeave,
     );
     this.baseCanvas.remove();
+    if (this.webgl3D) {
+      this.webgl3D.dispose();
+      this.webgl3D.canvas.remove();
+      this.webgl3D = null;
+    }
     this.overlayCanvas.remove();
     this.rawBeats = [];
     this.beats = [];
@@ -831,6 +1082,12 @@ export class AutocanonizerViz {
   private applyCanvasStyles() {
     this.baseCanvas.style.position = "absolute";
     this.baseCanvas.style.inset = "0";
+    if (this.webgl3D) {
+      this.webgl3D.canvas.style.position = "absolute";
+      this.webgl3D.canvas.style.inset = "0";
+      this.webgl3D.canvas.style.pointerEvents = "none";
+      this.webgl3D.canvas.style.display = "none";
+    }
     this.overlayCanvas.style.position = "absolute";
     this.overlayCanvas.style.inset = "0";
   }
@@ -1259,13 +1516,28 @@ export class AutocanonizerViz {
       topPad,
       vPad,
     } = this.layoutMetrics;
+    if (this.isThreeDActive && this.webgl3D) {
+      if (!this.beats.length || !this.trackDuration) {
+        this.webgl3D.clear();
+        return;
+      }
+      // Keep baseCanvas idle during 180Hz WebGL 3D renders.
+      drawAutocanonizerCustomBase(
+        this.activeVizIndex,
+        this.baseCtx,
+        this.buildRenderState(),
+      );
+      return;
+    }
     this.baseCtx.clearRect(0, 0, width, fullHeight);
     if (!this.beats.length || !this.trackDuration) {
       return;
     }
     if (this.activeVizIndex !== 0) {
       this.baseCtx.save();
-      this.applyViewportTransform(this.baseCtx);
+      if (!this.isThreeDActive) {
+        this.applyViewportTransform(this.baseCtx);
+      }
       drawAutocanonizerCustomBase(
         this.activeVizIndex,
         this.baseCtx,
@@ -1490,7 +1762,9 @@ export class AutocanonizerViz {
         return;
       }
       this.overlayCtx.save();
-      this.applyViewportTransform(this.overlayCtx);
+      if (!this.isThreeDActive) {
+        this.applyViewportTransform(this.overlayCtx);
+      }
       drawAutocanonizerCustomOverlay(
         this.activeVizIndex,
         this.overlayCtx,
@@ -2537,6 +2811,19 @@ export class AutocanonizerViz {
   }
 
   private get hasViewportTransform(): boolean {
+    if (this.isThreeDActive) {
+      const def = getDefaultCamera3D("manifold");
+      const tgt = this.camera3D.target;
+      return (
+        Math.abs(this.camera3D.yaw - def.yaw) > 1e-3 ||
+        Math.abs(this.camera3D.pitch - def.pitch) > 1e-3 ||
+        Math.abs(this.camera3D.zoom - def.zoom) > 1e-3 ||
+        (tgt !== undefined &&
+          (Math.abs(tgt.x) > 1e-3 ||
+            Math.abs(tgt.y) > 1e-3 ||
+            Math.abs(tgt.z) > 1e-3))
+      );
+    }
     return (
       Math.abs(this.viewZoom - 1) > 1e-3 ||
       Math.abs(this.viewPanX) > 0.5 ||
@@ -2546,6 +2833,7 @@ export class AutocanonizerViz {
 
   private applyViewportTransform(ctx: CanvasRenderingContext2D): void {
     if (
+      !this.isThreeDActive &&
       this.hasViewportTransform &&
       typeof ctx.translate === "function" &&
       typeof ctx.scale === "function"
@@ -2556,7 +2844,7 @@ export class AutocanonizerViz {
   }
 
   private screenToWorld(sx: number, sy: number): { x: number; y: number } {
-    if (!this.hasViewportTransform) {
+    if (this.isThreeDActive || !this.hasViewportTransform) {
       return { x: sx, y: sy };
     }
     return {
@@ -2986,11 +3274,31 @@ export class AutocanonizerViz {
       inFinishOut: this.inFinishOut,
       width: this.layoutMetrics.width,
       height: this.layoutMetrics.fullHeight,
+      visualDensity: this.visualDensity,
+      visualEffectMode: this.visualEffectMode,
+      useSquareBeats: this.useSquareBeats,
+      camera3D: this.effectiveCamera3D,
+      webgl3D: this.isThreeDActive ? this.webgl3D : null,
     };
   }
 
   private readonly handleWheel = (event: WheelEvent) => {
-    if (!this.visible || !this.beats.length || this.lock2DViewport) {
+    if (!this.visible || !this.beats.length) {
+      return;
+    }
+    if (this.isThreeDActive) {
+      event.preventDefault();
+      const clampedDelta = Math.max(-120, Math.min(120, event.deltaY));
+      const factor = Math.exp(-clampedDelta * 0.0018);
+      this.camera3D.zoom = Math.max(
+        0.45,
+        Math.min(4.0, this.camera3D.zoom * factor),
+      );
+      this.syncViewportDirty();
+      this.scheduleCamera3DRedraw();
+      return;
+    }
+    if (this.lock2DViewport) {
       return;
     }
     event.preventDefault();
@@ -3017,18 +3325,19 @@ export class AutocanonizerViz {
   };
 
   private readonly handlePointerDown = (event: PointerEvent) => {
-    if (
-      !this.visible ||
-      !this.beats.length ||
-      this.lock2DViewport ||
-      this.panDrag
-    ) {
+    if (!this.visible || !this.beats.length || this.panDrag) {
+      return;
+    }
+    if (!this.isThreeDActive && this.lock2DViewport) {
       return;
     }
     if (event.button !== undefined && event.button !== 0) {
       return;
     }
-    const pos = this.screenPointerPosition(event);
+    // Use raw client coordinates during 3D orbit so 180Hz dragging avoids layout reflows.
+    const pos = this.isThreeDActive
+      ? { x: event.clientX, y: event.clientY }
+      : this.screenPointerPosition(event);
     this.panDrag = {
       pointerId: event.pointerId,
       startX: pos.x,
@@ -3042,13 +3351,15 @@ export class AutocanonizerViz {
   private readonly handlePointerMove = (event: PointerEvent) => {
     if (
       !this.visible ||
-      this.lock2DViewport ||
+      (!this.isThreeDActive && this.lock2DViewport) ||
       !this.panDrag ||
       event.pointerId !== this.panDrag.pointerId
     ) {
       return;
     }
-    const pos = this.screenPointerPosition(event);
+    const pos = this.isThreeDActive
+      ? { x: event.clientX, y: event.clientY }
+      : this.screenPointerPosition(event);
     const dx = pos.x - this.panDrag.lastX;
     const dy = pos.y - this.panDrag.lastY;
     this.panDrag.lastX = pos.x;
@@ -3069,11 +3380,21 @@ export class AutocanonizerViz {
       }
     }
     if (this.panDrag.moved) {
-      this.viewPanX += dx;
-      this.viewPanY += dy;
-      this.drawBase();
-      this.drawOverlay();
-      this.syncViewportDirty();
+      if (this.isThreeDActive) {
+        this.camera3D.yaw += dx * 0.0085;
+        this.camera3D.pitch = Math.max(
+          -1.32,
+          Math.min(1.32, this.camera3D.pitch + dy * 0.007),
+        );
+        this.syncViewportDirty();
+        this.scheduleCamera3DRedraw();
+      } else {
+        this.viewPanX += dx;
+        this.viewPanY += dy;
+        this.drawBase();
+        this.drawOverlay();
+        this.syncViewportDirty();
+      }
     }
   };
 
