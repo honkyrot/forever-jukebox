@@ -7,6 +7,7 @@ import {
   formatErrorForDisplay,
   inferSourceProviderFromUrl,
 } from "./errorDisplay";
+import { favoriteTuningParams } from "./favorites";
 import type { PlaylistTrack } from "./playlist";
 import { setLoadingStep, showToast } from "./ui";
 import { analysisStep } from "./job-progress";
@@ -172,7 +173,6 @@ export async function uploadAudioFile(
     useAppStore.setState({ lastJobId: response.id });
     useAppStore.setState({ pendingAutoFavoriteId: response.id });
     useAppStore.setState({ lastTrackId: response.id });
-    useAppStore.setState({ lastSourceId: null });
     useAppStore.setState({ lastSourceProvider: "upload" });
     useAppStore.setState({ audioLoaded: false });
     useAppStore.setState({ analysisLoaded: false });
@@ -263,27 +263,25 @@ export async function uploadFromUrl(
     }
     const listenId = response.id;
     const playlistSourceType = normalizeUploadedSourceType(sourceProvider);
+    const tuningParams = favoriteTuningParams(useAppStore.getState().favorites, listenId);
     deps.onNormalTrackSelected?.({
       id: listenId,
       sourceType: playlistSourceType,
       title: i18n.t("common.untitled"),
       artist: "",
       duration: null,
-      tuningParams: null,
+      tuningParams,
     });
     resetForNewTrack(context);
+    useAppStore.setState({ tuningParams });
     useAppStore.setState({ lastTrackId: listenId });
     useAppStore.setState({ lastJobId: response.id });
-    useAppStore.setState({
-      lastSourceId:
-        typeof response.source_id === "string" ? response.source_id : null,
-    });
     useAppStore.setState({ lastSourceProvider: sourceProvider });
     useAppStore.setState({ pendingAutoFavoriteId: listenId });
     onAccepted?.();
     useAppStore.getState().navigateToTrackWithState(listenId, {
       replace: true,
-      tuningParams: null,
+      tuningParams,
     });
     useAppStore.getState().setActiveTab("play");
     setLoadingStep(context, analysisStep("fetch"));

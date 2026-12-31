@@ -1,20 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  fetchFavoritesSync,
-  updateFavoritesSync,
-  type AnalysisComplete,
-} from "./api";
+import { fetchFavoritesSync, updateFavoritesSync } from "./api";
 import type { AppContext } from "./context";
-import {
-  findCurrentFavorite,
-  saveFavorites,
-  type FavoriteTrack,
-} from "./favorites";
-import { loadTrackById, loadTrackByJobId, type PlaybackDeps } from "./playback";
+import type { FavoriteTrack } from "./favorites";
+import { loadTrackByJobId, type PlaybackDeps } from "./playback";
 import { setAppRuntime, setPlaybackDeps } from "./runtime";
 import { useAppStore } from "./store";
 import {
-  maybeAutoFavoriteUserSupplied,
   resetFavoritesActionsForTest,
   selectFavorite,
   toggleFavorite,
@@ -29,7 +20,6 @@ vi.mock("./ui", () => ({ showToast: vi.fn() }));
 vi.mock("./tuning", async (importActual) => ({
   ...(await importActual<typeof import("./tuning")>()),
   syncTuningParamsState: vi.fn(() => null),
-  writeTuningParamsToUrl: vi.fn(),
 }));
 vi.mock("./api", () => ({
   fetchFavoritesSync: vi.fn(async () => []),
@@ -37,7 +27,6 @@ vi.mock("./api", () => ({
   updateFavoritesSync: vi.fn(async () => ({})),
 }));
 vi.mock("./playback", () => ({
-  loadTrackById: vi.fn(async () => true),
   loadTrackByJobId: vi.fn(async () => true),
 }));
 vi.mock("./playback-ui", () => ({ setPlayMode: vi.fn() }));
@@ -112,7 +101,6 @@ function setupFavorites(favorites: FavoriteTrack[]) {
     favorites,
     lastTrackId: "a3f3c0dc73c6476c9db95c227f9206f2",
     lastJobId: "a3f3c0dc73c6476c9db95c227f9206f2",
-    lastSourceId: "abc123def45",
     lastSourceProvider: "youtube",
     trackTitle: "Song",
     trackArtist: "Artist",
@@ -153,40 +141,6 @@ describe("favorites actions", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
-  });
-
-  it("treats an older YouTube favorite as active and migrates it to the job id", () => {
-    setupFavorites([
-      {
-        uniqueSongId: "abc123def45",
-        sourceType: "youtube",
-        title: "Old Song",
-        artist: "Old Artist",
-        duration: null,
-      },
-    ]);
-    const response = {
-      status: "complete",
-      id: "a3f3c0dc73c6476c9db95c227f9206f2",
-      source_id: "abc123def45",
-      source_provider: "youtube",
-        result: {},
-    } as AnalysisComplete;
-
-    expect(
-      findCurrentFavorite(useAppStore.getState().favorites, {
-        lastTrackId: useAppStore.getState().lastTrackId,
-        lastJobId: useAppStore.getState().lastJobId,
-        lastSourceId: useAppStore.getState().lastSourceId,
-        lastSourceProvider: useAppStore.getState().lastSourceProvider,
-      }),
-    ).not.toBeNull();
-    maybeAutoFavoriteUserSupplied(response);
-
-    expect(useAppStore.getState().favorites).toHaveLength(1);
-    expect(useAppStore.getState().favorites[0].uniqueSongId).toBe(response.id);
-    expect(useAppStore.getState().favorites[0].sourceType).toBe("youtube");
-    expect(saveFavorites).toHaveBeenCalledWith(useAppStore.getState().favorites);
   });
 
   it("merges queued deltas instead of dropping them while a sync is in flight", async () => {
@@ -324,12 +278,11 @@ describe("favorites actions", () => {
   });
 
   it("updates a drifted favorite in place instead of removing it", async () => {
-    // Legacy source-id favorite: the update must keep the stored id.
-    const legacy = {
-      ...favorite("abc123def45"),
+    const tuned = {
+      ...favorite("a3f3c0dc73c6476c9db95c227f9206f2"),
       tuningParams: "thresh=30",
     };
-    setupFavorites([legacy]);
+    setupFavorites([tuned]);
     useAppStore.setState({
       analysisLoaded: true,
       playMode: "jukebox",
@@ -342,30 +295,48 @@ describe("favorites actions", () => {
 
     const favorites = useAppStore.getState().favorites;
     expect(favorites).toHaveLength(1);
-    expect(favorites[0].uniqueSongId).toBe("abc123def45");
+    expect(favorites[0].uniqueSongId).toBe(tuned.uniqueSongId);
     expect(favorites[0].tuningParams).toBe("thresh=45");
   });
 
-  it("keeps the saved tuning when only the play mode changed", async () => {
-    const tuned = {
-      ...favorite("a3f3c0dc73c6476c9db95c227f9206f2"),
-      tuningParams: "jb=1&thresh=45",
-    };
+  it("saves only the play mode outside jukebox", async () => {
+    const tuned = { ...favorite("a3f3c0dc73c6476c9db95c227f9206f2"), tuningParams: "jb=1" };
     setupFavorites([tuned]);
-    useAppStore.setState({
-      analysisLoaded: true,
-      playMode: "autocanonizer",
-      tuningParams: null,
-    });
+    useAppStore.setState({ analysisLoaded: true, playMode: "autocanonizer" });
 
     toggleFavorite();
     await flushMicrotasks();
 
-    const favorites = useAppStore.getState().favorites;
-    expect(favorites).toHaveLength(1);
-    expect(favorites[0].playMode).toBe("autocanonizer");
-    // The mode switch alone must not discard the jukebox tuning.
-    expect(favorites[0].tuningParams).toBe("jb=1&thresh=45");
+    expect(useAppStore.getState().favorites).toEqual([{ ...tuned, playMode: "autocanonizer" }]);
+  });
+
+  it("keeps a stored audio mode this device cannot play on a play mode change", async () => {
+    const tuningParams = "thresh=42&am=instrumental";
+    setupFavorites([
+      { ...favorite("a3f3c0dc73c6476c9db95c227f9206f2"), tuningParams, playMode: "autocanonizer" },
+    ]);
+    useAppStore.setState({ analysisLoaded: true, playMode: "jukebox" });
+    vi.mocked(syncTuningParamsState).mockReturnValueOnce("thresh=42");
+
+    toggleFavorite();
+    await flushMicrotasks();
+
+    expect(useAppStore.getState().favorites).toEqual([
+      expect.objectContaining({ playMode: undefined, tuningParams }),
+    ]);
+  });
+
+  it("saves the live tuning with a favorite added outside jukebox mode", async () => {
+    setupFavorites([]);
+    useAppStore.setState({ analysisLoaded: true, playMode: "wubmachine" });
+    vi.mocked(syncTuningParamsState).mockReturnValueOnce("jb=1");
+
+    toggleFavorite();
+    await flushMicrotasks();
+
+    expect(useAppStore.getState().favorites).toEqual([
+      expect.objectContaining({ playMode: "wubmachine", tuningParams: "jb=1" }),
+    ]);
   });
 
   it("still removes a favorite whose tuning matches", async () => {
@@ -409,16 +380,21 @@ describe("favorites actions", () => {
       expect(useAppStore.getState().favorites).toEqual([kept]);
     });
 
-    it("loads a source-id favorite without a missing-job prune", () => {
-      setupFavorites([favorite("wdSfFVe_L3s")]);
-      useAppStore.setState({ navigateToTabWithState: vi.fn() });
+    it("loads the tuning of an autocanonizer favorite", () => {
+      const tuned = {
+        ...favorite("a3f3c0dc73c6476c9db95c227f9206f2"),
+        tuningParams: "jb=1",
+        playMode: "autocanonizer" as const,
+      };
+      setupFavorites([tuned]);
+      useAppStore.setState({
+        navigateToTabWithState: vi.fn(),
+        playMode: "autocanonizer",
+      });
 
-      selectFavorite("wdSfFVe_L3s", "youtube");
+      selectFavorite(tuned.uniqueSongId, "youtube");
 
-      expect(loadTrackByJobId).not.toHaveBeenCalled();
-      expect(vi.mocked(loadTrackById).mock.calls[0][3]).not.toHaveProperty(
-        "onJobMissing",
-      );
+      expect(useAppStore.getState().tuningParams).toBe("jb=1");
     });
   });
 });

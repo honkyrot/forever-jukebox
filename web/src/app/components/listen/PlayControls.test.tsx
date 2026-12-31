@@ -10,7 +10,7 @@ const h = vi.hoisted(() => ({
   togglePlayback: vi.fn(),
   playlistPrevious: vi.fn(),
   playlistNext: vi.fn(),
-  setPlayMode: vi.fn(),
+  selectPlayMode: vi.fn(),
   setActiveVisualization: vi.fn(),
   setCanonizerFinish: vi.fn(),
   jukebox: { getCount: vi.fn(() => 6) },
@@ -25,7 +25,7 @@ vi.mock("../../playlist-actions", () => ({
   playlistNext: h.playlistNext,
 }));
 vi.mock("../../playback-ui", () => ({
-  setPlayMode: h.setPlayMode,
+  selectPlayMode: h.selectPlayMode,
   setActiveVisualization: h.setActiveVisualization,
   setCanonizerFinish: h.setCanonizerFinish,
 }));
@@ -180,7 +180,7 @@ describe("VizTop", () => {
       document.getElementById("play-mode-select")!,
       "autocanonizer",
     );
-    expect(h.setPlayMode).toHaveBeenCalledWith("autocanonizer");
+    expect(h.selectPlayMode).toHaveBeenCalledWith("autocanonizer");
   });
 
   it("persists the canonizer finish checkbox via the bridge", async () => {

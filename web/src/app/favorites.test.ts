@@ -3,6 +3,7 @@ import {
   addFavorite,
   configureMaxFavorites,
   favoriteDisplayArtist,
+  favoriteTuningParams,
   filterFavorites,
   isFavorite,
   loadFavorites,
@@ -31,6 +32,8 @@ function setLocalStorage() {
   return store;
 }
 
+const jobId = (digit: string) => digit.repeat(32);
+
 describe("favorites", () => {
   beforeEach(() => {
     setLocalStorage();
@@ -44,7 +47,7 @@ describe("favorites", () => {
   it("loads and saves favorites with sorting", () => {
     const items = [
       {
-        uniqueSongId: "2",
+        uniqueSongId: jobId("2"),
         title: "B",
         artist: "C",
         duration: 1,
@@ -52,7 +55,7 @@ describe("favorites", () => {
         tuningParams: "jb=1&d=2",
       },
       {
-        uniqueSongId: "1",
+        uniqueSongId: jobId("1"),
         title: "A",
         artist: "Z",
         duration: 2,
@@ -61,9 +64,21 @@ describe("favorites", () => {
     ];
     saveFavorites(items);
     const loaded = loadFavorites();
-    expect(loaded[0].uniqueSongId).toBe("1");
-    expect(loaded[1].uniqueSongId).toBe("2");
+    expect(loaded[0].uniqueSongId).toBe(jobId("1"));
+    expect(loaded[1].uniqueSongId).toBe(jobId("2"));
     expect(loaded[1].tuningParams).toBe("jb=1&d=2");
+  });
+
+  it("drops saved favorites without a job id", () => {
+    const saved = (uniqueSongId: string) => ({
+      uniqueSongId,
+      title: "Song",
+      artist: "",
+      duration: null,
+      sourceType: "youtube" as const,
+    });
+    saveFavorites([saved("abc123def45"), saved(jobId("1"))]);
+    expect(loadFavorites().map((item) => item.uniqueSongId)).toEqual([jobId("1")]);
   });
 
   it("enforces favorite limit and handles duplicates", () => {
@@ -91,21 +106,21 @@ describe("favorites", () => {
     configureMaxFavorites(2);
     const items = [
       {
-        uniqueSongId: "1",
+        uniqueSongId: jobId("1"),
         title: "A",
         artist: "Artist",
         duration: null,
         sourceType: "youtube" as const,
       },
       {
-        uniqueSongId: "2",
+        uniqueSongId: jobId("2"),
         title: "B",
         artist: "Artist",
         duration: null,
         sourceType: "youtube" as const,
       },
       {
-        uniqueSongId: "3",
+        uniqueSongId: jobId("3"),
         title: "C",
         artist: "Artist",
         duration: null,
@@ -117,7 +132,7 @@ describe("favorites", () => {
     expect(loadFavorites()).toHaveLength(2);
     expect(
       addFavorite(loadFavorites(), {
-        uniqueSongId: "4",
+        uniqueSongId: jobId("4"),
         title: "D",
         artist: "Artist",
         duration: null,
@@ -339,7 +354,7 @@ describe("favorites", () => {
   it("preserves tuning params from favorites", () => {
     const items = [
       {
-        uniqueSongId: "1",
+        uniqueSongId: jobId("1"),
         title: "A",
         artist: "B",
         duration: 1,
@@ -347,7 +362,7 @@ describe("favorites", () => {
         tuningParams: "ah=1",
       },
       {
-        uniqueSongId: "2",
+        uniqueSongId: jobId("2"),
         title: "B",
         artist: "C",
         duration: 1,
@@ -357,8 +372,23 @@ describe("favorites", () => {
     ];
     saveFavorites(items);
     const loaded = loadFavorites();
-    expect(loaded.find((item) => item.uniqueSongId === "1")?.tuningParams).toBe("ah=1");
-    expect(loaded.find((item) => item.uniqueSongId === "2")?.tuningParams).toBe("jb=1&ah=1&d=2,8");
+    expect(loaded.find((item) => item.uniqueSongId === jobId("1"))?.tuningParams).toBe("ah=1");
+    expect(loaded.find((item) => item.uniqueSongId === jobId("2"))?.tuningParams).toBe("jb=1&ah=1&d=2,8");
+  });
+
+  it("finds saved tuning by job id", () => {
+    const saved = (uniqueSongId: string, tuningParams: string | null) => ({
+      uniqueSongId,
+      title: "Song",
+      artist: "",
+      duration: null,
+      sourceType: "youtube" as const,
+      tuningParams,
+    });
+
+    expect(favoriteTuningParams([saved("job-1", "jb=1")], "job-1")).toBe("jb=1");
+    expect(favoriteTuningParams([saved("job-1", null)], "job-1")).toBeNull();
+    expect(favoriteTuningParams([saved("job-2", "jb=1")], "job-1")).toBeNull();
   });
 
   it("handles sync code normalization", () => {

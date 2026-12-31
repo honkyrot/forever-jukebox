@@ -63,14 +63,14 @@ ALLOWED_UPLOAD_EXTS = {".m4a", ".webm", ".mp3", ".wav", ".flac", ".ogg", ".aac",
 # Prefer stereo browser-decodable audio streams over Dolby AC-3 / E-AC-3, IAMF,
 # or DTS surround tracks that browsers reject during Web Audio decoding.
 BROWSER_PLAYABLE_AUDIO_FORMAT = (
-    "bestaudio[acodec!*=?ec-3][acodec!*=?ac-3][acodec!*=?eac3]"
-    "[acodec!*=?ac3][acodec!*=?iamf][acodec!*=?dts][audio_channels<=?2]"
+    "bestaudio[acodec!*=?ec-3][acodec!*=?ac-3][acodec!*=?ac3]"
+    "[acodec!*=?iamf][acodec!*=?dts][audio_channels<=?2]"
     "/bestaudio[acodec^=opus]"
     "/bestaudio[acodec^=mp4a]"
     "/bestaudio/best"
 )
 
-# Audio codecs reliably decoded by Web Audio across major browsers.
+# Codecs that Chrome, Firefox and Safari all decode, except inside AIFF (Safari only).
 BROWSER_PLAYABLE_AUDIO_CODECS = frozenset(
     {
         "aac",
@@ -78,9 +78,7 @@ BROWSER_PLAYABLE_AUDIO_CODECS = frozenset(
         "mp3",
         "opus",
         "pcm_f32le",
-        "pcm_s16be",
         "pcm_s16le",
-        "pcm_s24be",
         "pcm_s24le",
         "pcm_s32le",
         "pcm_u8",
@@ -284,9 +282,11 @@ def normalize_job_error(raw: str | None) -> str:
         return ERROR_DOWNLOAD_UNAVAILABLE
     if "live youtube videos are not supported" in lowered:
         return ERROR_YOUTUBE_LIVE
-    if "max_track_length" in lowered or "track exceeds max track length" in lowered:
-        return ERROR_TRACK_TOO_LONG
-    if "max track length for this server is" in lowered:
+    if (
+        "max_track_length" in lowered
+        or "track exceeds max track length" in lowered
+        or "max track length for this server is" in lowered
+    ):
         return ERROR_TRACK_TOO_LONG
     return ERROR_GENERIC
 
@@ -438,8 +438,8 @@ def probe_audio_duration_seconds(path: Path) -> float | None:
     return duration_s
 
 
-def probe_audio_codec(path: Path) -> str | None:
-    """Return the lowercase FFprobe codec name of the first audio stream, or None."""
+def probe_audio_format(path: Path) -> tuple[str | None, str | None]:
+    """Return FFprobe's container and codec names for the first audio stream."""
     try:
         result = subprocess.run(
             [
@@ -449,9 +449,9 @@ def probe_audio_codec(path: Path) -> str | None:
                 "-select_streams",
                 "a:0",
                 "-show_entries",
-                "stream=codec_name",
+                "stream=codec_name:format=format_name",
                 "-of",
-                "default=noprint_wrappers=1:nokey=1",
+                "default=noprint_wrappers=1",
                 str(path),
             ],
             capture_output=True,
@@ -459,27 +459,21 @@ def probe_audio_codec(path: Path) -> str | None:
             check=True,
         )
     except Exception:
-        return None
-    # Take the first non-empty line in case multiple entries are emitted.
-    for line in result.stdout.splitlines():
-        codec = line.strip().lower()
-        if codec:
-            return codec
-    return None
+        return None, None
+    fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    return fields.get("format_name"), fields.get("codec_name")
 
 
-def ensure_browser_playable_audio(path: Path) -> Path:
-    """Transcode unsupported audio codecs (e.g., AC-3/E-AC-3) to stereo AAC M4A.
+def is_browser_playable(container: str | None, codec: str | None) -> bool:
+    """False only for audio known not to decode; an unknown codec gets the benefit of the doubt."""
+    return codec is None or (container != "aiff" and codec in BROWSER_PLAYABLE_AUDIO_CODECS)
 
-    Leaves the file untouched when the codec is already browser-decodable or when
-    ffprobe cannot determine a codec (for example, stub bytes in unit tests).
-    """
-    codec = probe_audio_codec(path)
-    if codec is None or codec in BROWSER_PLAYABLE_AUDIO_CODECS:
-        return path
 
-    target_path = path.with_suffix(".m4a")
-    tmp_path = target_path.with_name(f"{target_path.stem}.transcode.tmp.m4a")
+def transcode_to_aac(path: Path) -> Path:
+    """Write a stereo AAC M4A next to path and return it, leaving the original untouched."""
+    tmp_path = path.with_name(f"{path.stem}.transcode.tmp.m4a")
+    # An ffmpeg orphaned by a killed process may still be writing to this name.
+    tmp_path.unlink(missing_ok=True)
     try:
         subprocess.run(
             [
@@ -504,19 +498,27 @@ def ensure_browser_playable_audio(path: Path) -> Path:
             text=True,
             check=True,
         )
-        # Atomically replace the target M4A and remove any replaced original extension.
-        tmp_path.replace(target_path)
-        if path.resolve() != target_path.resolve() and path.is_file():
-            path.unlink()
     except Exception as exc:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise RuntimeError(f"Audio transcoding failed for codec {codec}: {exc}") from exc
+        tmp_path.unlink(missing_ok=True)
+        raise RuntimeError(f"Audio transcoding failed: {exc}") from exc
+    logger.info("Transcoded %s to browser-playable AAC", path.name)
+    return tmp_path
 
-    logger.info("Transcoded %s from %s to browser-playable AAC (%s)", path.name, codec, target_path.name)
+
+def replace_with_transcode(path: Path, tmp_path: Path) -> Path:
+    """Swap a finished transcode in for path, whose extension may change to .m4a."""
+    target_path = path.with_suffix(".m4a")
+    tmp_path.replace(target_path)
+    if path != target_path:
+        path.unlink(missing_ok=True)
     return target_path
 
 
+def ensure_browser_playable_audio(path: Path) -> Path:
+    """Transcode audio that browsers can't decode (e.g., E-AC-3 or AIFF); returns the file to use."""
+    if is_browser_playable(*probe_audio_format(path)):
+        return path
+    return replace_with_transcode(path, transcode_to_aac(path))
 def probe_youtube_duration_seconds(youtube_id: str) -> float | None:
     return probe_source_duration_seconds(source_url_from_youtube_id(youtube_id))
 
@@ -541,16 +543,12 @@ def should_recycle_job(job) -> bool:
     if updated_at is not None and updated_at.tzinfo is None:
         updated_at = updated_at.replace(tzinfo=timezone.utc)
     log_path = STORAGE_ROOT / "logs" / f"{job.id}.log"
-    if log_path.exists():
-        if updated_at is None:
-            return True
-        try:
-            log_updated_at = datetime.fromtimestamp(log_path.stat().st_mtime, tz=timezone.utc)
-        except FileNotFoundError:
-            pass
-        else:
-            if log_updated_at >= updated_at:
-                return True
+    try:
+        log_updated_at = datetime.fromtimestamp(log_path.stat().st_mtime, tz=timezone.utc)
+    except FileNotFoundError:
+        log_updated_at = None
+    if log_updated_at is not None and (updated_at is None or log_updated_at >= updated_at):
+        return True
     if updated_at is None:
         return False
     age_s = (datetime.now(timezone.utc) - updated_at).total_seconds()

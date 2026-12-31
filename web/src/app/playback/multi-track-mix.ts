@@ -81,7 +81,7 @@ import {
 	updateTrackInfo,
 	updateVizVisibility,
 } from "./status-ui";
-import { delay, loadTrackById, loadTrackByJobId } from "./track-load";
+import { delay, loadQueuedTrack, loadTrackByJobId } from "./track-load";
 import { startAutocanonizerPlayback, stopPlayback } from "./transport";
 import { syncPredictedJumps } from "./branch-lookahead";
 
@@ -463,17 +463,10 @@ export async function disableMultiTrackMix(
 		return false;
 	}
 
-	if (activeTrack.sourceType === "upload" || isLikelyJobId(activeTrack.id)) {
-		return loadTrackByJobId(context, deps, activeTrack.id, {
-			playlistLoad: true,
-			selectedTrack: activeTrack,
-		});
+	if (activeTrack.queued) {
+		return loadQueuedTrack(context, deps, activeTrack);
 	}
-	const trackId =
-		activeTrack.sourceType === "youtube"
-			? activeTrack.id
-			: `${activeTrack.sourceType}:${activeTrack.id}`;
-	return loadTrackById(context, deps, trackId, {
+	return loadTrackByJobId(context, deps, activeTrack.id, {
 		playlistLoad: true,
 		selectedTrack: activeTrack,
 	});
@@ -1405,17 +1398,10 @@ export async function disableAutocanonizerMix(
 		return false;
 	}
 
-	if (activeTrack.sourceType === "upload" || isLikelyJobId(activeTrack.id)) {
-		return loadTrackByJobId(context, deps, activeTrack.id, {
-			playlistLoad: true,
-			selectedTrack: activeTrack,
-		});
+	if (activeTrack.queued) {
+		return loadQueuedTrack(context, deps, activeTrack);
 	}
-	const trackId =
-		activeTrack.sourceType === "youtube"
-			? activeTrack.id
-			: `${activeTrack.sourceType}:${activeTrack.id}`;
-	return loadTrackById(context, deps, trackId, {
+	return loadTrackByJobId(context, deps, activeTrack.id, {
 		playlistLoad: true,
 		selectedTrack: activeTrack,
 	});

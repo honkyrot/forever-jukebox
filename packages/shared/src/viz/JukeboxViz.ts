@@ -3898,7 +3898,7 @@ class CanvasViz {
       }
       return;
     }
-    if (!this.anchorDrag || event.pointerId !== this.anchorDrag.pointerId || !this.anchorEdit) {
+    if (event.pointerId !== this.anchorDrag?.pointerId || !this.anchorEdit) {
       return;
     }
     this.releaseAnchorPointer(event.pointerId);
@@ -3926,7 +3926,7 @@ class CanvasViz {
         this.startFollow2DAnimation();
       }
     }
-    if (this.anchorDrag && event.pointerId === this.anchorDrag.pointerId) {
+    if (event.pointerId === this.anchorDrag?.pointerId) {
       this.releaseAnchorPointer(event.pointerId);
       this.cancelAnchorDrag();
     }

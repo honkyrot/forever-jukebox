@@ -22,7 +22,7 @@ const h = vi.hoisted(() => ({
   resetVisualizationViewport: vi.fn(),
   updateVisualPreferences: vi.fn(),
   setCanonizerFinish: vi.fn(),
-  setPlayMode: vi.fn(),
+  selectPlayMode: vi.fn(),
   loadAutocanonizerMix: vi.fn(),
   disableAutocanonizerMix: vi.fn(),
   setAutocanonizerDualVoiceCount: vi.fn(),
@@ -47,7 +47,7 @@ vi.mock("../../playback-ui", async (importOriginal) => ({
   resetVisualizationViewport: h.resetVisualizationViewport,
   updateVisualPreferences: h.updateVisualPreferences,
   setCanonizerFinish: h.setCanonizerFinish,
-  setPlayMode: h.setPlayMode,
+  selectPlayMode: h.selectPlayMode,
 }));
 vi.mock("../../playback", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../playback")>()),

@@ -20,6 +20,7 @@ import { formatErrorForDisplay } from "../errorDisplay";
 import {
   favoriteDisplayArtist,
   favoriteToPlaylistTrack,
+  favoriteTuningParams,
   filterFavorites,
   maxFavorites,
   sortFavoritesForDisplay,
@@ -27,6 +28,7 @@ import {
   type FavoritesDisplaySort,
 } from "../favorites";
 import { normalizePlaylistSourceType, type PlaylistTrack } from "../playlist";
+import type { PlayMode } from "@forever-jukebox/shared/constants/playback";
 import { Modal, ModalHeader } from "@forever-jukebox/shared/ui/Modal";
 import {
   useAppStore,
@@ -34,9 +36,8 @@ import {
   type TopSongsListState,
   type TopSongsListTabId,
 } from "../store";
-import { isLikelyJobId } from "../identity";
-import { urlForTrack } from "../tabs";
-import { showToast } from "../ui";
+import { pathForTrack, urlForTrack } from "../tabs";
+import { isModifiedClick, showToast } from "../ui";
 import {
   createSyncCode,
   enterSyncCode,
@@ -152,12 +153,33 @@ type TrackListTableRow = {
   title: string;
   artist: string;
   listenId: string;
+  href?: string;
   sourceType?: PlaylistTrack["sourceType"];
   playlistTrack?: PlaylistTrack;
   extraCell?: React.ReactNode;
   actionsCell?: React.ReactNode;
   onSelect?: () => void;
 };
+
+// Shown for saved tuning in any play mode, since a switch to jukebox applies it.
+function TuneIcon({ tuningParams }: { tuningParams?: string | null }) {
+  const { t } = useTranslation();
+  if (!tuningParams) {
+    return null;
+  }
+  return (
+    <>
+      {" "}
+      <span
+        className="material-symbols-outlined favorite-tune-icon"
+        aria-hidden="true"
+        title={t("favorites.customTuning")}
+      >
+        tune
+      </span>
+    </>
+  );
+}
 
 /**
  * Renders a sortable column header button for track list tables.
@@ -318,18 +340,22 @@ function TrackListTable({
               <td className="track-title-cell">
                 {row.listenId && row.playlistTrack ? (
                   <a
-                    href={`/listen/${encodeURIComponent(row.listenId)}`}
+                    href={row.href ?? `/listen/${encodeURIComponent(row.listenId)}`}
                     data-track-id={row.listenId}
                     data-playlist-id={row.playlistTrack.id}
                     data-source-type={row.sourceType}
                     data-track-title={row.title}
                     data-track-artist={row.artist}
                     onClick={(event) => {
+                      if (isModifiedClick(event)) {
+                        return;
+                      }
                       event.preventDefault();
                       row.onSelect?.();
                     }}
                   >
                     {row.title}
+                    <TuneIcon tuningParams={row.playlistTrack.tuningParams} />
                   </a>
                 ) : (
                   row.title
@@ -357,6 +383,8 @@ function buildTopSongTableRows(
   uiSource: string,
   untitledLabel: string,
   includePlayCount: boolean,
+  favorites: FavoriteTrack[],
+  playMode: PlayMode,
 ): TrackListTableRow[] {
   const sorted = sortTrackRows(items, sort, (item) => ({
     title: typeof item.title === "string" ? item.title : untitledLabel,
@@ -400,6 +428,7 @@ function buildTopSongTableRows(
       title,
       artist,
       duration: null,
+      tuningParams: favoriteTuningParams(favorites, listenId),
     };
 
     return {
@@ -408,6 +437,7 @@ function buildTopSongTableRows(
       title,
       artist,
       listenId,
+      href: pathForTrack(listenId, playlistTrack.tuningParams, playMode),
       sourceType,
       playlistTrack,
       extraCell,
@@ -428,6 +458,7 @@ function buildTopSongTableRows(
     };
   });
 }
+
 function SongList({
   tabId,
   state,
@@ -439,6 +470,8 @@ function SongList({
 }) {
   const { t } = useTranslation();
   const [sort, setSort] = useState<TrackListSort>(DEFAULT_TRACK_LIST_SORT);
+  const favorites = useAppStore((s) => s.favorites);
+  const playMode = useAppStore((s) => s.playMode);
   const config = LIST_CONFIG[tabId];
   const className = hidden ? "top-list hidden" : "top-list";
   if (state.kind === "message") {
@@ -454,6 +487,8 @@ function SongList({
     tabId,
     t("common.untitled"),
     false,
+    favorites,
+    playMode,
   );
   return (
     <div className={className} id={config.listId}>
@@ -478,6 +513,8 @@ function AllTimeList({
   reloadToken: number;
 }) {
   const { t } = useTranslation();
+  const favorites = useAppStore((s) => s.favorites);
+  const playMode = useAppStore((s) => s.playMode);
   const [items, setItems] = useState<TopSongsItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -568,6 +605,8 @@ function AllTimeList({
     "all-time",
     t("common.untitled"),
     true,
+    favorites,
+    playMode,
   );
   return (
     <>
@@ -612,6 +651,8 @@ function TrackSearchList({
   reloadToken: number;
 }) {
   const { t } = useTranslation();
+  const favorites = useAppStore((s) => s.favorites);
+  const playMode = useAppStore((s) => s.playMode);
   const [items, setItems] = useState<TopSongsItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -691,6 +732,8 @@ function TrackSearchList({
     "search-tracks",
     t("common.untitled"),
     true,
+    favorites,
+    playMode,
   );
   return (
     <div className="top-list" id="search-tracks-songs">
@@ -963,6 +1006,10 @@ function FavoritesList({ query }: { query: string }) {
           const handleRowKeydown = (
             event: KeyboardEvent<HTMLTableRowElement>,
           ) => {
+            // The link and remove button handle their own keys.
+            if ((event.target as HTMLElement).closest("a, button")) {
+              return;
+            }
             if (event.key !== "Enter" && event.key !== " ") {
               return;
             }
@@ -981,38 +1028,24 @@ function FavoritesList({ query }: { query: string }) {
             >
               <td className="favorite-title-cell">
                 <a
-                  // Listen links carry job ids only; a source-id favorite loads on click.
-                  href={
-                    isLikelyJobId(item.uniqueSongId)
-                      ? urlForTrack(
-                          item.uniqueSongId,
-                          window.location.href,
-                          item.tuningParams,
-                          item.playMode,
-                        )
-                      : undefined
-                  }
+                  href={urlForTrack(
+                    item.uniqueSongId,
+                    window.location.href,
+                    item.tuningParams,
+                    item.playMode,
+                  )}
                   data-favorite-id={item.uniqueSongId}
                   data-source-type={sourceType}
                   onClick={(event) => {
+                    if (isModifiedClick(event)) {
+                      return;
+                    }
                     event.preventDefault();
                     select(item);
                   }}
                 >
                   {titleText}
-                  {item.tuningParams &&
-                  (item.playMode ?? "jukebox") === "jukebox" ? (
-                    <>
-                      {" "}
-                      <span
-                        className="material-symbols-outlined favorite-tune-icon"
-                        aria-hidden="true"
-                        title={t("favorites.customTuning")}
-                      >
-                        tune
-                      </span>
-                    </>
-                  ) : null}
+                  <TuneIcon tuningParams={item.tuningParams} />
                 </a>
               </td>
               <td className="favorite-artist-cell">

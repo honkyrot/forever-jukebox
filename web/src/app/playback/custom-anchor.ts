@@ -6,7 +6,7 @@ import {
 import type { AnchorEditState } from "@forever-jukebox/shared/viz/JukeboxViz";
 import type { AppContext } from "../context";
 import { useAppStore } from "../store";
-import { syncTuningParamsState, writeTuningParamsToUrl } from "../tuning";
+import { commitTuning } from "../tuning";
 import { syncPredictedJumps } from "./branch-lookahead";
 import { updateTrackInfo } from "./status-ui";
 
@@ -29,8 +29,7 @@ function hostFor(context: AppContext): CustomAnchorEditHost {
         context.jukebox?.setData(vizData);
       }
       updateTrackInfo(context);
-      syncTuningParamsState(context);
-      writeTuningParamsToUrl(useAppStore.getState().tuningParams, true);
+      commitTuning(context);
       syncPredictedJumps(context);
     },
   };

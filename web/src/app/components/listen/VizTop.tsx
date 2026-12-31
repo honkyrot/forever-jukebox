@@ -56,7 +56,7 @@ import {
 	setActiveSongSyncVisualization,
 	setActiveVisualization,
 	setCanonizerFinish,
-	setPlayMode,
+	selectPlayMode,
 	setWubMachineLoop,
 	updateVisualPreferences,
 } from "../../playback-ui";
@@ -339,7 +339,7 @@ export function VizTop() {
 							className="viz-select"
 							aria-label={t("playback.mode")}
 							value={playMode}
-							onChange={(event) => setPlayMode(event.target.value as PlayMode)}
+							onChange={(event) => selectPlayMode(event.target.value as PlayMode)}
 						>
 							<option value="autocanonizer">
 								{t("playback.autocanonizer")}

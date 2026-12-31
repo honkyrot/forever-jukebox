@@ -6,12 +6,11 @@ import { discardCustomAnchorEdit, exitCustomAnchorEdit } from "./custom-anchor";
 import { storeTimeSignatureSimilarityRestrictForTrack } from "../bpmBarTimeSignature";
 import { getCurrentTrackId, useAppStore } from "../store";
 import {
-  appendAudioModeParams,
+  commitTuning,
   getAnchorParam,
   getDeletedEdgeIds,
   resetAudioModeToOff,
   syncTuningParamsState,
-  writeTuningParamsToUrl,
 } from "../tuning";
 import { clearModeLoadingStep, showToast } from "../ui";
 import {
@@ -249,8 +248,7 @@ export function applyExtrasChanges(
     trackAudioModeChange(nextAudioMode, nextAudioIntensity);
   }
   syncPredictedJumps(context);
-  syncTuningParamsState(context);
-  writeTuningParamsToUrl(useAppStore.getState().tuningParams, true);
+  commitTuning(context);
   return {
     branchStatsChanged:
       previousBranchStatsEnabled !== useAppStore.getState().branchStatsEnabled,
@@ -284,8 +282,7 @@ export function resetExtrasDefaults(context: AppContext) {
     engine.syncToPlaybackPosition();
   }
   syncPredictedJumps(context);
-  syncTuningParamsState(context);
-  writeTuningParamsToUrl(useAppStore.getState().tuningParams, true);
+  commitTuning(context);
 }
 
 export type TuningFormValues = {
@@ -492,8 +489,7 @@ export function applyTuningChanges(
   for (const control of changedTuningControls(previousForm, form)) {
     trackEvent("tune", { control });
   }
-  syncTuningParamsState(context);
-  writeTuningParamsToUrl(useAppStore.getState().tuningParams, true);
+  commitTuning(context);
   return {
     ...form,
     maxBranches,
@@ -579,16 +575,6 @@ export function resetTuningDefaults(context: AppContext) {
   }
   syncPredictedJumps(context);
   syncDeletedEdgeState(context);
-  // Serialize am/ai only in jukebox mode — autocanonizer URLs carry no tuning.
-  const { jukeboxAudioMode, audioIntensity, playMode } = useAppStore.getState();
-  const audioModeParams = new URLSearchParams();
-  if (playMode === "jukebox") {
-    appendAudioModeParams(audioModeParams, jukeboxAudioMode, audioIntensity);
-  }
-  const serialized = audioModeParams.toString();
-  useAppStore.setState({
-    tuningParams: serialized.length > 0 ? serialized : null,
-  });
-  writeTuningParamsToUrl(useAppStore.getState().tuningParams, true);
+  commitTuning(context);
   updateTrackInfo(context);
 }

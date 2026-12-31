@@ -1,6 +1,5 @@
 import { getAdminKey } from "./admin";
 import { renameTrack } from "./api";
-import { findCurrentFavorite } from "./favorites";
 import { updateFavorites } from "./favorites-actions";
 import i18n from "./i18n";
 import { savePlaylist } from "./playlist";
@@ -63,21 +62,11 @@ export async function performRename(
     }
     state.resetTopSongsCache();
 
-    const currentFavorite =
-      state.lastJobId === pending.jobId
-        ? findCurrentFavorite(state.favorites, {
-            lastTrackId: state.lastTrackId,
-            lastJobId: state.lastJobId,
-            lastSourceId: state.lastSourceId,
-            lastSourceProvider: state.lastSourceProvider,
-          })
-        : null;
     let favoritesChanged = false;
     const nextFavorites = state.favorites.map((item) => {
       const matchesPending =
         item.uniqueSongId === pending.jobId ||
-        (pending.trackId !== null && item.uniqueSongId === pending.trackId) ||
-        currentFavorite?.uniqueSongId === item.uniqueSongId;
+        (pending.trackId !== null && item.uniqueSongId === pending.trackId);
       if (!matchesPending) {
         return item;
       }

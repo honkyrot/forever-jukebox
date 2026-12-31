@@ -39,8 +39,7 @@ import {
   updateTrackInfo,
   updateVizVisibility,
 } from "./status-ui";
-import { loadTrackById, loadTrackByJobId } from "./track-load";
-import { isLikelyJobId } from "../identity";
+import { loadQueuedTrack, loadTrackByJobId } from "./track-load";
 import { playlistTrackKey } from "../playlist";
 import { startSongSyncPlayback, stopPlayback } from "./transport";
 
@@ -394,17 +393,10 @@ export async function disableSongSyncMix(
     return false;
   }
 
-  if (activeTrack.sourceType === "upload" || isLikelyJobId(activeTrack.id)) {
-    return loadTrackByJobId(context, deps, activeTrack.id, {
-      playlistLoad: true,
-      selectedTrack: activeTrack,
-    });
+  if (activeTrack.queued) {
+    return loadQueuedTrack(context, deps, activeTrack);
   }
-  const trackId =
-    activeTrack.sourceType === "youtube"
-      ? activeTrack.id
-      : `${activeTrack.sourceType}:${activeTrack.id}`;
-  return loadTrackById(context, deps, trackId, {
+  return loadTrackByJobId(context, deps, activeTrack.id, {
     playlistLoad: true,
     selectedTrack: activeTrack,
   });

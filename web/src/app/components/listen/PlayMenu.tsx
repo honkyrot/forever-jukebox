@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { isAdminMode } from "../../admin";
 import { reportTrack, type TrackReportReason } from "../../api";
 import { isFavoriteTuningDrifted } from "../../favorite-drift";
-import { findCurrentFavorite } from "../../favorites";
 import { formatPlaybackTitle } from "../../format";
 import { useMarquee } from "../../hooks/useMarquee";
 import { openInfo, openTuning } from "../../playback";
@@ -681,8 +680,6 @@ export function PlayMenu() {
   const multiTrackEnabled = useAppStore((s) => s.multiTrackEnabled);
   const autocanonizerMixEnabled = useAppStore((s) => s.autocanonizerMixEnabled);
   const songSyncEnabled = useAppStore((s) => s.songSyncEnabled);
-  const lastSourceId = useAppStore((s) => s.lastSourceId);
-  const lastSourceProvider = useAppStore((s) => s.lastSourceProvider);
   const favoriteToggleBusy = useAppStore((s) => s.favoriteToggleBusy);
   const tuningParams = useAppStore((s) => s.tuningParams);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(
@@ -736,16 +733,8 @@ export function PlayMenu() {
       : "";
   useMarquee(titleRef, displayTitle);
 
-  const currentFavorite = useMemo(
-    () =>
-      findCurrentFavorite(favorites, {
-        lastTrackId,
-        lastJobId,
-        lastSourceId,
-        lastSourceProvider,
-      }),
-    [favorites, lastTrackId, lastJobId, lastSourceId, lastSourceProvider],
-  );
+  const currentTrackId = lastTrackId ?? lastJobId;
+  const currentFavorite = favorites.find((item) => item.uniqueSongId === currentTrackId);
   const favoriteActive = Boolean(currentFavorite);
   const favoriteDrifted = useMemo(() => {
     // Bail before touching the runtime context so render is safe when the
