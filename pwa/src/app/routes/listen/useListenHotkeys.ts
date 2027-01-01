@@ -19,6 +19,7 @@ export function useListenHotkeys({
   isRunning,
   isPaused,
   isTuningOpen,
+  isTuningOverlay = false,
   isInfoOpen,
   isExportOpen,
   isQueueOpen = false,
@@ -40,6 +41,7 @@ export function useListenHotkeys({
   isRunning: boolean;
   isPaused: boolean;
   isTuningOpen: boolean;
+  isTuningOverlay?: boolean;
   isInfoOpen: boolean;
   isExportOpen: boolean;
   isQueueOpen?: boolean;
@@ -86,8 +88,9 @@ export function useListenHotkeys({
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      // Inline tuning never traps global playback hotkeys unless focus is in an input.
-      if (isInfoOpen || isExportOpen || isQueueOpen) {
+      // Inline tuning leaves global playback hotkeys active (unless focus is
+      // inside an input), while overlay tuning pauses them like other dialogs.
+      if ((isTuningOpen && isTuningOverlay) || isInfoOpen || isExportOpen || isQueueOpen) {
         return;
       }
       if (isEditableTarget(event.target)) {
@@ -286,6 +289,7 @@ export function useListenHotkeys({
     isRunning,
     isPaused,
     isTuningOpen,
+    isTuningOverlay,
     isInfoOpen,
     isExportOpen,
     isQueueOpen,

@@ -73,6 +73,7 @@ export function prepareInstrumentalMode(context: AppContext) {
       useAppStore.setState({ audioModePreparing: false });
       context.player.setRenderedJukeboxAudioBuffer("instrumental", buffer);
       context.player.setJukeboxAudioMode("instrumental");
+      context.jukebox?.setAudioBuffer?.(buffer);
       updateVizVisibility();
       if (useAppStore.getState().isRunning || useAppStore.getState().isPaused) {
         context.engine.syncToPlaybackPosition();

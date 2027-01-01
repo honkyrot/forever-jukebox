@@ -15,6 +15,10 @@ import {
   resolveStoredBranchLookaheadEnabled,
 } from "./branchLookahead";
 import {
+  resolveStoredTuningModalOverlay,
+  storeTuningModalOverlay,
+} from "./tuningModalOverlay";
+import {
   resolveStoredBpmBarDenominator,
   resolveStoredBpmBarNumerator,
   resolveStoredBpmBarStyle,
@@ -194,6 +198,7 @@ type ShellSlice = {
   bpmTrend: BpmTrend;
   bpmBarEnabled: boolean;
   heroTitleBpmSyncEnabled: boolean;
+  tuningModalOverlay: boolean;
   audioNormalizationEnabled: boolean;
   audioVisualizerEnabled: boolean;
   audioVisualizerSettings: AudioVisualizerSettings;
@@ -226,6 +231,7 @@ type Actions = {
   setActiveTab: (tab: TabId) => void;
   setTheme: (theme: ThemeName) => void;
   setHeroTitleBpmSyncEnabled: (enabled: boolean) => void;
+  setTuningModalOverlay: (enabled: boolean) => void;
   setPlayTabPulsing: (pulsing: boolean) => void;
   setFooterCredit: (credit: FooterCredit | null) => void;
   // Navigation requests are applied to browser history by <NavigationDriver>
@@ -324,6 +330,7 @@ const createUiSlice: Slice<
     | "bpmTrend"
     | "bpmBarEnabled"
     | "heroTitleBpmSyncEnabled"
+    | "tuningModalOverlay"
     | "audioNormalizationEnabled"
     | "audioVisualizerEnabled"
     | "audioVisualizerSettings"
@@ -424,6 +431,7 @@ const createUiSlice: Slice<
       typeof localStorage === "undefined" ||
       localStorage.getItem("bpmBarEnabled") !== "false",
     heroTitleBpmSyncEnabled: resolveStoredHeroTitleBpmSyncEnabled(),
+    tuningModalOverlay: resolveStoredTuningModalOverlay(),
     audioNormalizationEnabled:
       typeof localStorage !== "undefined" &&
       localStorage.getItem("audioNormalizationEnabled") === "true",
@@ -463,6 +471,10 @@ const createUiSlice: Slice<
     setHeroTitleBpmSyncEnabled: (enabled) => {
       storeHeroTitleBpmSyncEnabled(enabled);
       set({ heroTitleBpmSyncEnabled: enabled });
+    },
+    setTuningModalOverlay: (enabled) => {
+      storeTuningModalOverlay(enabled);
+      set({ tuningModalOverlay: enabled });
     },
     setPlayTabPulsing: (isPlayTabPulsing) => set({ isPlayTabPulsing }),
     setFooterCredit: (footerCredit) => set({ footerCredit }),

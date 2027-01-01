@@ -71,6 +71,7 @@ export function prepareSwingMode(context: AppContext) {
       useAppStore.setState({ audioModePreparing: false });
       context.player.setRenderedJukeboxAudioBuffer("swing", buffer);
       context.player.setJukeboxAudioMode("swing");
+      context.jukebox?.setAudioBuffer?.(buffer);
       useAppStore.setState({
         analysisStatusText: () => i18n.t("playback.swingReady"),
       });

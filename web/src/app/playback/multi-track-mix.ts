@@ -269,6 +269,7 @@ function applyLoadedMixSources(
 	);
 
 	context.player.loadBuffer(combined.buffer);
+	context.jukebox?.setAudioBuffer?.(combined.buffer);
 	context.player.setPostMixTrackSlices?.(
 		combined.sliceDurations,
 		resolvedGainsPct.map((pct) => pct / 100),

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AutocanonizerViz } from "./AutocanonizerViz";
+import { buildAutocanonizerVoiceTimeline } from "./autocanonizerRenderers";
 
 function createMockCtx() {
   return {
@@ -700,7 +701,7 @@ describe("AutocanonizerViz", () => {
     const viz = new AutocanonizerViz(container);
     viz.setVisible(true);
 
-    expect(viz.getVizCount()).toBe(11);
+    expect(viz.getVizCount()).toBe(12);
     expect(viz.getActiveVizIndex()).toBe(0);
 
     const makeBeats = (count: number) => {
@@ -1051,5 +1052,228 @@ describe("AutocanonizerViz", () => {
     expect(inner.tileColorOverrides.get(2)).toBe("#4F8FFF");
     expect(inner.tileColorOverrides.get(5)).toBe("#10DF00");
     expect(inner.tileColorOverrides.has(8)).toBe(false);
+  });
+
+  it("renders Autocanonizer Waveform (style 11) with real AudioBuffer PCM, live voice times, and click-to-seek in solo and dual modes", () => {
+    const container = createContainer();
+    const viz = new AutocanonizerViz(container);
+    viz.setVisible(true);
+
+    const onSelect = vi.fn();
+    viz.setOnSelect(onSelect);
+
+    const samples = new Float32Array(10000);
+    for (let i = 0; i < samples.length; i += 1) {
+      samples[i] = Math.sin(i * 0.2) * 0.75;
+    }
+    const mockBuffer = {
+      duration: 10,
+      length: 10000,
+      sampleRate: 1000,
+      numberOfChannels: 1,
+      getChannelData: () => samples,
+    } as unknown as AudioBuffer;
+
+    const beats = Array.from({ length: 10 }, (_, which) => ({
+      which,
+      start: which,
+      duration: 1,
+      indexInParent: which % 4,
+      volume: 0.75,
+      median_volume: 0.75,
+      color: "rgb(180, 180, 180)",
+      section: Math.floor(which / 5),
+      otherGain: 1,
+      goldGain: 1,
+    })) as any[];
+    beats.forEach((b, i) => {
+      b.other = beats[(i + 4) % beats.length];
+      b.gold = beats[(i + 7) % beats.length];
+    });
+
+    viz.setAudioBuffers(mockBuffer, null);
+    viz.setLiveTimeProvider(() => ({ main: 2.4, other: 6.4, gold: 9.4 }));
+    viz.setData(
+      beats,
+      10,
+      [
+        { start: 0, duration: 5 },
+        { start: 5, duration: 5 },
+      ],
+      3,
+    );
+    viz.setActiveVizIndex(11); // Waveform
+    viz.setPlaying(true);
+    viz.setCurrentIndex(2, false);
+
+    const inner = viz as unknown as {
+      baseCtx: { fillRect: ReturnType<typeof vi.fn> };
+      overlayCtx: { fillRect: ReturnType<typeof vi.fn> };
+      overlayCanvas: { addEventListener: ReturnType<typeof vi.fn> };
+    };
+    expect(inner.baseCtx.fillRect).toHaveBeenCalled();
+    expect(inner.overlayCtx.fillRect).toHaveBeenCalled();
+
+    const clickHandler = inner.overlayCanvas.addEventListener.mock.calls.find(
+      (call: any[]) => call[0] === "click",
+    )?.[1];
+    expect(clickHandler).toBeTypeOf("function");
+
+    // Click top overview strip (around 50% width, y=55).
+    onSelect.mockClear();
+    clickHandler({ clientX: 150, clientY: 55 });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect.mock.calls[0][0]).toBeGreaterThanOrEqual(0);
+    expect(onSelect.mock.calls[0][0]).toBeLessThan(beats.length);
+
+    // Click bottom scrolling voice strip (around center-right, y=190).
+    onSelect.mockClear();
+    clickHandler({ clientX: 210, clientY: 190 });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect.mock.calls[0][0]).toBeGreaterThanOrEqual(0);
+    expect(onSelect.mock.calls[0][0]).toBeLessThan(beats.length);
+
+    // Dual-song 4-voice quad mode also renders and resolves clicks cleanly.
+    const otherBeats = Array.from({ length: 10 }, (_, which) => ({
+      which,
+      start: which,
+      duration: 1,
+      indexInParent: which % 4,
+      volume: 0.7,
+      median_volume: 0.7,
+      color: "rgb(200, 150, 220)",
+      section: Math.floor(which / 5),
+      otherGain: 1,
+    })) as any[];
+    otherBeats.forEach((b, i) => {
+      b.other = otherBeats[(i + 2) % otherBeats.length];
+    });
+    beats.forEach((b, i) => {
+      b.pink = otherBeats[i];
+      b.pinkGain = 1;
+      b.gold = otherBeats[(i + 3) % otherBeats.length];
+      b.goldGain = 1;
+    });
+    viz.setAudioBuffers(mockBuffer, mockBuffer);
+    viz.setDualData(
+      beats,
+      10,
+      [{ start: 0, duration: 10 }],
+      otherBeats,
+      10,
+      [{ start: 0, duration: 10 }],
+      4,
+    );
+    viz.setCurrentIndex(3, false);
+    onSelect.mockClear();
+    clickHandler({ clientX: 180, clientY: 50 });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    viz.setPlaying(false);
+    viz.destroy();
+  });
+
+  it("splices Autocanonizer Waveform voice strips across silent entries, canon jumps, and cut-outs", () => {
+    const beats = Array.from({ length: 20 }, (_, which) => ({
+      which,
+      start: which,
+      duration: 1,
+      indexInParent: which % 4,
+      volume: 0.7,
+      median_volume: 0.7,
+      color: "#fff",
+      section: Math.floor(which / 5),
+      otherGain: 1,
+    })) as any[];
+    beats.forEach((b) => {
+      b.other = b;
+    });
+
+    // Gold is silent for beats 0..5, enters at beat 6 playing beats 12..14,
+    // jumps at beat 9 to beat 17..18, and mutes at beat 11.
+    const goldTarget = (mainIdx: number) => {
+      if (mainIdx >= 6 && mainIdx <= 8) return beats[12 + (mainIdx - 6)];
+      if (mainIdx >= 9 && mainIdx <= 10) return beats[17 + (mainIdx - 9)];
+      return null;
+    };
+    const goldVoice = {
+      key: "gold" as const,
+      label: "Gold",
+      shortLabel: "G",
+      color: "#FFBF4F",
+      sourceIndex: 0 as const,
+      sourceBeats: beats,
+      sourceDuration: 20,
+      sourceSections: [{ start: 0, duration: 20 }],
+      isMain: false,
+      targetAt: goldTarget,
+      activeBeatIndex: null,
+    };
+    const baseState = {
+      beats,
+      sections: [{ start: 0, duration: 20 }],
+      trackDuration: 20,
+      otherBeats: [],
+      otherSections: [],
+      otherDuration: 0,
+      isDual: false,
+      quadMode: false,
+      dualVoiceCount: 2 as const,
+      singleVoiceCount: 3 as const,
+      voices: [goldVoice],
+      currentIndex: 5,
+      inFinishOut: false,
+      width: 400,
+      height: 300,
+    };
+
+    // At mainTime=5.2s (0.8s before Gold enters at 6.0s): left of +0.8s is silent,
+    // entry seam sits at +0.8s, and canon jump seam sits at +3.8s (beat 9).
+    const beforeEntry = buildAutocanonizerVoiceTimeline(
+      baseState,
+      goldVoice,
+      5.2,
+      null,
+      4,
+    );
+    expect(beforeEntry.nextEntrySec).toBeCloseTo(0.8, 4);
+    expect(beforeEntry.seams.map((s) => s.kind)).toEqual(["enter", "jump"]);
+    expect(beforeEntry.seams[0].deckOffsetSec).toBeCloseTo(0.8, 4);
+    expect(beforeEntry.seams[0].toTimeSec).toBeCloseTo(12, 4);
+    expect(beforeEntry.seams[1].deckOffsetSec).toBeCloseTo(3.8, 4);
+    expect(beforeEntry.seams[1].toTimeSec).toBeCloseTo(17, 4);
+    expect(beforeEntry.segments).toHaveLength(2);
+    expect(beforeEntry.segments[0].deckStartOffset).toBeCloseTo(0.8, 4);
+    expect(beforeEntry.segments[0].audioStartSec).toBeCloseTo(12, 4);
+
+    // At mainTime=7.5s (Gold active at 13.5s): entry seam has scrolled to -1.5s,
+    // jump seam approaches at +1.5s, and mute seam approaches at +3.5s.
+    const duringActive = buildAutocanonizerVoiceTimeline(
+      { ...baseState, currentIndex: 7 },
+      { ...goldVoice, activeBeatIndex: 13 },
+      7.5,
+      13.5,
+      4,
+    );
+    expect(duringActive.nextEntrySec).toBeNull();
+    expect(duringActive.seams.map((s) => s.kind)).toEqual(["enter", "jump", "mute"]);
+    expect(duringActive.seams[0].deckOffsetSec).toBeCloseTo(-1.5, 4);
+    expect(duringActive.seams[1].deckOffsetSec).toBeCloseTo(1.5, 4);
+    expect(duringActive.seams[2].deckOffsetSec).toBeCloseTo(3.5, 4);
+
+    // Regression: when mainTime ticks slightly past the jump boundary (9.1s) before
+    // playBeat fires (so voiceLiveTime is still on the pre-jump section at 15.1s),
+    // the post-jump run (starting at 17s) must NOT be hijacked by the stale 15.1s time.
+    const acrossJumpJitter = buildAutocanonizerVoiceTimeline(
+      { ...baseState, currentIndex: 8 },
+      { ...goldVoice, activeBeatIndex: 14 },
+      9.1,
+      15.1,
+      4,
+    );
+    const postJumpSeg = acrossJumpJitter.segments.find(
+      (s) => s.deckStartOffset <= 0 && s.deckEndOffset >= 0,
+    );
+    expect(postJumpSeg).toBeDefined();
+    expect(postJumpSeg!.audioStartSec).toBeCloseTo(17.0, 2);
   });
 });

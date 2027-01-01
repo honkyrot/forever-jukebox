@@ -7,6 +7,7 @@ import type {
 import type { VisualPreferences } from "../viz/JukeboxViz";
 import { normalizeAnalysis } from "../engine/analysis";
 import { AutocanonizerViz, type CanonizerBeat } from "./AutocanonizerViz";
+import type { AutocanonizerVoiceKey } from "./autocanonizerRenderers";
 import {
   backgroundClearTimeout,
   backgroundSetTimeout,
@@ -164,6 +165,15 @@ export type AutocanonizerLiveCursorTimes = {
   redSeconds?: number | null;
   limeSeconds?: number | null;
   inUnison: boolean;
+};
+
+/**
+ * Lookahead info for a currently silent Autocanonizer voice that is scheduled
+ * to enter within the upcoming preview window.
+ */
+export type AutocanonizerUpcomingVoiceEntry = {
+  audioTimeSec: number;
+  secondsUntil: number;
 };
 
 class AutocanonizerPlayer {
@@ -685,6 +695,85 @@ class AutocanonizerPlayer {
       return { mainSeconds, otherSeconds, goldSeconds, inUnison };
     }
     return { mainSeconds, otherSeconds, inUnison };
+  }
+
+  /**
+   * Computes continuous AudioContext-anchored playback times (seconds) for every
+   * active voice key (`main`, `other`, `gold`, `pink`, `violet`, `aqua`, `red`,
+   * `lime`) across both single-song (2–8) and dual-song (2/4/8) modes.
+   */
+  getAllLiveVoiceTimes(
+    secondaryOnly: boolean,
+  ): Partial<Record<AutocanonizerVoiceKey, number | null>> {
+    if (!this.currentBeat) {
+      return {};
+    }
+    const now = this.context.currentTime;
+    const clampTime = (val: number, maxDur: number) =>
+      Math.max(
+        0,
+        Number.isFinite(maxDur) && maxDur > 0 ? Math.min(maxDur, val) : val,
+      );
+    const otherBuf = this.quadMode
+      ? this.buffer
+      : (this.otherBuffer ?? this.buffer);
+    const song2Buf = this.otherBuffer ?? this.buffer;
+
+    const times: Partial<Record<AutocanonizerVoiceKey, number | null>> = {
+      main:
+        !secondaryOnly && this.mainSource
+          ? clampTime(now - this.deltaTime, this.buffer.duration)
+          : null,
+      other:
+        this.otherSource && this.otherBeatGain > 0
+          ? clampTime(now - this.otherDeltaTime, otherBuf.duration)
+          : null,
+    };
+
+    if (this.quadMode) {
+      times.pink =
+        this.pinkSource && this.pinkBeatGain > 0
+          ? clampTime(now - this.pinkDeltaTime, song2Buf.duration)
+          : null;
+      times.gold =
+        this.goldSource && this.goldBeatGain > 0
+          ? clampTime(now - this.goldDeltaTime, song2Buf.duration)
+          : null;
+      if (this.dualVoiceCount === 8) {
+        for (const channel of this.octupleChannels) {
+          const buf = channel.lane === "main" ? this.buffer : song2Buf;
+          times[channel.key] =
+            channel.source && channel.beatGain > 0
+              ? clampTime(now - channel.deltaTime, buf.duration)
+              : null;
+        }
+      }
+    } else {
+      if (this.singleVoiceCount >= 3) {
+        times.gold =
+          this.goldSource && this.goldBeatGain > 0
+            ? clampTime(now - this.goldDeltaTime, this.buffer.duration)
+            : null;
+      }
+      if (this.singleVoiceCount >= 4) {
+        times.pink =
+          this.pinkSource && this.pinkBeatGain > 0
+            ? clampTime(now - this.pinkDeltaTime, this.buffer.duration)
+            : null;
+      }
+      if (this.singleVoiceCount >= 5) {
+        for (const channel of this.octupleChannels) {
+          if (this.singleVoiceCount < channel.singleMinVoices) {
+            continue;
+          }
+          times[channel.key] =
+            channel.source && channel.beatGain > 0
+              ? clampTime(now - channel.deltaTime, this.buffer.duration)
+              : null;
+        }
+      }
+    }
+    return times;
   }
 
   playBeat(beat: CanonizerBeat) {
@@ -1345,6 +1434,7 @@ export class AutocanonizerController {
       this.onSelect?.(index);
       this.selectIndex(index, true);
     });
+    this.viz.setLiveTimeProvider?.(() => this.getAllLiveVoiceTimes());
     this.syncVizMixState();
   }
 
@@ -1924,6 +2014,7 @@ export class AutocanonizerController {
     } else {
       this.player = null;
     }
+    this.viz.setAudioBuffers?.(buffer, null);
   }
 
   /**
@@ -1969,6 +2060,7 @@ export class AutocanonizerController {
     } else {
       this.player = null;
     }
+    this.viz.setAudioBuffers?.(mainBuffer, otherBuffer);
   }
 
   setAnalysis(raw: unknown, durationOverride?: number | null) {
@@ -2257,6 +2349,132 @@ export class AutocanonizerController {
       return null;
     }
     return this.player.getLiveCursorTimes(this.secondaryOnly);
+  }
+
+  /**
+   * Returns continuous live playback times keyed by voice for every active voice
+   * (single-song 2–8 and dual-song 2/4/8), or `null` when stopped.
+   */
+  getAllLiveVoiceTimes(): Partial<Record<AutocanonizerVoiceKey, number | null>> | null {
+    if (!this.running || !this.player) {
+      return null;
+    }
+    return this.player.getAllLiveVoiceTimes(this.secondaryOnly);
+  }
+
+  /**
+   * Looks ahead along the deterministic single-song canon schedule for any
+   * currently silent voice that is about to enter within `lookaheadSec`, so
+   * karaoke lyric lanes can preview incoming lines before the voice kicks in.
+   */
+  getUpcomingVoiceEntries(
+    lookaheadSec = 2.5,
+  ): Partial<Record<AutocanonizerVoiceKey, AutocanonizerUpcomingVoiceEntry>> | null {
+    if (
+      !this.running ||
+      this.secondaryOnly ||
+      this.otherBeats.length > 0 ||
+      this.beats.length === 0 ||
+      this.currentIndex < 0
+    ) {
+      return null;
+    }
+    const safeLookahead = Math.max(0.1, lookaheadSec);
+    const liveTimes = this.player?.getAllLiveVoiceTimes(false) ?? null;
+    const currentBeat = this.beats[this.currentIndex];
+    if (!currentBeat) {
+      return null;
+    }
+    const mainTime =
+      typeof liveTimes?.main === "number" && Number.isFinite(liveTimes.main)
+        ? liveTimes.main
+        : currentBeat.start;
+
+    const specs: Array<{
+      key: AutocanonizerVoiceKey;
+      minVoices: number;
+      pick: (beat: CanonizerBeat) => { target?: CanonizerBeat; gain: number };
+    }> = [
+      {
+        key: "other",
+        minVoices: 2,
+        pick: (b) => ({ target: b.other, gain: b.otherGain }),
+      },
+      {
+        key: "gold",
+        minVoices: 3,
+        pick: (b) => ({ target: b.gold, gain: b.goldGain ?? 0 }),
+      },
+      {
+        key: "pink",
+        minVoices: 4,
+        pick: (b) => ({ target: b.pink, gain: b.pinkGain ?? 0 }),
+      },
+      {
+        key: "violet",
+        minVoices: 5,
+        pick: (b) => ({ target: b.violet, gain: b.violetGain ?? 0 }),
+      },
+      {
+        key: "red",
+        minVoices: 6,
+        pick: (b) => ({ target: b.red, gain: b.redGain ?? 0 }),
+      },
+      {
+        key: "lime",
+        minVoices: 7,
+        pick: (b) => ({ target: b.lime, gain: b.limeGain ?? 0 }),
+      },
+      {
+        key: "aqua",
+        minVoices: 8,
+        pick: (b) => ({ target: b.aqua, gain: b.aquaGain ?? 0 }),
+      },
+    ];
+
+    // Only search for configured voices that are currently silent.
+    const pending = specs.filter((spec) => {
+      if (this.singleVoiceCount < spec.minVoices) {
+        return false;
+      }
+      if (liveTimes && liveTimes[spec.key] !== null && liveTimes[spec.key] !== undefined) {
+        return false;
+      }
+      const cur = spec.pick(currentBeat);
+      return !(cur.target && cur.gain > 0);
+    });
+
+    if (pending.length === 0) {
+      return null;
+    }
+
+    const entries: Partial<
+      Record<AutocanonizerVoiceKey, AutocanonizerUpcomingVoiceEntry>
+    > = {};
+    let remaining = pending.length;
+    const maxMainTime = mainTime + safeLookahead;
+
+    for (let m = this.currentIndex + 1; m < this.beats.length && remaining > 0; m += 1) {
+      const beat = this.beats[m];
+      if (beat.start > maxMainTime) {
+        break;
+      }
+      for (const spec of pending) {
+        if (entries[spec.key]) {
+          continue;
+        }
+        const picked = spec.pick(beat);
+        if (picked.target && picked.gain > 0) {
+          entries[spec.key] = {
+            audioTimeSec: picked.target.start,
+            secondsUntil: Math.max(0, beat.start - mainTime),
+          };
+          remaining -= 1;
+        }
+      }
+    }
+
+    return Object.keys(entries).length > 0 ? entries : null;
   }
 
   /**

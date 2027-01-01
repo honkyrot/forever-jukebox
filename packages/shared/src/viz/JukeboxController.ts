@@ -43,6 +43,13 @@ export class JukeboxController {
     this.viz.setData(data);
   }
 
+  /**
+   * Supplies the decoded AudioBuffer for PCM-based visualizations (Waveform).
+   */
+  setAudioBuffer(buffer: AudioBuffer | null) {
+    this.viz.setAudioBuffer(buffer);
+  }
+
   setAnchorHighlightEnabled(enabled: boolean) {
     this.viz.setAnchorHighlightEnabled(enabled);
   }

@@ -1,4 +1,4 @@
-import type { Edge, QuantumBase, Segment } from "../engine/types";
+import type { PredictedJump, QuantumBase, Segment } from "../engine/types";
 import {
   extractBeatFeatureVectors,
   type LayoutEdgeControlPointResolver,
@@ -9,7 +9,7 @@ export type CustomVizMode =
   | "matrix"
   | "soundscape"
   | "horizon"
-  | "fingerprint"
+  | "waveform"
   | "constellation"
   | "tapestry"
   | "metro"
@@ -75,10 +75,66 @@ export type HorizonProfile = {
   sectionBoundaries: number[];
 };
 
-export type FingerprintCache = {
-  nx: Float32Array;
-  ny: Float32Array;
-  knotIntensity: Float32Array;
+export type WaveformBounds = {
+  left: number;
+  width: number;
+  overviewTop: number;
+  overviewBottom: number;
+  overviewMidY: number;
+  overviewWaveHalfH: number;
+  overviewArcMaxH: number;
+  deckTop: number;
+  deckBottom: number;
+  deckMidY: number;
+  deckWaveHalfH: number;
+  deckCenterX: number;
+  windowSec: number;
+};
+
+/**
+ * Recorded past jump boundary used to preserve played-audio continuity on the
+ * left (past) half of the Waveform Live Deck after a jump fires.
+ */
+export type WaveformJumpEvent = {
+  fromTimeSec: number;
+  toTimeSec: number;
+  fromIndex: number;
+  toIndex: number;
+  sequenceIndex?: number;
+};
+
+/**
+ * One contiguous audio slice projected onto a sub-interval of the Live Deck
+ * relative to the center playhead (`deckStartOffset..deckEndOffset` in seconds).
+ */
+export type WaveformDeckSegment = {
+  deckStartOffset: number;
+  deckEndOffset: number;
+  audioStartSec: number;
+  audioEndSec: number;
+  isSplicedPreview: boolean;
+};
+
+/**
+ * Visual seam where two WaveformDeckSegments meet at a jump boundary.
+ */
+export type WaveformDeckSplice = {
+  deckOffsetSec: number;
+  fromTimeSec: number;
+  toTimeSec: number;
+  fromIndex: number;
+  toIndex: number;
+  isPast: boolean;
+  sequenceIndex: number;
+};
+
+/**
+ * Complete spliced timeline spanning `[-halfWindowSec, +halfWindowSec]` around
+ * the active playhead for the Jukebox Waveform Live Deck.
+ */
+export type WaveformDeckTimeline = {
+  segments: WaveformDeckSegment[];
+  splices: WaveformDeckSplice[];
 };
 
 export type ConstellationBounds = {
@@ -158,9 +214,9 @@ const SOUNDSCAPE_PADDING_PX = 34;
 const SOUNDSCAPE_DENSITY_SIZE = 48;
 const HORIZON_PADDING_X_PX = 30;
 const HORIZON_PADDING_Y_PX = 28;
-const FINGERPRINT_PADDING_PX = 32;
-const FINGERPRINT_MAX_EDGES = 600;
-const FINGERPRINT_ITERATIONS = 60;
+const WAVEFORM_PADDING_X_PX = 24;
+const WAVEFORM_PADDING_Y_PX = 16;
+export const WAVEFORM_DECK_WINDOW_SEC = 10;
 const TAPESTRY_PADDING_X_PX = 38;
 const TAPESTRY_PADDING_Y_PX = 28;
 const METRO_PADDING_X_PX = 44;
@@ -168,10 +224,6 @@ const METRO_PADDING_Y_PX = 30;
 
 const soundscapeCache = new WeakMap<readonly QuantumBase[], SoundscapeCache>();
 const horizonCache = new WeakMap<readonly QuantumBase[], HorizonProfile>();
-const fingerprintCache = new WeakMap<
-  readonly QuantumBase[],
-  { signature: string; cache: FingerprintCache }
->();
 const constellationCache = new WeakMap<
   readonly QuantumBase[],
   ConstellationData
@@ -929,325 +981,336 @@ export function createHorizonControlPointResolver(): LayoutEdgeControlPointResol
 }
 
 /**
- * Builds a compact signature of active loop edges so Fingerprint caches resize calls
- * while re-folding when thresholds or edge deletions change.
+ * Computes dual-panel geometry for the Waveform visualizer: a full-track
+ * overview with forward/backward jump arc room on top and a 60fps zoomed
+ * scrolling CDJ-style waveform deck below.
  */
-function buildFingerprintEdgeSignature(edges: readonly Edge[]): string {
-  let activeCount = 0;
-  let hash = 2166136261;
-  for (let i = 0; i < edges.length; i += 1) {
-    const edge = edges[i];
-    if (edge.deleted) {
-      continue;
-    }
-    activeCount += 1;
-    hash ^= edge.id;
-    hash = Math.imul(hash, 16777619);
-    hash ^= edge.src.which;
-    hash = Math.imul(hash, 16777619);
-    hash ^= edge.dest.which;
-    hash = Math.imul(hash, 16777619);
-  }
-  return `${activeCount}:${hash >>> 0}`;
+export function getWaveformBounds(width: number, height: number): WaveformBounds {
+  const padX = Math.min(34, Math.max(16, Math.min(WAVEFORM_PADDING_X_PX, width * 0.04)));
+  const padY = Math.min(20, Math.max(10, Math.min(WAVEFORM_PADDING_Y_PX, height * 0.04)));
+  const innerW = Math.max(0, width - padX * 2);
+  const innerH = Math.max(0, height - padY * 2);
+  const gap = Math.max(10, Math.min(18, innerH * 0.035));
+  const overviewH = Math.max(0, (innerH - gap) * 0.5);
+  const overviewTop = padY;
+  const overviewBottom = overviewTop + overviewH;
+  const overviewMidY = overviewTop + overviewH * 0.5;
+  const overviewWaveHalfH = Math.max(8, overviewH * 0.2);
+  const overviewArcMaxH = Math.max(8, overviewH * 0.44);
+
+  const deckTop = overviewBottom + gap;
+  const deckBottom = Math.max(deckTop, height - padY);
+  const deckH = Math.max(0, deckBottom - deckTop);
+  const deckMidY = deckTop + deckH * 0.52;
+  const deckWaveHalfH = Math.max(12, deckH * 0.36);
+
+  return {
+    left: padX,
+    width: innerW,
+    overviewTop,
+    overviewBottom,
+    overviewMidY,
+    overviewWaveHalfH,
+    overviewArcMaxH,
+    deckTop,
+    deckBottom,
+    deckMidY,
+    deckWaveHalfH,
+    deckCenterX: padX + innerW * 0.5,
+    windowSec: WAVEFORM_DECK_WINDOW_SEC,
+  };
 }
 
 /**
- * Computes a deterministic spring-embedded loop topology where the sequential beat spine
- * folds along active branch edges.
+ * Computes total track duration in seconds from beat timestamps for Waveform alignment.
  */
-export function computeFingerprintLayout(
+export function resolveWaveformTrackDuration(
   beats: readonly QuantumBase[],
-  edges: readonly Edge[],
-): FingerprintCache {
-  const signature = buildFingerprintEdgeSignature(edges);
-  const existing = fingerprintCache.get(beats);
-  if (existing && existing.signature === signature) {
-    return existing.cache;
+  audioDuration?: number | null,
+): number {
+  const last = beats[beats.length - 1];
+  const fromBeats = last
+    ? Math.max(0.01, last.start + Math.max(0.05, last.duration))
+    : 0;
+  if (
+    typeof audioDuration === "number" &&
+    Number.isFinite(audioDuration) &&
+    audioDuration > 0
+  ) {
+    return Math.max(audioDuration, fromBeats);
   }
-
-  const count = beats.length;
-  if (count === 0) {
-    const empty: FingerprintCache = {
-      nx: new Float32Array(0),
-      ny: new Float32Array(0),
-      knotIntensity: new Float32Array(0),
-    };
-    fingerprintCache.set(beats, { signature, cache: empty });
-    return empty;
-  }
-  if (count === 1) {
-    const single: FingerprintCache = {
-      nx: new Float32Array([0]),
-      ny: new Float32Array([0]),
-      knotIntensity: new Float32Array([0]),
-    };
-    fingerprintCache.set(beats, { signature, cache: single });
-    return single;
-  }
-  if (count === 2) {
-    const pair: FingerprintCache = {
-      nx: new Float32Array([-0.6, 0.6]),
-      ny: new Float32Array([0, 0]),
-      knotIntensity: new Float32Array([0, 0]),
-    };
-    fingerprintCache.set(beats, { signature, cache: pair });
-    return pair;
-  }
-
-  const px = new Float64Array(count);
-  const py = new Float64Array(count);
-  for (let i = 0; i < count; i += 1) {
-    const angle = (i / count) * Math.PI * 2 - Math.PI / 2;
-    px[i] = Math.cos(angle);
-    py[i] = Math.sin(angle);
-  }
-
-  // Collect active non-adjacent edges ordered by lowest distance, capped for speed.
-  const activeEdges: Edge[] = [];
-  let maxDist = 0;
-  for (const edge of edges) {
-    if (edge.deleted) {
-      continue;
-    }
-    const src = edge.src.which;
-    const dest = edge.dest.which;
-    if (
-      src < 0 ||
-      src >= count ||
-      dest < 0 ||
-      dest >= count ||
-      Math.abs(dest - src) <= 2
-    ) {
-      continue;
-    }
-    activeEdges.push(edge);
-    if (edge.distance > maxDist) {
-      maxDist = edge.distance;
-    }
-  }
-  activeEdges.sort((a, b) => a.distance - b.distance || a.id - b.id);
-  const usedEdges =
-    activeEdges.length > FINGERPRINT_MAX_EDGES
-      ? activeEdges.slice(0, FINGERPRINT_MAX_EDGES)
-      : activeEdges;
-
-  const degrees = new Float64Array(count);
-  for (const edge of usedEdges) {
-    degrees[edge.src.which] += 1;
-    degrees[edge.dest.which] += 1;
-  }
-
-  const lSeq = ((2 * Math.PI) / count) * 1.15;
-  const lEdge = Math.max(0.06, lSeq * 2.5);
-  const kSeq = 0.65;
-  const kBend = 0.18;
-  const fx = new Float64Array(count);
-  const fy = new Float64Array(count);
-  const cellSize = 0.32;
-  const repStrength = 0.012 / Math.sqrt(count);
-  const globalStep = Math.max(1, Math.ceil(count / 48));
-
-  for (let iter = 0; iter < FINGERPRINT_ITERATIONS; iter += 1) {
-    fx.fill(0);
-    fy.fill(0);
-
-    // 1. Sequential elastic backbone + 2-hop bending stiffness.
-    for (let i = 0; i < count - 1; i += 1) {
-      const dx = px[i + 1] - px[i];
-      const dy = py[i + 1] - py[i];
-      const dist = Math.hypot(dx, dy) || 1e-6;
-      const f = (kSeq * (dist - lSeq)) / dist;
-      fx[i] += dx * f;
-      fy[i] += dy * f;
-      fx[i + 1] -= dx * f;
-      fy[i + 1] -= dy * f;
-
-      if (i + 2 < count) {
-        const bdx = px[i + 2] - px[i];
-        const bdy = py[i + 2] - py[i];
-        const bdist = Math.hypot(bdx, bdy) || 1e-6;
-        const bf = (kBend * (bdist - lSeq * 2)) / bdist;
-        fx[i] += bdx * bf;
-        fy[i] += bdy * bf;
-        fx[i + 2] -= bdx * bf;
-        fy[i + 2] -= bdy * bf;
-      }
-    }
-
-    // 2. Branch attraction springs pull similar sections into folds/loops.
-    for (const edge of usedEdges) {
-      const a = edge.src.which;
-      const b = edge.dest.which;
-      const dx = px[b] - px[a];
-      const dy = py[b] - py[a];
-      const dist = Math.hypot(dx, dy) || 1e-6;
-      const sim = maxDist > 0 ? 1 - edge.distance / maxDist : 1;
-      const maxDeg = Math.max(1, degrees[a], degrees[b]);
-      const kEdge = (0.2 * (0.4 + 0.6 * sim)) / Math.sqrt(maxDeg);
-      const f = (kEdge * (dist - lEdge)) / dist;
-      fx[a] += dx * f;
-      fy[a] += dy * f;
-      fx[b] -= dx * f;
-      fy[b] -= dy * f;
-    }
-
-    // 3. Repulsion (exact for small tracks, spatial hash + global stride for large tracks).
-    if (count <= 180) {
-      for (let i = 0; i < count; i += 1) {
-        for (let j = i + 1; j < count; j += 1) {
-          const dx = px[i] - px[j];
-          const dy = py[i] - py[j];
-          const distSq = dx * dx + dy * dy + 1e-4;
-          const f = repStrength / distSq;
-          const rx = dx * f;
-          const ry = dy * f;
-          fx[i] += rx;
-          fy[i] += ry;
-          fx[j] -= rx;
-          fy[j] -= ry;
-        }
-      }
-    } else {
-      const grid = new Map<string, number[]>();
-      for (let i = 0; i < count; i += 1) {
-        const gx = Math.floor(px[i] / cellSize);
-        const gy = Math.floor(py[i] / cellSize);
-        const key = `${gx},${gy}`;
-        let bucket = grid.get(key);
-        if (!bucket) {
-          bucket = [];
-          grid.set(key, bucket);
-        }
-        bucket.push(i);
-      }
-
-      for (let i = 0; i < count; i += 1) {
-        const gx = Math.floor(px[i] / cellSize);
-        const gy = Math.floor(py[i] / cellSize);
-        for (let ox = -1; ox <= 1; ox += 1) {
-          for (let oy = -1; oy <= 1; oy += 1) {
-            const bucket = grid.get(`${gx + ox},${gy + oy}`);
-            if (!bucket) continue;
-            for (const j of bucket) {
-              if (j <= i) continue;
-              const dx = px[i] - px[j];
-              const dy = py[i] - py[j];
-              const distSq = dx * dx + dy * dy + 1e-4;
-              const f = repStrength / distSq;
-              fx[i] += dx * f;
-              fy[i] += dy * f;
-              fx[j] -= dx * f;
-              fy[j] -= dy * f;
-            }
-          }
-        }
-        for (let j = i % globalStep; j < count; j += globalStep) {
-          if (j === i) continue;
-          const dx = px[i] - px[j];
-          const dy = py[i] - py[j];
-          const distSq = dx * dx + dy * dy + 0.04;
-          const f = (repStrength * globalStep * 0.35) / distSq;
-          fx[i] += dx * f;
-          fy[i] += dy * f;
-        }
-      }
-    }
-
-    // 4. Centering gravity + cooled displacement clamp.
-    const step = 0.16 * (1 - iter / 70);
-    const maxDisp = 0.12 * (1 - iter / 75);
-    for (let i = 0; i < count; i += 1) {
-      fx[i] -= px[i] * 0.012;
-      fy[i] -= py[i] * 0.012;
-      let dx = fx[i] * step;
-      let dy = fy[i] * step;
-      const disp = Math.hypot(dx, dy);
-      if (disp > maxDisp && disp > 0) {
-        const scale = maxDisp / disp;
-        dx *= scale;
-        dy *= scale;
-      }
-      px[i] += dx;
-      py[i] += dy;
-    }
-  }
-
-  // Center and uniformly normalize into [-0.92, 0.92] preserving aspect ratio.
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (let i = 0; i < count; i += 1) {
-    if (px[i] < minX) minX = px[i];
-    if (px[i] > maxX) maxX = px[i];
-    if (py[i] < minY) minY = py[i];
-    if (py[i] > maxY) maxY = py[i];
-  }
-  const cx = (minX + maxX) * 0.5;
-  const cy = (minY + maxY) * 0.5;
-  const halfSpan = Math.max(maxX - minX, maxY - minY, 1e-6) * 0.5;
-
-  const nx = new Float32Array(count);
-  const ny = new Float32Array(count);
-  let maxDeg = 0;
-  for (let i = 0; i < count; i += 1) {
-    nx[i] = ((px[i] - cx) / halfSpan) * 0.92;
-    ny[i] = ((py[i] - cy) / halfSpan) * 0.92;
-    if (degrees[i] > maxDeg) maxDeg = degrees[i];
-  }
-
-  const knotIntensity = new Float32Array(count);
-  if (maxDeg > 0) {
-    for (let i = 0; i < count; i += 1) {
-      knotIntensity[i] = degrees[i] / maxDeg;
-    }
-  }
-
-  const result: FingerprintCache = { nx, ny, knotIntensity };
-  fingerprintCache.set(beats, { signature, cache: result });
-  return result;
+  return fromBeats > 0 ? fromBeats : 1;
 }
 
 /**
- * Places beats along the folded loop topology in a centered square bounding box.
+ * Finds the beat index closest to `timeSec` via binary search on beat start times.
  */
-export function createFingerprintPositioner(): LayoutPositioner {
+export function findWaveformBeatAtTime(
+  beats: readonly QuantumBase[],
+  timeSec: number,
+): number {
+  if (beats.length === 0) {
+    return 0;
+  }
+  if (!Number.isFinite(timeSec) || timeSec <= beats[0].start) {
+    return 0;
+  }
+  let low = 0;
+  let high = beats.length - 1;
+  let best = 0;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (beats[mid].start <= timeSec) {
+      best = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  // Snap to the next beat if `timeSec` is closer to its start than the current beat's start.
+  if (best + 1 < beats.length) {
+    const curCenter = beats[best].start + beats[best].duration * 0.5;
+    const nextStart = beats[best + 1].start;
+    if (timeSec > curCenter && Math.abs(nextStart - timeSec) < Math.abs(timeSec - beats[best].start)) {
+      return best + 1;
+    }
+  }
+  return clamp(best, 0, beats.length - 1);
+}
+
+const MAX_WAVEFORM_DECK_SPLICES = 6;
+
+/**
+ * Builds a continuous spliced timeline across `[-halfWindowSec, +halfWindowSec]`
+ * around `focusTime`:
+ * - Future side (`0..+halfWindowSec`) splices at every upcoming `predictedJump`
+ *   so the destination waveform flows seamlessly right after each jump seam.
+ * - Past side (`-halfWindowSec..0`) traces backward through `recentJumps` so
+ *   audio that just played smoothly scrolls off to the left without teleporting.
+ */
+export function buildWaveformDeckTimeline(args: {
+  beats: readonly QuantumBase[];
+  duration: number;
+  focusTime: number;
+  halfWindowSec: number;
+  predictedJumps?: readonly PredictedJump[];
+  recentJumps?: readonly WaveformJumpEvent[];
+}): WaveformDeckTimeline {
+  const {
+    beats,
+    duration,
+    focusTime,
+    halfWindowSec,
+    predictedJumps = [],
+    recentJumps = [],
+  } = args;
+  const safeHalf = Math.max(0.5, halfWindowSec);
+  const safeDur = Math.max(0.01, duration);
+  const clampedFocus = clamp(
+    Number.isFinite(focusTime) ? focusTime : 0,
+    0,
+    safeDur,
+  );
+
+  const pastSegments: WaveformDeckSegment[] = [];
+  const pastSplices: WaveformDeckSplice[] = [];
+
+  // 1. Trace backward through actual past jumps (`0` down to `-safeHalf`).
+  let pastCursorAudio = clampedFocus;
+  let pastCursorOffset = 0;
+  let pastSpliceCount = 0;
+  for (let k = recentJumps.length - 1; k >= 0; k -= 1) {
+    if (pastSpliceCount >= MAX_WAVEFORM_DECK_SPLICES) {
+      break;
+    }
+    const j = recentJumps[k];
+    // Stop chaining if playback moved earlier than this jump's landing time.
+    if (pastCursorAudio < j.toTimeSec - 0.15) {
+      break;
+    }
+    const dist = Math.max(0, pastCursorAudio - j.toTimeSec);
+    const spliceOffset = pastCursorOffset - dist;
+    if (spliceOffset <= -safeHalf + 1e-4) {
+      break;
+    }
+    if (dist > 1e-4) {
+      pastSegments.push({
+        deckStartOffset: spliceOffset,
+        deckEndOffset: pastCursorOffset,
+        audioStartSec: j.toTimeSec,
+        audioEndSec: pastCursorAudio,
+        isSplicedPreview: false,
+      });
+    }
+    pastSplices.push({
+      deckOffsetSec: spliceOffset,
+      fromTimeSec: j.fromTimeSec,
+      toTimeSec: j.toTimeSec,
+      fromIndex: j.fromIndex,
+      toIndex: j.toIndex,
+      isPast: true,
+      sequenceIndex: j.sequenceIndex ?? 0,
+    });
+    pastCursorOffset = spliceOffset;
+    pastCursorAudio = j.fromTimeSec;
+    pastSpliceCount += 1;
+  }
+  if (pastCursorOffset > -safeHalf + 1e-4) {
+    const rem = pastCursorOffset - -safeHalf;
+    pastSegments.push({
+      deckStartOffset: -safeHalf,
+      deckEndOffset: pastCursorOffset,
+      audioStartSec: pastCursorAudio - rem,
+      audioEndSec: pastCursorAudio,
+      isSplicedPreview: false,
+    });
+  }
+  // Reverse so past segments and splices run left-to-right (`-safeHalf -> 0`).
+  pastSegments.reverse();
+  pastSplices.reverse();
+
+  // 2. Trace forward through predicted upcoming jumps (`0` up to `+safeHalf`).
+  const futureSegments: WaveformDeckSegment[] = [];
+  const futureSplices: WaveformDeckSplice[] = [];
+  let futCursorAudio = clampedFocus;
+  let futCursorOffset = 0;
+  let futSpliceCount = 0;
+
+  for (let rank = 0; rank < predictedJumps.length; rank += 1) {
+    if (futSpliceCount >= MAX_WAVEFORM_DECK_SPLICES) {
+      break;
+    }
+    const jump = predictedJumps[rank];
+    const fromBeat = beats[jump.fromIndex];
+    const toBeat = beats[jump.toIndex];
+    if (!fromBeat || !toBeat) {
+      break;
+    }
+    const jumpFromSec = fromBeat.start;
+    const jumpToSec = toBeat.start;
+    const rawDist = jumpFromSec - futCursorAudio;
+
+    // Ignore jumps behind the cursor unless within a small beat-boundary tolerance.
+    if (rawDist < -0.25) {
+      break;
+    }
+    const dist = Math.max(0, rawDist);
+    // Avoid zero-length splice loops on back-to-back identical timestamps.
+    if (futSpliceCount > 0 && dist < 0.02) {
+      break;
+    }
+    const spliceOffset = futCursorOffset + dist;
+    if (spliceOffset >= safeHalf - 1e-4) {
+      break;
+    }
+    if (dist > 1e-4) {
+      futureSegments.push({
+        deckStartOffset: futCursorOffset,
+        deckEndOffset: spliceOffset,
+        audioStartSec: futCursorAudio,
+        audioEndSec: jumpFromSec,
+        isSplicedPreview: futSpliceCount > 0,
+      });
+    }
+    futureSplices.push({
+      deckOffsetSec: spliceOffset,
+      fromTimeSec: jumpFromSec,
+      toTimeSec: jumpToSec,
+      fromIndex: jump.fromIndex,
+      toIndex: jump.toIndex,
+      isPast: false,
+      sequenceIndex: jump.sequenceIndex ?? rank,
+    });
+    futCursorOffset = spliceOffset;
+    futCursorAudio = jumpToSec;
+    futSpliceCount += 1;
+  }
+
+  if (futCursorOffset < safeHalf - 1e-4) {
+    const rem = safeHalf - futCursorOffset;
+    futureSegments.push({
+      deckStartOffset: futCursorOffset,
+      deckEndOffset: safeHalf,
+      audioStartSec: futCursorAudio,
+      audioEndSec: futCursorAudio + rem,
+      isSplicedPreview: futSpliceCount > 0,
+    });
+  }
+
+  // Merge adjacent segments across 0 when no splice sits right on the playhead.
+  const segments = [...pastSegments, ...futureSegments];
+  const splices = [...pastSplices, ...futureSplices];
+  return { segments, splices };
+}
+
+/**
+ * Resolves a clicked deck time offset (seconds relative to center playhead) to
+ * the exact audio timestamp inside the active spliced timeline.
+ */
+export function resolveWaveformDeckTimeAtOffset(
+  timeline: WaveformDeckTimeline,
+  deckOffsetSec: number,
+  fallbackFocusTime: number,
+): number {
+  for (let i = 0; i < timeline.segments.length; i += 1) {
+    const seg = timeline.segments[i];
+    if (
+      deckOffsetSec >= seg.deckStartOffset - 1e-6 &&
+      deckOffsetSec <= seg.deckEndOffset + 1e-6
+    ) {
+      return seg.audioStartSec + (deckOffsetSec - seg.deckStartOffset);
+    }
+  }
+  return fallbackFocusTime + deckOffsetSec;
+}
+
+/**
+ * Places beats proportionally by timestamp along the top overview waveform axis.
+ */
+export function createWaveformPositioner(): LayoutPositioner {
   return (data, width, height) => {
     const count = data.beats.length;
     if (count <= 0) {
       return [];
     }
+    const bounds = getWaveformBounds(width, height);
     if (count === 1) {
-      return [{ x: width / 2, y: height / 2 }];
+      return [{ x: bounds.left + bounds.width * 0.5, y: bounds.overviewMidY }];
     }
-    const side = Math.max(0, Math.min(width, height) - FINGERPRINT_PADDING_PX * 2);
-    const halfSide = side * 0.5;
-    const cx = width * 0.5;
-    const cy = height * 0.5;
-    const cache = computeFingerprintLayout(data.beats, data.edges);
-    return Array.from({ length: count }, (_, i) => ({
-      x: clamp(cx + cache.nx[i] * halfSide, 0, width),
-      y: clamp(cy + cache.ny[i] * halfSide, 0, height),
-    }));
+    const duration = resolveWaveformTrackDuration(data.beats);
+    return Array.from({ length: count }, (_, i) => {
+      const beat = data.beats[i];
+      const frac =
+        duration > 0 && Number.isFinite(beat.start)
+          ? clamp((beat.start + beat.duration * 0.5) / duration, 0, 1)
+          : i / (count - 1);
+      return {
+        x: clamp(bounds.left + frac * bounds.width, 0, width),
+        y: clamp(bounds.overviewMidY, 0, height),
+      };
+    });
   };
 }
 
 /**
- * Applies a gentle perpendicular bow to Fingerprint edges to avoid overlapping the folded spine.
+ * Curves forward Waveform branch arcs above the overview waveform and backward
+ * loop arcs below it, clamped neatly inside the top overview panel bounds.
  */
-export function createFingerprintControlPointResolver(): LayoutEdgeControlPointResolver {
-  return ({ from, to, fromIndex, toIndex }) => {
-    const dx = to.x - from.x;
-    const dy = to.y - from.y;
-    const chord = Math.hypot(dx, dy);
+export function createWaveformControlPointResolver(): LayoutEdgeControlPointResolver {
+  return ({ edge, from, to, fromIndex, toIndex, center }) => {
+    const width = center.x * 2;
+    const height = center.y * 2;
+    const bounds = getWaveformBounds(width, height);
     const midX = (from.x + to.x) * 0.5;
-    const midY = (from.y + to.y) * 0.5;
-    if (chord <= 1e-4) {
-      return [midX, midY];
-    }
-    const bow = Math.min(26, chord * 0.18);
-    const sign = toIndex >= fromIndex ? 1 : -1;
-    return [midX + (-dy / chord) * bow * sign, midY + (dx / chord) * bow * sign];
+    const span = Math.abs(to.x - from.x);
+    const forward =
+      edge !== null ? edge.dest.which >= edge.src.which : toIndex >= fromIndex;
+    const dir = forward ? -1 : 1;
+    // Quadratic Bezier apex reaches 0.5 * ctrlDelta from the horizontal axis.
+    const maxCtrlDelta = Math.max(24, bounds.overviewArcMaxH * 1.9);
+    const desiredDelta = Math.max(bounds.overviewWaveHalfH * 1.7 + 12, span * 0.52);
+    const ctrlDelta = Math.min(maxCtrlDelta, desiredDelta);
+    return [midX, from.y + dir * ctrlDelta];
   };
 }
 

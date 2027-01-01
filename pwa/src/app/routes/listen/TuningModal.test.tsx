@@ -545,4 +545,37 @@ describe("TuningModal", () => {
     expect(container.querySelector("#visual-density-reanalyze-prompt")).not.toBeNull();
     expect(container.querySelector("#sub-beat-snap")).toBeNull();
   });
+
+  it("renders as an overlay dialog with backdrop and Escape close when overlay is true", () => {
+    const onClose = vi.fn();
+    const { container } = render(
+      <TuningModal
+        open={true}
+        overlay={true}
+        playMode="jukebox"
+        tuneForm={baseTuneForm}
+        onTuneFormChange={() => {}}
+        extrasForm={baseExtrasForm}
+        onExtrasFormChange={() => {}}
+        multi={createMulti()}
+        visuals={createVisuals()}
+        detectedBeatsPerBar={4}
+        onClose={onClose}
+        showReset={false}
+        onReset={() => {}}
+      />,
+    );
+
+    const modal = container.querySelector<HTMLDivElement>("#tuning-modal")!;
+    expect(modal.className).toBe("modal open");
+    expect(modal.getAttribute("aria-modal")).toBe("true");
+
+    const backdrop = modal.querySelector<HTMLButtonElement>(".modal-backdrop");
+    expect(backdrop).not.toBeNull();
+    fireEvent.click(backdrop!);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
 });

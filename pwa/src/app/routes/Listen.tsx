@@ -108,6 +108,7 @@ import {
   resolveStoredMultiTrackVisualizationIndex,
   resolveStoredSongSyncVisualizationIndex,
   resolveStoredSpectrumEnabled,
+  resolveStoredTuningModalOverlay,
   resolveStoredVisualizationIndex,
   resolveStoredVolume,
   resolveStoredWubMachineLoop,
@@ -119,6 +120,7 @@ import {
   storeMultiTrackVisualizationIndex,
   storeSongSyncVisualizationIndex,
   storeSpectrumEnabled,
+  storeTuningModalOverlay,
   storeVisualizationIndex,
   storeVolume,
   storeWubMachineLoop,
@@ -352,6 +354,9 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
   } = useSleepTimer({ isSettingsOpen, onExpire: stopPlayback });
   const [theme, setTheme] = React.useState<ThemeName>(() =>
     resolveStoredTheme(),
+  );
+  const [tuningModalOverlay, setTuningModalOverlay] = React.useState<boolean>(
+    () => resolveStoredTuningModalOverlay(),
   );
   const [bringItHomeMode, setBringItHomeMode] = React.useState(false);
   const [branchStatsEnabled, setBranchStatsEnabled] = React.useState<boolean>(
@@ -1463,6 +1468,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
         setAnalysis(result.analysis);
         setReadyFileKey(fileKey);
         playerRef.current?.loadBuffer(result.audioBuffer);
+        vizControllerRef.current?.setAudioBuffer?.(result.audioBuffer);
         autocanonizerRef.current?.setAudio(
           playerRef.current?.getSourceBuffer() ?? null,
           playerRef.current?.getContext() ?? null,
@@ -2105,6 +2111,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
         }
         setPreparingState(null, true);
         player.setRenderedJukeboxAudioBuffer("swing", buffer);
+        vizControllerRef.current?.setAudioBuffer?.(buffer);
         player.setJukeboxAudioMode("swing");
         if (
           playModeRef.current === "jukebox" &&
@@ -2185,6 +2192,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
         }
         setPreparingState(null, true);
         player.setRenderedJukeboxAudioBuffer("instrumental", buffer);
+        vizControllerRef.current?.setAudioBuffer?.(buffer);
         player.setJukeboxAudioMode("instrumental");
         if (
           playModeRef.current === "jukebox" &&
@@ -2825,6 +2833,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     });
 
     player.loadBuffer(built.combined.buffer);
+    vizControllerRef.current?.setAudioBuffer?.(built.combined.buffer);
     player.setPostMixTrackSlices?.(
       built.combined.sliceDurations,
       built.resolvedGainsPct.map((pct) => pct / 100),
@@ -2950,6 +2959,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       try {
         const decoded = await decoder.decode(file);
         await player.loadBuffer(decoded.audioBuffer);
+        vizControllerRef.current?.setAudioBuffer?.(decoded.audioBuffer);
       } catch {
         // Keep buffer if decode fails.
       }
@@ -3671,6 +3681,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     isRunning,
     isPaused,
     isTuningOpen,
+    isTuningOverlay: tuningModalOverlay,
     isInfoOpen,
     isExportOpen,
     isQueueOpen,
@@ -3933,6 +3944,11 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
         setTheme(option);
         applyTheme(option);
         vizControllerRef.current?.refresh();
+      }}
+      tuningModalOverlay={tuningModalOverlay}
+      onTuningModalOverlayChange={(enabled) => {
+        setTuningModalOverlay(enabled);
+        storeTuningModalOverlay(enabled);
       }}
       sleepTimer={sleepTimer}
       pendingSleepTimerDurationMs={pendingSleepTimerDurationMs}
@@ -4751,9 +4767,12 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
         </div>
       </div>
 
-      {isTuningOpen ? (
+      {/* Defer mounting the overlay dialog while Settings is open so toggling
+          this preference inside Settings never steals focus or stack order. */}
+      {isTuningOpen && (!tuningModalOverlay || !isSettingsOpen) ? (
         <TuningModal
           open={isTuningOpen}
+          overlay={tuningModalOverlay}
           playMode={playMode}
           tuneForm={tuneForm}
           onTuneFormChange={handleTuneFormChange}

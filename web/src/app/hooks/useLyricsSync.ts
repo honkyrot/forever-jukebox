@@ -283,6 +283,9 @@ export function useLyricsSync(): LyricsSyncResult {
                 ? autocanonizerAquaSeconds
                 : null;
         const inUnison = live ? live.inUnison : false;
+        const upcomingEntries = live
+          ? (ctx.autocanonizer?.getUpcomingVoiceEntries?.(2.5) ?? null)
+          : null;
 
         return {
           mode: "autocanonizer",
@@ -297,6 +300,7 @@ export function useLyricsSync(): LyricsSyncResult {
             redTimeSec,
             limeTimeSec,
             aquaTimeSec,
+            upcomingEntries,
             offsetSec: lyricsOffsetSec,
             inUnison,
           }),

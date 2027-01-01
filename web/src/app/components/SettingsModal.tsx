@@ -133,6 +133,10 @@ export function SettingsModal() {
   const setHeroTitleBpmSyncEnabled = useAppStore(
     (state) => state.setHeroTitleBpmSyncEnabled,
   );
+  const tuningModalOverlay = useAppStore((state) => state.tuningModalOverlay);
+  const setTuningModalOverlay = useAppStore(
+    (state) => state.setTuningModalOverlay,
+  );
   const configuredDurationMs = useAppStore(
     (state) => state.sleepTimer.configuredDurationMs,
   );
@@ -316,6 +320,25 @@ export function SettingsModal() {
             <span>{t("settings.heroTitleBpmSyncLabel")}</span>
           </label>
           <span className="hint">{t("settings.heroTitleBpmSyncHint")}</span>
+        </section>
+
+        <section className="settings-section">
+          <div className="label-line">{t("settings.tuningModalOverlay")}</div>
+          <label
+            className="settings-toggle-option"
+            htmlFor="settings-tuning-modal-overlay"
+          >
+            <input
+              id="settings-tuning-modal-overlay"
+              type="checkbox"
+              checked={tuningModalOverlay}
+              onChange={(event) =>
+                setTuningModalOverlay(event.target.checked)
+              }
+            />
+            <span>{t("settings.tuningModalOverlayLabel")}</span>
+          </label>
+          <span className="hint">{t("settings.tuningModalOverlayHint")}</span>
         </section>
 
         <section className="settings-section">

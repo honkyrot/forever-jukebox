@@ -432,12 +432,12 @@ describe("VizTop", () => {
     vi.useFakeTimers();
     try {
       h.getCount.mockReturnValue(VISUALIZATION_LABELS.length);
-      const fingerprintIdx = VISUALIZATION_LABELS.indexOf("Fingerprint");
+      const waveformIdx = VISUALIZATION_LABELS.indexOf("Waveform");
       const metroIdx = VISUALIZATION_LABELS.indexOf("Metro");
       act(() => {
         useAppStore.setState({
           playMode: "jukebox",
-          activeVizIndex: fingerprintIdx,
+          activeVizIndex: waveformIdx,
           audioLoaded: true,
           analysisLoaded: true,
           multiTrackEnabled: false,
@@ -447,7 +447,7 @@ describe("VizTop", () => {
       render(<VizTop />);
       const desc = document.getElementById("viz-description");
       expect(desc).not.toBeNull();
-      expect(desc!.textContent).toBe(getVisualizationDescription(fingerprintIdx));
+      expect(desc!.textContent).toBe(getVisualizationDescription(waveformIdx));
       expect(desc!.classList.contains("is-visible")).toBe(false);
 
       // Switching visualizations temporarily shows the tooltip, then fades out after 3.5s.
@@ -688,6 +688,7 @@ describe("VizTop", () => {
       "Stereo Soundstage",
       "Tape Loop",
       "Voice Lanes",
+      "Waveform",
       "Manifold",
     ]);
 

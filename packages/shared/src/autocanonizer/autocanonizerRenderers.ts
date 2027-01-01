@@ -20,6 +20,12 @@ import {
   type Camera3D,
 } from "../viz/viz3dLayouts";
 import type { WebGL3DLayer } from "../viz/viz3dWebGL";
+import {
+  resolveTimeLockedBinsPerBucket,
+  resolveWaveformPeaks,
+  sampleTimeLockedWaveformWindow,
+  sampleWaveformWindow,
+} from "../viz/waveformPeaks";
 import type { CanonizerBeat } from "./AutocanonizerViz";
 
 export type CanonizerSection = { start: number; duration: number };
@@ -84,6 +90,9 @@ export interface AutocanonizerRenderState {
   useSquareBeats?: boolean;
   camera3D?: Camera3D;
   webgl3D?: WebGL3DLayer | null;
+  mainAudioBuffer?: AudioBuffer | null;
+  otherAudioBuffer?: AudioBuffer | null;
+  liveVoiceTimes?: Partial<Record<AutocanonizerVoiceKey, number | null>> | null;
 }
 
 interface VoiceLaneGeometry {
@@ -4414,11 +4423,1168 @@ function hitTestAutocanonizerManifold(
 }
 
 // ============================================================================
+// 11. Waveform (Full-track PCM overview + canon arcs + stacked live voice strips)
+// ============================================================================
+
+const AUTOCANONIZER_WAVEFORM_WINDOW_SEC = 8;
+
+interface AutocanonizerOverviewStrip {
+  sourceIndex: 0 | 1;
+  label: string;
+  x: number;
+  width: number;
+  topY: number;
+  bottomY: number;
+  midY: number;
+  waveHalfH: number;
+  arcMaxH: number;
+  duration: number;
+  beats: readonly CanonizerBeat[];
+  sections: readonly CanonizerSection[];
+  audioBuffer: AudioBuffer | null | undefined;
+}
+
+interface AutocanonizerVoiceStripGeometry {
+  voiceIndex: number;
+  x: number;
+  width: number;
+  centerX: number;
+  topY: number;
+  bottomY: number;
+  midY: number;
+  waveHalfH: number;
+  gutterX: number;
+  gutterWidth: number;
+}
+
+interface AutocanonizerWaveformLayout {
+  padX: number;
+  overviewTop: number;
+  overviewBottom: number;
+  overviewStrips: AutocanonizerOverviewStrip[];
+  stripsTop: number;
+  stripsBottom: number;
+  voiceStrips: AutocanonizerVoiceStripGeometry[];
+  windowSec: number;
+  sharedDuration: number;
+}
+
+/**
+ * Formats seconds as compact `m:ss.d` for the Autocanonizer Waveform center playhead badge.
+ */
+function formatWaveformReadout(seconds: number): string {
+  const clamped = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  const mins = Math.floor(clamped / 60);
+  const secs = Math.floor(clamped % 60);
+  const tenths = Math.floor((clamped - Math.floor(clamped)) * 10);
+  return `${mins}:${String(secs).padStart(2, "0")}.${tenths}`;
+}
+
+/**
+ * Computes top overview waveform geometry and bottom stacked live-scrolling
+ * voice strip geometry for single-song (2–8 voices) and dual-song (2/4/8 voices).
+ */
+function computeAutocanonizerWaveformLayout(
+  state: AutocanonizerRenderState,
+): AutocanonizerWaveformLayout | null {
+  const voiceCount = state.voices.length;
+  if (voiceCount === 0 || state.width <= 0 || state.height <= 0) {
+    return null;
+  }
+  const padX = clamp(state.width * 0.025, 14, 24);
+  const padTop = 12;
+  const padBottom = 12;
+  const sectionGap = 10;
+  const innerW = Math.max(40, state.width - padX * 2);
+  const innerH = Math.max(80, state.height - padTop - padBottom - sectionGap);
+  const overviewFraction = voiceCount >= 6 ? 0.3 : voiceCount >= 4 ? 0.34 : 0.38;
+  const overviewH = Math.max(52, innerH * overviewFraction);
+  const overviewTop = padTop;
+  const overviewBottom = overviewTop + overviewH;
+
+  const sharedDuration = state.isDual
+    ? Math.max(0.01, state.trackDuration, state.otherDuration)
+    : Math.max(0.01, state.trackDuration);
+
+  const overviewStrips: AutocanonizerOverviewStrip[] = [];
+  if (state.isDual && state.otherBeats.length > 0) {
+    const dualGap = 6;
+    const eachH = Math.max(22, (overviewH - dualGap) * 0.5);
+    const labelW = clamp(state.width * 0.08, 48, 66);
+    const stripX = padX + labelW;
+    const stripW = Math.max(40, innerW - labelW);
+    overviewStrips.push({
+      sourceIndex: 0,
+      label: "Song 1",
+      x: stripX,
+      width: stripW,
+      topY: overviewTop,
+      bottomY: overviewTop + eachH,
+      midY: overviewTop + eachH * 0.5,
+      waveHalfH: Math.max(6, eachH * 0.24),
+      arcMaxH: Math.max(8, eachH * 0.44),
+      duration: Math.max(0.01, state.trackDuration),
+      beats: state.beats,
+      sections: state.sections,
+      audioBuffer: state.mainAudioBuffer,
+    });
+    const top2 = overviewTop + eachH + dualGap;
+    overviewStrips.push({
+      sourceIndex: 1,
+      label: "Song 2",
+      x: stripX,
+      width: stripW,
+      topY: top2,
+      bottomY: top2 + eachH,
+      midY: top2 + eachH * 0.5,
+      waveHalfH: Math.max(6, eachH * 0.24),
+      arcMaxH: Math.max(8, eachH * 0.44),
+      duration: Math.max(0.01, state.otherDuration),
+      beats: state.otherBeats,
+      sections: state.otherSections,
+      audioBuffer: state.otherAudioBuffer,
+    });
+  } else {
+    overviewStrips.push({
+      sourceIndex: 0,
+      label: "",
+      x: padX,
+      width: innerW,
+      topY: overviewTop,
+      bottomY: overviewBottom,
+      midY: overviewTop + overviewH * 0.5,
+      waveHalfH: Math.max(10, overviewH * 0.24),
+      arcMaxH: Math.max(14, overviewH * 0.46),
+      duration: Math.max(0.01, state.trackDuration),
+      beats: state.beats,
+      sections: state.sections,
+      audioBuffer: state.mainAudioBuffer,
+    });
+  }
+
+  const stripsTop = overviewBottom + sectionGap;
+  const stripsBottom = Math.max(stripsTop + 32, state.height - padBottom);
+  const labelGutter = clamp(state.width * 0.14, 82, 128);
+  const stripX = padX + labelGutter;
+  const stripW = Math.max(40, state.width - stripX - padX);
+  const rowGap = voiceCount >= 7 ? 3 : voiceCount >= 5 ? 4 : 6;
+  const hasDualSplit =
+    state.isDual && state.voices.some((v) => v.sourceIndex === 1);
+  const splitExtraGap = hasDualSplit ? 8 : 0;
+  const availStripsH = Math.max(
+    voiceCount * 16,
+    stripsBottom - stripsTop - rowGap * Math.max(0, voiceCount - 1) - splitExtraGap,
+  );
+  const rowH = availStripsH / voiceCount;
+
+  const voiceStrips: AutocanonizerVoiceStripGeometry[] = [];
+  let cursorY = stripsTop;
+  let splitApplied = false;
+  for (let i = 0; i < voiceCount; i += 1) {
+    const voice = state.voices[i];
+    if (hasDualSplit && !splitApplied && voice.sourceIndex === 1) {
+      cursorY += splitExtraGap;
+      splitApplied = true;
+    }
+    const topY = cursorY;
+    const bottomY = topY + rowH;
+    voiceStrips.push({
+      voiceIndex: i,
+      x: stripX,
+      width: stripW,
+      centerX: stripX + stripW * 0.5,
+      topY,
+      bottomY,
+      midY: topY + rowH * 0.5,
+      waveHalfH: Math.max(5, rowH * 0.42),
+      gutterX: padX,
+      gutterWidth: labelGutter - 6,
+    });
+    cursorY = bottomY + rowGap;
+  }
+
+  return {
+    padX,
+    overviewTop,
+    overviewBottom,
+    overviewStrips,
+    stripsTop,
+    stripsBottom,
+    voiceStrips,
+    windowSec: AUTOCANONIZER_WAVEFORM_WINDOW_SEC,
+    sharedDuration,
+  };
+}
+
+/**
+ * Resolves the continuous live audio time (seconds) for an Autocanonizer voice,
+ * preferring AudioContext-anchored `liveVoiceTimes` and falling back to beat start.
+ */
+function resolveAutocanonizerVoiceTime(
+  state: AutocanonizerRenderState,
+  voice: AutocanonizerVoiceDescriptor,
+): number | null {
+  const live = state.liveVoiceTimes?.[voice.key];
+  if (typeof live === "number" && Number.isFinite(live)) {
+    return clamp(live, 0, Math.max(0.01, voice.sourceDuration));
+  }
+  if (voice.activeBeatIndex !== null) {
+    const beat = voice.sourceBeats[voice.activeBeatIndex];
+    if (beat) {
+      return clamp(beat.start, 0, Math.max(0.01, voice.sourceDuration));
+    }
+  }
+  // Before playback begins, preview beat 0 targets so the strips are populated immediately.
+  if (state.currentIndex < 0 && state.beats.length > 0) {
+    const previewTarget = voice.isMain ? state.beats[0] : voice.targetAt(0);
+    if (previewTarget) {
+      return clamp(previewTarget.start, 0, Math.max(0.01, voice.sourceDuration));
+    }
+    return 0;
+  }
+  return null;
+}
+
+/**
+ * Draws the Autocanonizer Waveform base canvas:
+ * - Top full-track PCM overview(s) with section strips and colored canon jump arcs.
+ * - Bottom stacked voice strip frames, voice labels, and zero-crossing baselines.
+ */
+function drawAutocanonizerWaveformBase(
+  ctx: CanvasRenderingContext2D,
+  state: AutocanonizerRenderState,
+): void {
+  const layout = computeAutocanonizerWaveformLayout(state);
+  if (!layout || state.beats.length === 0) {
+    return;
+  }
+
+  ctx.save();
+
+  // 1. Overview card backdrop & border.
+  const overviewW = Math.max(0, state.width - layout.padX * 2);
+  ctx.fillStyle = "rgba(255, 255, 255, 0.025)";
+  ctx.fillRect(
+    layout.padX,
+    layout.overviewTop,
+    overviewW,
+    layout.overviewBottom - layout.overviewTop,
+  );
+  ctx.strokeStyle = "rgba(148, 197, 255, 0.14)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(
+    layout.padX,
+    layout.overviewTop,
+    overviewW,
+    layout.overviewBottom - layout.overviewTop,
+  );
+
+  // 2. Render each overview PCM strip (1 in solo mode, 2 in dual-song mode).
+  for (const strip of layout.overviewStrips) {
+    const peaks = resolveWaveformPeaks(
+      strip.audioBuffer,
+      strip.beats,
+      strip.duration,
+    );
+    const spanRatio = clamp(strip.duration / layout.sharedDuration, 0.05, 1);
+    const activeW = strip.width * spanRatio;
+
+    if (strip.label && typeof ctx.fillText === "function") {
+      ctx.font = "600 10px system-ui, sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle =
+        strip.sourceIndex === 0
+          ? "rgba(130, 185, 255, 0.85)"
+          : "rgba(255, 140, 232, 0.85)";
+      ctx.fillText(strip.label, layout.padX + 6, strip.midY);
+    }
+
+    // Canon jump arcs for voices belonging to this overview source track.
+    const stripVoices = state.voices.filter(
+      (v) => !v.isMain && v.sourceIndex === strip.sourceIndex,
+    );
+    for (let vi = 0; vi < stripVoices.length; vi += 1) {
+      const voice = stripVoices[vi];
+      let maxDelta = 1;
+      for (let i = 0; i < state.beats.length - 1; i += 1) {
+        const cur = voice.targetAt(i);
+        const next = voice.targetAt(i + 1);
+        if (!cur || !next) continue;
+        const delta = Math.abs(next.which - cur.which);
+        if (delta > maxDelta) maxDelta = delta;
+      }
+
+      const dir = vi % 2 === 0 ? -1 : 1;
+      ctx.strokeStyle = colorWithAlpha(
+        voice.color,
+        stripVoices.length >= 4 ? 0.34 : 0.48,
+      );
+      ctx.lineWidth = stripVoices.length >= 4 ? 1.2 : 1.7;
+
+      for (let i = 1; i < state.beats.length - 1; i += 1) {
+        const cur = voice.targetAt(i);
+        const next = voice.targetAt(i + 1);
+        if (!cur || !next) continue;
+        const delta = next.which - cur.which;
+        if (delta === 1) continue;
+        const fromX =
+          strip.x + (strip.width * cur.start) / layout.sharedDuration;
+        const toX =
+          strip.x + (strip.width * next.start) / layout.sharedDuration;
+        const cx = (fromX + toX) * 0.5;
+        const apex =
+          strip.waveHalfH * 0.8 +
+          (Math.abs(delta) / maxDelta) *
+            Math.max(4, strip.arcMaxH - strip.waveHalfH * 0.8);
+        const cy = strip.midY + dir * apex * 1.9;
+        ctx.beginPath();
+        ctx.moveTo(fromX, strip.midY);
+        ctx.quadraticCurveTo(cx, cy, toX, strip.midY);
+        ctx.stroke();
+      }
+    }
+
+    // Mirrored overview PCM waveform bars (solid gapless columns).
+    const cols = Math.max(48, Math.min(1600, Math.floor(activeW)));
+    const colW = activeW / cols;
+    const sampled = sampleWaveformWindow(peaks, 0, strip.duration, cols, false);
+    const baseHue = strip.sourceIndex === 0 ? 212 : 316;
+
+    for (let c = 0; c < sampled.count; c += 1) {
+      if (!sampled.inBounds[c]) continue;
+      const x0 = Math.round(strip.x + c * colW);
+      const x1 = Math.round(strip.x + (c + 1) * colW);
+      const barW = x1 - x0;
+      if (barW <= 0) continue;
+      const posH = Math.max(1, Math.abs(sampled.max[c]) * strip.waveHalfH);
+      const negH = Math.max(1, Math.abs(sampled.min[c]) * strip.waveHalfH);
+      const rmsH = Math.max(0.8, sampled.rms[c] * strip.waveHalfH);
+      const bright = sampled.brightness[c];
+      const hue = baseHue - 24 * (1 - bright);
+
+      ctx.fillStyle = `hsla(${hue.toFixed(1)}, 78%, 62%, 0.32)`;
+      ctx.fillRect(x0, strip.midY - posH, barW, posH + negH);
+
+      ctx.fillStyle = `hsla(${hue.toFixed(1)}, 86%, 70%, 0.68)`;
+      ctx.fillRect(x0, strip.midY - rmsH, barW, rmsH * 2);
+    }
+
+    // Thin section ribbon along the centerline of the overview.
+    const secH = state.isDual ? 2 : 3;
+    for (let s = 0; s < strip.sections.length; s += 1) {
+      const sec = strip.sections[s];
+      const sx = strip.x + (strip.width * sec.start) / layout.sharedDuration;
+      const sw = Math.max(
+        1,
+        (strip.width * sec.duration) / layout.sharedDuration,
+      );
+      ctx.fillStyle = sectionHueColor(s, 0.55);
+      ctx.fillRect(sx, strip.midY - secH * 0.5, sw, secH);
+    }
+  }
+
+  // 3. Stacked live-scrolling voice strip cards and static labels.
+  for (let i = 0; i < layout.voiceStrips.length; i += 1) {
+    const strip = layout.voiceStrips[i];
+    const voice = state.voices[i];
+    if (!voice) continue;
+
+    // Subtle divider between Song 1 and Song 2 voices in dual-song mode.
+    if (
+      state.isDual &&
+      i > 0 &&
+      voice.sourceIndex === 1 &&
+      state.voices[i - 1]?.sourceIndex === 0
+    ) {
+      const dividerY = (layout.voiceStrips[i - 1].bottomY + strip.topY) * 0.5;
+      ctx.save();
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+      ctx.lineWidth = 1;
+      if (typeof ctx.setLineDash === "function") {
+        ctx.setLineDash([5, 5]);
+      }
+      ctx.beginPath();
+      ctx.moveTo(layout.padX, dividerY);
+      ctx.lineTo(state.width - layout.padX, dividerY);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Alternating row backdrop.
+    ctx.fillStyle =
+      i % 2 === 0 ? "rgba(255, 255, 255, 0.025)" : "rgba(255, 255, 255, 0.045)";
+    ctx.fillRect(
+      layout.padX,
+      strip.topY,
+      overviewW,
+      strip.bottomY - strip.topY,
+    );
+
+    // Strip border around the scrolling deck area.
+    ctx.strokeStyle = colorWithAlpha(voice.color, 0.18);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(
+      strip.x,
+      strip.topY,
+      strip.width,
+      strip.bottomY - strip.topY,
+    );
+
+    // Zero-crossing baseline.
+    ctx.strokeStyle = colorWithAlpha(voice.color, 0.22);
+    ctx.beginPath();
+    ctx.moveTo(strip.x, strip.midY);
+    ctx.lineTo(strip.x + strip.width, strip.midY);
+    ctx.stroke();
+
+    // Left voice color pill + label.
+    const dotX = strip.gutterX + 10;
+    ctx.fillStyle = voice.color;
+    ctx.beginPath();
+    ctx.arc(dotX, strip.midY, 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (typeof ctx.fillText === "function") {
+      ctx.font =
+        layout.voiceStrips.length >= 7
+          ? "600 10px system-ui, sans-serif"
+          : "600 11px system-ui, sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = colorWithAlpha(voice.color, 0.95);
+      ctx.fillText(
+        voice.label,
+        dotX + 8,
+        strip.midY,
+        Math.max(24, strip.gutterWidth - 48),
+      );
+    }
+  }
+
+  // Subtle -4s / +4s window indicators on the last voice strip.
+  const lastStrip = layout.voiceStrips[layout.voiceStrips.length - 1];
+  if (lastStrip && typeof ctx.fillText === "function") {
+    const halfWin = layout.windowSec * 0.5;
+    ctx.font = "600 9.5px system-ui, sans-serif";
+    ctx.fillStyle = "rgba(200, 218, 240, 0.42)";
+    ctx.textBaseline = "bottom";
+    ctx.textAlign = "left";
+    ctx.fillText(`-${halfWin.toFixed(0)}s`, lastStrip.x + 6, lastStrip.bottomY - 2);
+    ctx.textAlign = "right";
+    ctx.fillText(
+      `+${halfWin.toFixed(0)}s`,
+      lastStrip.x + lastStrip.width - 6,
+      lastStrip.bottomY - 2,
+    );
+  }
+
+  ctx.restore();
+}
+
+interface AutocanonizerVoiceDeckSegment {
+  deckStartOffset: number;
+  deckEndOffset: number;
+  audioStartSec: number;
+  audioEndSec: number;
+}
+
+interface AutocanonizerVoiceDeckSeam {
+  deckOffsetSec: number;
+  kind: "enter" | "jump" | "mute";
+  toTimeSec: number;
+  forward: boolean;
+}
+
+interface AutocanonizerVoiceTimeline {
+  segments: AutocanonizerVoiceDeckSegment[];
+  seams: AutocanonizerVoiceDeckSeam[];
+  nextEntrySec: number | null;
+}
+
+/**
+ * Builds the deterministic spliced canon timeline for one Autocanonizer voice
+ * across `[-halfWin, +halfWin]` centered on `mainTime`. Silent spans remain
+ * empty while upcoming entries, canon jumps, and cut-outs glide seamlessly
+ * across the center playhead without popping in or teleporting.
+ */
+export function buildAutocanonizerVoiceTimeline(
+  state: AutocanonizerRenderState,
+  voice: AutocanonizerVoiceDescriptor,
+  mainTime: number,
+  voiceLiveTime: number | null,
+  halfWin: number,
+): AutocanonizerVoiceTimeline {
+  const safeHalf = Math.max(0.5, halfWin);
+  const srcDur = Math.max(0.01, voice.sourceDuration);
+
+  // During finish-out (main ended, trailing voices play linearly), fall back to linear voice time.
+  if (state.inFinishOut) {
+    if (voiceLiveTime === null) {
+      return { segments: [], seams: [], nextEntrySec: null };
+    }
+    return {
+      segments: [
+        {
+          deckStartOffset: -safeHalf,
+          deckEndOffset: safeHalf,
+          audioStartSec: voiceLiveTime - safeHalf,
+          audioEndSec: voiceLiveTime + safeHalf,
+        },
+      ],
+      seams: [],
+      nextEntrySec: null,
+    };
+  }
+
+  // Main voice runs linearly along `0..trackDuration`.
+  if (voice.isMain) {
+    const startMain = Math.max(0, mainTime - safeHalf);
+    const endMain = Math.min(state.trackDuration, mainTime + safeHalf);
+    if (endMain <= startMain + 1e-4) {
+      return { segments: [], seams: [], nextEntrySec: null };
+    }
+    return {
+      segments: [
+        {
+          deckStartOffset: startMain - mainTime,
+          deckEndOffset: endMain - mainTime,
+          audioStartSec: startMain,
+          audioEndSec: endMain,
+        },
+      ],
+      seams: [],
+      nextEntrySec: null,
+    };
+  }
+
+  const mainBeats = state.beats;
+  if (mainBeats.length === 0) {
+    return { segments: [], seams: [], nextEntrySec: null };
+  }
+
+  const winStartMain = mainTime - safeHalf;
+  const winEndMain = mainTime + safeHalf;
+  const firstIdx = Math.max(0, findBeatIndexByTime(mainBeats, winStartMain) - 1);
+
+  type Run = {
+    startMainSec: number;
+    endMainSec: number;
+    startAudioSec: number;
+    firstTargetWhich: number;
+    lastTargetWhich: number;
+  };
+
+  const runs: Run[] = [];
+  const seams: AutocanonizerVoiceDeckSeam[] = [];
+  let activeRun: Run | null = null;
+  let prevHadTarget = false;
+  let prevTargetWhich: number | null = null;
+
+  // Seed predecessor state from the beat immediately preceding the scan start.
+  if (firstIdx > 0) {
+    const prevTarget = voice.targetAt(firstIdx - 1);
+    prevHadTarget = prevTarget !== null;
+    prevTargetWhich = prevTarget ? prevTarget.which : null;
+  }
+
+  for (let m = firstIdx; m < mainBeats.length; m += 1) {
+    const mb = mainBeats[m];
+    const mbStart = mb.start;
+    const nextMb = mainBeats[m + 1];
+    // Align beat end with next beat start when sequential so adjacent runs meet with zero seam gap.
+    const mbEnd =
+      nextMb && nextMb.start > mbStart
+        ? nextMb.start
+        : mbStart + Math.max(0.01, mb.duration);
+    if (mbStart >= winEndMain) {
+      break;
+    }
+    const target = voice.targetAt(m);
+    if (mbEnd <= winStartMain) {
+      prevHadTarget = target !== null;
+      prevTargetWhich = target ? target.which : null;
+      continue;
+    }
+
+    if (target !== null) {
+      const contiguous =
+        activeRun !== null && target.which === activeRun.lastTargetWhich + 1;
+      if (contiguous && activeRun) {
+        activeRun.endMainSec = mbEnd;
+        activeRun.lastTargetWhich = target.which;
+      } else {
+        if (activeRun) {
+          runs.push(activeRun);
+        }
+        // Only record a transition seam if the boundary falls inside the visible window.
+        if (mbStart > winStartMain + 1e-4 && mbStart < winEndMain - 1e-4) {
+          const isJump = prevHadTarget && prevTargetWhich !== null;
+          seams.push({
+            deckOffsetSec: mbStart - mainTime,
+            kind: isJump ? "jump" : "enter",
+            toTimeSec: target.start,
+            forward:
+              prevTargetWhich !== null ? target.which >= prevTargetWhich : true,
+          });
+        }
+        activeRun = {
+          startMainSec: mbStart,
+          endMainSec: mbEnd,
+          startAudioSec: target.start,
+          firstTargetWhich: target.which,
+          lastTargetWhich: target.which,
+        };
+      }
+      prevHadTarget = true;
+      prevTargetWhich = target.which;
+    } else {
+      if (activeRun) {
+        runs.push(activeRun);
+        activeRun = null;
+        if (mbStart > winStartMain + 1e-4 && mbStart < winEndMain - 1e-4) {
+          seams.push({
+            deckOffsetSec: mbStart - mainTime,
+            kind: "mute",
+            toTimeSec: 0,
+            forward: true,
+          });
+        }
+      }
+      prevHadTarget = false;
+      prevTargetWhich = null;
+    }
+  }
+  if (activeRun) {
+    runs.push(activeRun);
+  }
+
+  const segments: AutocanonizerVoiceDeckSegment[] = [];
+  for (const run of runs) {
+    const clippedStartMain = Math.max(winStartMain, run.startMainSec);
+    const clippedEndMain = Math.min(winEndMain, run.endMainSec);
+    if (clippedEndMain <= clippedStartMain + 1e-4) {
+      continue;
+    }
+    const deckStartOffset = clippedStartMain - mainTime;
+    const deckEndOffset = clippedEndMain - mainTime;
+    const expectedAudioAtZero = run.startAudioSec + (mainTime - run.startMainSec);
+    let audioStartSec: number;
+    let audioEndSec: number;
+
+    // Anchor the run spanning the center playhead to Web Audio time ONLY when
+    // `voiceLiveTime` actually belongs to this run (guards against timer jitter
+    // right as `mainTime` crosses a canon jump boundary before `playBeat` fires).
+    const activeBeatMatchesRun =
+      voice.activeBeatIndex === null ||
+      (voice.activeBeatIndex >= run.firstTargetWhich &&
+        voice.activeBeatIndex <= run.lastTargetWhich);
+    const liveTimeBelongsToRun =
+      voiceLiveTime !== null &&
+      activeBeatMatchesRun &&
+      Math.abs(voiceLiveTime - expectedAudioAtZero) < 0.25;
+
+    if (
+      deckStartOffset <= 1e-4 &&
+      deckEndOffset >= -1e-4 &&
+      liveTimeBelongsToRun &&
+      voiceLiveTime !== null
+    ) {
+      audioStartSec = voiceLiveTime + deckStartOffset;
+      audioEndSec = voiceLiveTime + deckEndOffset;
+    } else {
+      audioStartSec = run.startAudioSec + (clippedStartMain - run.startMainSec);
+      audioEndSec = run.startAudioSec + (clippedEndMain - run.startMainSec);
+    }
+
+    audioStartSec = clamp(audioStartSec, -safeHalf, srcDur + safeHalf);
+    audioEndSec = clamp(audioEndSec, -safeHalf, srcDur + safeHalf);
+    segments.push({
+      deckStartOffset,
+      deckEndOffset,
+      audioStartSec,
+      audioEndSec,
+    });
+  }
+
+  let nextEntrySec: number | null = null;
+  if (voiceLiveTime === null) {
+    for (const seam of seams) {
+      if (seam.kind === "enter" && seam.deckOffsetSec >= 0) {
+        nextEntrySec = seam.deckOffsetSec;
+        break;
+      }
+    }
+  }
+
+  return { segments, seams, nextEntrySec };
+}
+
+/**
+ * Draws the 60fps Autocanonizer Waveform overlay:
+ * - Overview zoom bracket and multi-voice glowing playheads + unison lock rings.
+ * - Stacked live-scrolling spliced PCM voice strips locked to a shared center playhead.
+ */
+function drawAutocanonizerWaveformOverlay(
+  ctx: CanvasRenderingContext2D,
+  state: AutocanonizerRenderState,
+): void {
+  const layout = computeAutocanonizerWaveformLayout(state);
+  if (!layout || state.beats.length === 0) {
+    return;
+  }
+
+  const halfWin = layout.windowSec * 0.5;
+  const mainVoice = state.voices[0];
+  const mainTime = mainVoice
+    ? resolveAutocanonizerVoiceTime(state, mainVoice) ?? 0
+    : 0;
+
+  // Pre-resolve peaks per source track (O(1) WeakMap cache hits after first frame).
+  const mainPeaks = resolveWaveformPeaks(
+    state.mainAudioBuffer,
+    state.beats,
+    state.trackDuration,
+  );
+  const otherPeaks =
+    state.isDual && state.otherBeats.length > 0
+      ? resolveWaveformPeaks(
+          state.otherAudioBuffer,
+          state.otherBeats,
+          state.otherDuration,
+        )
+      : mainPeaks;
+
+  const resolvedTimes = state.voices.map((voice) =>
+    resolveAutocanonizerVoiceTime(state, voice),
+  );
+
+  ctx.save();
+
+  // 1. Overview zoom bracket around main voice + per-voice playhead needles.
+  const mainOverview = layout.overviewStrips[0];
+  if (mainOverview) {
+    const winX0 =
+      mainOverview.x +
+      (mainOverview.width * Math.max(0, mainTime - halfWin)) /
+        layout.sharedDuration;
+    const winX1 =
+      mainOverview.x +
+      (mainOverview.width * Math.min(mainOverview.duration, mainTime + halfWin)) /
+        layout.sharedDuration;
+    const bracketTop = mainOverview.midY - mainOverview.waveHalfH - 4;
+    const bracketH = mainOverview.waveHalfH * 2 + 8;
+    ctx.fillStyle = "rgba(79, 143, 255, 0.14)";
+    ctx.fillRect(winX0, bracketTop, Math.max(2, winX1 - winX0), bracketH);
+    ctx.strokeStyle = "rgba(79, 143, 255, 0.55)";
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(winX0, bracketTop, Math.max(2, winX1 - winX0), bracketH);
+  }
+
+  for (let i = state.voices.length - 1; i >= 0; i -= 1) {
+    const voice = state.voices[i];
+    const tSec = resolvedTimes[i];
+    if (tSec === null) continue;
+    const strip =
+      layout.overviewStrips.find((s) => s.sourceIndex === voice.sourceIndex) ??
+      layout.overviewStrips[0];
+    if (!strip) continue;
+    const px = strip.x + (strip.width * tSec) / layout.sharedDuration;
+
+    ctx.strokeStyle = voice.color;
+    ctx.lineWidth = voice.isMain ? 2 : 1.6;
+    ctx.beginPath();
+    ctx.moveTo(px, strip.midY - strip.waveHalfH - 5);
+    ctx.lineTo(px, strip.midY + strip.waveHalfH + 5);
+    ctx.stroke();
+
+    ctx.fillStyle = voice.color;
+    ctx.beginPath();
+    ctx.arc(px, strip.midY, voice.isMain ? 3.8 : 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Highlight unison lock on the main overview when a same-song canon voice aligns with main.
+  if (mainOverview && mainVoice && state.currentIndex >= 0) {
+    for (let i = 1; i < state.voices.length; i += 1) {
+      const voice = state.voices[i];
+      const tSec = resolvedTimes[i];
+      if (
+        voice.sourceIndex === 0 &&
+        tSec !== null &&
+        Math.abs(tSec - mainTime) < 0.14
+      ) {
+        const px =
+          mainOverview.x +
+          (mainOverview.width * mainTime) / layout.sharedDuration;
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(px, mainOverview.midY, 6.5, 0, Math.PI * 2);
+        ctx.stroke();
+        break;
+      }
+    }
+  }
+
+  // 2. Stacked live-scrolling spliced PCM voice strips.
+  const firstStrip = layout.voiceStrips[0];
+  const lastStrip = layout.voiceStrips[layout.voiceStrips.length - 1];
+  const beatStride = Math.max(1, state.visualDensity ?? 1);
+
+  for (let i = 0; i < layout.voiceStrips.length; i += 1) {
+    const strip = layout.voiceStrips[i];
+    const voice = state.voices[i];
+    if (!voice) continue;
+    const voiceTime = resolvedTimes[i];
+    const timeline = buildAutocanonizerVoiceTimeline(
+      state,
+      voice,
+      mainTime,
+      voiceTime,
+      halfWin,
+    );
+
+    // Right-aligned live delta / countdown / status badge in the left gutter.
+    if (typeof ctx.fillText === "function") {
+      ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      if (voiceTime === null) {
+        if (timeline.nextEntrySec !== null) {
+          ctx.fillStyle = colorWithAlpha(voice.color, 0.6);
+          ctx.fillText(
+            `in ${timeline.nextEntrySec.toFixed(1)}s`,
+            strip.gutterX + strip.gutterWidth,
+            strip.midY,
+          );
+        } else {
+          ctx.fillStyle = "rgba(180, 195, 215, 0.42)";
+          ctx.fillText("—", strip.gutterX + strip.gutterWidth, strip.midY);
+        }
+      } else {
+        const badgeText = voice.isMain
+          ? "0s"
+          : voice.sourceIndex === 1
+            ? formatTimeLabel(voiceTime)
+            : formatSignedTimeDelta(voiceTime - mainTime);
+        ctx.fillStyle = colorWithAlpha(voice.color, 0.85);
+        ctx.fillText(badgeText, strip.gutterX + strip.gutterWidth, strip.midY);
+      }
+    }
+
+    if (timeline.segments.length === 0 && timeline.seams.length === 0) {
+      continue;
+    }
+
+    const peaks = voice.sourceIndex === 1 ? otherPeaks : mainPeaks;
+    const pxPerSec = strip.width / layout.windowSec;
+    const stripInnerH = Math.max(0, strip.bottomY - strip.topY - 2);
+    const gainScale = clamp(voice.gain ?? 1, 0.25, 1.35);
+    const stripBinsPerBucket = resolveTimeLockedBinsPerBucket(
+      peaks,
+      layout.windowSec,
+      strip.width,
+    );
+
+    ctx.save();
+    if (typeof ctx.rect === "function" && typeof ctx.clip === "function") {
+      ctx.beginPath();
+      ctx.rect(
+        strip.x + 1,
+        strip.topY + 1,
+        Math.max(0, strip.width - 2),
+        stripInnerH,
+      );
+      ctx.clip();
+    }
+
+    // 2a. Render each active canon segment clipped cleanly to its exact pixel span.
+    const srcBeats = voice.sourceBeats;
+    for (const seg of timeline.segments) {
+      const segSpanSec = seg.deckEndOffset - seg.deckStartOffset;
+      if (segSpanSec <= 1e-4) continue;
+      const segX0 = Math.round(strip.centerX + seg.deckStartOffset * pxPerSec);
+      const segX1 = Math.round(strip.centerX + seg.deckEndOffset * pxPerSec);
+      const segW = segX1 - segX0;
+      if (segW <= 0) continue;
+
+      ctx.save();
+      if (typeof ctx.rect === "function" && typeof ctx.clip === "function") {
+        ctx.beginPath();
+        ctx.rect(segX0, strip.topY + 1, segW, stripInnerH);
+        ctx.clip();
+      }
+
+      // Scrolling beat grid ticks for this segment's source beats.
+      const rawFirst = Math.max(
+        0,
+        findBeatIndexByTime(srcBeats, seg.audioStartSec) - beatStride,
+      );
+      const firstIdx = Math.floor(rawFirst / beatStride) * beatStride;
+      for (let b = firstIdx; b < srcBeats.length; b += beatStride) {
+        const beat = srcBeats[b];
+        if (beat.start > seg.audioEndSec + 0.2) break;
+        if (beat.start < seg.audioStartSec - 0.2) continue;
+        const bx =
+          strip.centerX +
+          (seg.deckStartOffset + (beat.start - seg.audioStartSec)) * pxPerSec;
+        if (bx < segX0 - 10 || bx > segX1 + 10) continue;
+        const isDownbeat = beat.indexInParent === 0;
+        ctx.strokeStyle = isDownbeat
+          ? colorWithAlpha(voice.color, 0.24)
+          : "rgba(255, 255, 255, 0.06)";
+        ctx.lineWidth = isDownbeat ? 1.2 : 0.8;
+        ctx.beginPath();
+        ctx.moveTo(bx, strip.topY + 2);
+        ctx.lineTo(bx, strip.bottomY - 2);
+        ctx.stroke();
+      }
+
+      // Time-locked gapless PCM bars using a single uniform stride across all segments.
+      const slice = sampleTimeLockedWaveformWindow(
+        peaks,
+        seg.audioStartSec,
+        seg.audioEndSec,
+        Math.max(1, Math.ceil(segW)),
+        stripBinsPerBucket,
+      );
+
+      for (let c = 0; c < slice.count; c += 1) {
+        const x0 = Math.round(
+          strip.centerX +
+            (seg.deckStartOffset + (slice.startSec[c] - seg.audioStartSec)) *
+              pxPerSec,
+        );
+        const x1 = Math.round(
+          strip.centerX +
+            (seg.deckStartOffset + (slice.endSec[c] - seg.audioStartSec)) *
+              pxPerSec,
+        );
+        const barW = x1 - x0;
+        if (barW <= 0) continue;
+        const midX = (x0 + x1) * 0.5;
+        const isPast = midX < strip.centerX;
+        const pastFade = isPast ? 0.52 : 1;
+        const posH = Math.max(
+          1,
+          Math.min(
+            strip.waveHalfH,
+            Math.abs(slice.max[c]) * strip.waveHalfH * gainScale,
+          ),
+        );
+        const negH = Math.max(
+          1,
+          Math.min(
+            strip.waveHalfH,
+            Math.abs(slice.min[c]) * strip.waveHalfH * gainScale,
+          ),
+        );
+        const rmsH = Math.max(
+          0.8,
+          Math.min(strip.waveHalfH, slice.rms[c] * strip.waveHalfH * gainScale),
+        );
+
+        ctx.fillStyle = colorWithAlpha(voice.color, 0.34 * pastFade);
+        ctx.fillRect(x0, strip.midY - posH, barW, posH + negH);
+
+        ctx.fillStyle = colorWithAlpha(voice.color, 0.88 * pastFade);
+        ctx.fillRect(x0, strip.midY - rmsH, barW, rmsH * 2);
+      }
+
+      ctx.restore();
+    }
+
+    // 2b. Render entry, canon-jump, and mute transition seams smoothly scrolling with the tape.
+    for (const seam of timeline.seams) {
+      const sx = Math.round(strip.centerX + seam.deckOffsetSec * pxPerSec);
+      if (sx < strip.x || sx > strip.x + strip.width) {
+        continue;
+      }
+      const isPast = seam.deckOffsetSec < 0;
+      const lineAlpha =
+        seam.kind === "mute"
+          ? isPast
+            ? 0.25
+            : 0.48
+          : isPast
+            ? 0.45
+            : 0.92;
+
+      if (seam.kind !== "mute") {
+        ctx.fillStyle = colorWithAlpha(voice.color, isPast ? 0.08 : 0.2);
+        ctx.fillRect(sx - 2, strip.topY + 1, 4, stripInnerH);
+      }
+
+      ctx.strokeStyle = colorWithAlpha(voice.color, lineAlpha);
+      ctx.lineWidth = seam.kind === "mute" ? 1.2 : isPast ? 1.4 : 2;
+      ctx.beginPath();
+      ctx.moveTo(sx, strip.topY + 2);
+      ctx.lineTo(sx, strip.bottomY - 2);
+      ctx.stroke();
+
+      // Compact timestamp tag beside upcoming entry/jump seams when strip is tall enough.
+      if (
+        seam.kind !== "mute" &&
+        !isPast &&
+        stripInnerH >= 24 &&
+        typeof ctx.fillText === "function"
+      ) {
+        const prefix =
+          seam.kind === "enter" ? "▸" : seam.forward ? "↷" : "↶";
+        const tag = `${prefix} ${formatTimeLabel(seam.toTimeSec)}`;
+        ctx.font = "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+        const tw =
+          typeof ctx.measureText === "function"
+            ? ctx.measureText(tag).width
+            : tag.length * 5.8;
+        const pillW = tw + 8;
+        const pillH = 14;
+        const pillX = Math.min(strip.x + strip.width - pillW - 3, sx + 4);
+        const pillY = strip.topY + 3;
+        ctx.fillStyle = "rgba(10, 14, 24, 0.82)";
+        ctx.fillRect(pillX, pillY, pillW, pillH);
+        ctx.strokeStyle = colorWithAlpha(voice.color, 0.8);
+        ctx.lineWidth = 1;
+        ctx.strokeRect(pillX, pillY, pillW, pillH);
+        ctx.fillStyle = colorWithAlpha(voice.color, 0.96);
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tag, pillX + 4, pillY + pillH * 0.5);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  // 3. Shared vertical center playhead across all stacked voice strips + timestamp badge.
+  if (firstStrip && lastStrip) {
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(firstStrip.centerX, firstStrip.topY);
+    ctx.lineTo(firstStrip.centerX, lastStrip.bottomY);
+    ctx.stroke();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.moveTo(firstStrip.centerX, firstStrip.topY + 7);
+    ctx.lineTo(firstStrip.centerX - 4.5, firstStrip.topY);
+    ctx.lineTo(firstStrip.centerX + 4.5, firstStrip.topY);
+    ctx.closePath();
+    ctx.fill();
+
+    if (typeof ctx.fillText === "function") {
+      const label = formatWaveformReadout(mainTime);
+      ctx.font = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const tw =
+        typeof ctx.measureText === "function"
+          ? ctx.measureText(label).width
+          : label.length * 6.2;
+      const pillW = tw + 10;
+      const pillH = 15;
+      const pillX = firstStrip.centerX - pillW * 0.5;
+      const pillY = Math.max(layout.overviewBottom + 1, firstStrip.topY - pillH - 2);
+      ctx.fillStyle = "rgba(10, 14, 24, 0.86)";
+      ctx.fillRect(pillX, pillY, pillW, pillH);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.6)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(pillX, pillY, pillW, pillH);
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, firstStrip.centerX, pillY + pillH * 0.5);
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Hit-tests clicks on either the top overview waveform strip(s) or any stacked
+ * scrolling voice strip, resolving back to the corresponding main beat index.
+ */
+function hitTestAutocanonizerWaveform(
+  wx: number,
+  wy: number,
+  state: AutocanonizerRenderState,
+): number | null {
+  const layout = computeAutocanonizerWaveformLayout(state);
+  if (!layout || state.beats.length === 0) {
+    return null;
+  }
+
+  // 1. Check top overview strip(s).
+  for (const strip of layout.overviewStrips) {
+    if (
+      wx >= strip.x &&
+      wx <= strip.x + strip.width &&
+      wy >= strip.topY &&
+      wy <= strip.bottomY
+    ) {
+      const ratio = clamp((wx - strip.x) / Math.max(1, strip.width), 0, 1);
+      const targetTime = ratio * layout.sharedDuration;
+      if (strip.sourceIndex === 0) {
+        return findBeatIndexByTime(state.beats, targetTime);
+      }
+      const otherVoice = state.voices.find((v) => v.sourceIndex === 1);
+      const targetIdx = findBeatIndexByTime(strip.beats, targetTime);
+      return otherVoice
+        ? findMainBeatForVoiceTarget(otherVoice, targetIdx, state.beats.length)
+        : findBeatIndexByTime(state.beats, targetTime);
+    }
+  }
+
+  // 2. Check bottom stacked scrolling voice strips (aligned directly to main playback offset).
+  const mainVoice = state.voices[0];
+  const mainTime = mainVoice
+    ? resolveAutocanonizerVoiceTime(state, mainVoice) ?? 0
+    : 0;
+  for (let i = 0; i < layout.voiceStrips.length; i += 1) {
+    const strip = layout.voiceStrips[i];
+    if (
+      wx >= strip.x &&
+      wx <= strip.x + strip.width &&
+      wy >= strip.topY &&
+      wy <= strip.bottomY
+    ) {
+      if (!state.inFinishOut) {
+        const targetMainTime = clamp(
+          mainTime +
+            ((wx - strip.centerX) / Math.max(1, strip.width)) * layout.windowSec,
+          0,
+          Math.max(0.01, state.trackDuration),
+        );
+        return findBeatIndexByTime(state.beats, targetMainTime);
+      }
+      const voice = state.voices[i];
+      if (!voice) continue;
+      const baseTime = resolveAutocanonizerVoiceTime(state, voice);
+      if (baseTime === null) {
+        return null;
+      }
+      const targetTime = clamp(
+        baseTime +
+          ((wx - strip.centerX) / Math.max(1, strip.width)) * layout.windowSec,
+        0,
+        Math.max(0.01, voice.sourceDuration),
+      );
+      const targetIdx = findBeatIndexByTime(voice.sourceBeats, targetTime);
+      return voice.isMain
+        ? targetIdx
+        : findMainBeatForVoiceTarget(voice, targetIdx, state.beats.length);
+    }
+  }
+
+  return null;
+}
+
+// ============================================================================
 // Dispatcher API used by AutocanonizerViz
 // ============================================================================
 
 /**
- * Renders the static base canvas layer for non-Classic Autocanonizer styles (1..10).
+ * Renders the static base canvas layer for non-Classic Autocanonizer styles (1..11).
  */
 export function drawAutocanonizerCustomBase(
   vizIndex: number,
@@ -4456,13 +5622,16 @@ export function drawAutocanonizerCustomBase(
     case 10:
       drawAutocanonizerManifoldBase(ctx, state);
       break;
+    case 11:
+      drawAutocanonizerWaveformBase(ctx, state);
+      break;
     default:
       break;
   }
 }
 
 /**
- * Renders the dynamic overlay canvas layer for non-Classic Autocanonizer styles (1..10).
+ * Renders the dynamic overlay canvas layer for non-Classic Autocanonizer styles (1..11).
  */
 export function drawAutocanonizerCustomOverlay(
   vizIndex: number,
@@ -4500,6 +5669,9 @@ export function drawAutocanonizerCustomOverlay(
     case 10:
       drawAutocanonizerManifoldOverlay(ctx, state);
       break;
+    case 11:
+      drawAutocanonizerWaveformOverlay(ctx, state);
+      break;
     default:
       break;
   }
@@ -4536,6 +5708,8 @@ export function hitTestAutocanonizerCustomViz(
       return hitTestAutocanonizerSoundscape(wx, wy, state);
     case 10:
       return hitTestAutocanonizerManifold(wx, wy, state);
+    case 11:
+      return hitTestAutocanonizerWaveform(wx, wy, state);
     default:
       return null;
   }

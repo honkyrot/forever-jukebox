@@ -24,7 +24,7 @@ export const VISUALIZATION_LABELS = [
   "Matrix",
   "Soundscape",
   "Horizon",
-  "Fingerprint",
+  "Waveform",
   "Constellation",
   "Tapestry",
   "Metro",
@@ -60,7 +60,6 @@ export const NON_LINEAR_VISUALIZATIONS: ReadonlySet<VisualizationLabel> = new Se
   "Random",
   "Rose",
   "Soundscape",
-  "Fingerprint",
   "Constellation",
   "Helix",
   "Globe",
@@ -85,7 +84,7 @@ export const VISUALIZATION_DESCRIPTIONS: Record<VisualizationLabel, string> = {
   Matrix: "Self-similarity heatmap with diagonal timeline and off-diagonal jump cells.",
   Soundscape: "2D acoustic map clustering beats by chroma and timbre similarity.",
   Horizon: "Loudness and brightness elevation terrain with sky and reflection arcs.",
-  Fingerprint: "Spring-folded timeline pulled together at matching jump points—green starts, red ends.",
+  Waveform: "Dual-view PCM waveform with full-track jump arcs above and a 60fps scrolling deck below.",
   Constellation: "Circle-of-Fifths harmonic wheel placing beats by pitch centroid.",
   Tapestry: "Measure-aligned phrase grid stacking downbeats and repeated bars vertically.",
   Metro: "Section transit map with colored lines, ringed interchange stops, and transfer arcs.",
@@ -155,6 +154,7 @@ export const AUTOCANONIZER_VISUALIZATION_LABELS = [
   "Piano Roll",
   "Soundscape",
   "Manifold",
+  "Waveform",
 ] as const;
 
 export const DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX = 0;
@@ -191,6 +191,8 @@ export const AUTOCANONIZER_VISUALIZATION_DESCRIPTIONS: Record<
     "2D acoustic map clustering beats by chroma and timbre with color-coded multi-voice comet trails.",
   Manifold:
     "3D birdsong-style acoustic manifold with color-coded multi-voice comet ribbons—drag to orbit.",
+  Waveform:
+    "Full-track PCM overview with canon jump arcs above and stacked live-scrolling voice strips below.",
 };
 
 export const AUTOCANONIZER_NON_LINEAR_VISUALIZATIONS: ReadonlySet<AutocanonizerVisualizationLabel> =
@@ -384,6 +386,7 @@ const SEPARATES_PAIRED_EDGES: ReadonlySet<VisualizationLabel> = new Set([
   "Arc",
   "Matrix",
   "Horizon",
+  "Waveform",
   "Tapestry",
   "Metro",
   "Ridge",

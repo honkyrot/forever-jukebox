@@ -123,6 +123,7 @@ beforeEach(() => {
       mixTrackGainsPct: [],
       playlist: { tracks: [], currentIndex: -1 },
       vizData: null,
+      tuningModalOverlay: false,
       metronomeDetectedBeatsPerBar: 4,
       sleepTimer: { configuredDurationMs: null, endTimeMs: null, remainingMs: 0 },
       trackInfo: {
@@ -1394,6 +1395,49 @@ describe("TuningModal", () => {
     expect(setAutocanonizerVisualPreferences).toHaveBeenLastCalledWith(
       expect.objectContaining({ subBeatSnap: true }),
     );
+  });
+
+  it("renders as an overlay dialog with backdrop and Escape close when tuningModalOverlay is enabled", async () => {
+    render(<TuningModal />);
+    act(() => {
+      useAppStore.setState({
+        tuningModalOpen: true,
+        tuningModalOverlay: true,
+      });
+    });
+
+    const modal = document.getElementById("tuning-modal")!;
+    expect(modal.className).toBe("modal open");
+    expect(modal.getAttribute("aria-modal")).toBe("true");
+
+    await userEvent.click(modal);
+    expect(useAppStore.getState().tuningModalOpen).toBe(false);
+
+    act(() => {
+      useAppStore.setState({ tuningModalOpen: true });
+    });
+    expect(modal.className).toBe("modal open");
+    await userEvent.keyboard("{Escape}");
+    expect(useAppStore.getState().tuningModalOpen).toBe(false);
+  });
+
+  it("defers the overlay tuning dialog while Settings is open", () => {
+    render(<TuningModal />);
+    act(() => {
+      useAppStore.setState({
+        tuningModalOpen: true,
+        tuningModalOverlay: true,
+        settingsModalOpen: true,
+      });
+    });
+
+    const modal = document.getElementById("tuning-modal")!;
+    expect(modal.className).toBe("modal");
+
+    act(() => {
+      useAppStore.setState({ settingsModalOpen: false });
+    });
+    expect(modal.className).toBe("modal open");
   });
 });
 

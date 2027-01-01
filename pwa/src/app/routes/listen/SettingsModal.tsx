@@ -90,6 +90,8 @@ function ClearCacheButton() {
 export function SettingsModal({
   theme,
   onThemeChange,
+  tuningModalOverlay,
+  onTuningModalOverlayChange,
   sleepTimer,
   pendingSleepTimerDurationMs,
   onPendingSleepTimerDurationChange,
@@ -98,6 +100,8 @@ export function SettingsModal({
 }: {
   theme: ThemeName;
   onThemeChange: (theme: ThemeName) => void;
+  tuningModalOverlay: boolean;
+  onTuningModalOverlayChange: (enabled: boolean) => void;
   sleepTimer: SleepTimerState;
   pendingSleepTimerDurationMs: number | null;
   onPendingSleepTimerDurationChange: (durationMs: number | null) => void;
@@ -167,6 +171,25 @@ export function SettingsModal({
               ))}
             </div>
           </fieldset>
+        </section>
+
+        <section className="settings-section">
+          <div className="label-line">{t("settings.tuningModalOverlay")}</div>
+          <label
+            className="settings-toggle-option"
+            htmlFor="settings-tuning-modal-overlay"
+          >
+            <input
+              id="settings-tuning-modal-overlay"
+              type="checkbox"
+              checked={tuningModalOverlay}
+              onChange={(event) =>
+                onTuningModalOverlayChange(event.target.checked)
+              }
+            />
+            <span>{t("settings.tuningModalOverlayLabel")}</span>
+          </label>
+          <span className="hint">{t("settings.tuningModalOverlayHint")}</span>
         </section>
 
         <section className="settings-section">

@@ -387,6 +387,11 @@ export const EMPTY_AUTOCANONIZER_LYRICS_STATE: AutocanonizerLyricsState = {
   fallbackNextLineVisible: false,
 };
 
+export interface LyricsUpcomingVoiceEntry {
+  audioTimeSec: number;
+  secondsUntil: number;
+}
+
 export interface ResolveAutocanonizerLyricsInput {
   lyrics: NormalizedLyrics | null;
   mainTimeSec: number | null;
@@ -397,6 +402,12 @@ export interface ResolveAutocanonizerLyricsInput {
   redTimeSec?: number | null;
   limeTimeSec?: number | null;
   aquaTimeSec?: number | null;
+  upcomingEntries?: Partial<
+    Record<
+      "other" | "gold" | "pink" | "violet" | "red" | "lime" | "aqua",
+      LyricsUpcomingVoiceEntry
+    >
+  > | null;
   offsetSec?: number;
   inUnison?: boolean;
   leadInSec?: number;
@@ -407,8 +418,45 @@ function resolveVoiceCursor(
   timeSec: number | null,
   offsetSec: number,
   leadInSec: number,
+  upcomingEntry?: LyricsUpcomingVoiceEntry | null,
 ): LyricsVoiceCursor {
   if (timeSec === null || !Number.isFinite(timeSec)) {
+    // When a voice is currently silent but scheduled to enter within `leadInSec`,
+    // preview the lyric line it will enter on so the lane fades in smoothly.
+    if (
+      upcomingEntry &&
+      Number.isFinite(upcomingEntry.audioTimeSec) &&
+      Number.isFinite(upcomingEntry.secondsUntil) &&
+      upcomingEntry.secondsUntil >= 0 &&
+      upcomingEntry.secondsUntil <= leadInSec
+    ) {
+      const entryAdjusted = upcomingEntry.audioTimeSec + offsetSec;
+      const entryActiveIdx = findActiveLineIndex(lyrics.lines, entryAdjusted);
+      if (entryActiveIdx >= 0) {
+        return {
+          ...EMPTY_VOICE_CURSOR,
+          upcomingLine: lyrics.lines[entryActiveIdx],
+          upcomingLineIndex: entryActiveIdx,
+          upcomingLineVisible: true,
+        };
+      }
+      const entryNextIdx = findNextLineIndex(lyrics.lines, entryAdjusted);
+      const entryNextLine =
+        entryNextIdx >= 0 ? lyrics.lines[entryNextIdx] : null;
+      const remainingLead = Math.max(0, leadInSec - upcomingEntry.secondsUntil);
+      if (
+        entryNextLine &&
+        entryNextLine.startTime !== null &&
+        entryNextLine.startTime - entryAdjusted <= remainingLead
+      ) {
+        return {
+          ...EMPTY_VOICE_CURSOR,
+          upcomingLine: entryNextLine,
+          upcomingLineIndex: entryNextIdx,
+          upcomingLineVisible: true,
+        };
+      }
+    }
     return EMPTY_VOICE_CURSOR;
   }
   const adjusted = timeSec + offsetSec;
@@ -471,6 +519,7 @@ export function resolveAutocanonizerLyricsState(
     redTimeSec = null,
     limeTimeSec = null,
     aquaTimeSec = null,
+    upcomingEntries = null,
     offsetSec = 0,
     inUnison = false,
     leadInSec = 2.5,
@@ -484,13 +533,55 @@ export function resolveAutocanonizerLyricsState(
   const exactUnison = Boolean(inUnison);
   const other = exactUnison
     ? main
-    : resolveVoiceCursor(lyrics, otherTimeSec, offsetSec, leadInSec);
-  const gold = resolveVoiceCursor(lyrics, goldTimeSec, offsetSec, leadInSec);
-  const pink = resolveVoiceCursor(lyrics, pinkTimeSec, offsetSec, leadInSec);
-  const violet = resolveVoiceCursor(lyrics, violetTimeSec, offsetSec, leadInSec);
-  const red = resolveVoiceCursor(lyrics, redTimeSec, offsetSec, leadInSec);
-  const lime = resolveVoiceCursor(lyrics, limeTimeSec, offsetSec, leadInSec);
-  const aqua = resolveVoiceCursor(lyrics, aquaTimeSec, offsetSec, leadInSec);
+    : resolveVoiceCursor(
+        lyrics,
+        otherTimeSec,
+        offsetSec,
+        leadInSec,
+        upcomingEntries?.other,
+      );
+  const gold = resolveVoiceCursor(
+    lyrics,
+    goldTimeSec,
+    offsetSec,
+    leadInSec,
+    upcomingEntries?.gold,
+  );
+  const pink = resolveVoiceCursor(
+    lyrics,
+    pinkTimeSec,
+    offsetSec,
+    leadInSec,
+    upcomingEntries?.pink,
+  );
+  const violet = resolveVoiceCursor(
+    lyrics,
+    violetTimeSec,
+    offsetSec,
+    leadInSec,
+    upcomingEntries?.violet,
+  );
+  const red = resolveVoiceCursor(
+    lyrics,
+    redTimeSec,
+    offsetSec,
+    leadInSec,
+    upcomingEntries?.red,
+  );
+  const lime = resolveVoiceCursor(
+    lyrics,
+    limeTimeSec,
+    offsetSec,
+    leadInSec,
+    upcomingEntries?.lime,
+  );
+  const aqua = resolveVoiceCursor(
+    lyrics,
+    aquaTimeSec,
+    offsetSec,
+    leadInSec,
+    upcomingEntries?.aqua,
+  );
 
   const primaryCursor =
     mainTimeSec !== null

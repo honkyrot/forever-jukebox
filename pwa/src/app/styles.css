@@ -1535,10 +1535,13 @@ label.label-line {
 
 .settings-panel {
   width: min(460px, 90vw);
+  max-height: calc(100dvh - 32px);
 }
 
 .settings-body {
   gap: 0;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .settings-section {
@@ -1590,6 +1593,15 @@ label.label-line {
   align-items: center;
   gap: 6px;
   font-size: 14px;
+}
+
+.settings-toggle-option {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  cursor: pointer;
 }
 
 .sleep-timer-current {
@@ -1833,6 +1845,17 @@ label.label-line {
 .modal.inline-modal .modal-panel {
   width: min(900px, 100%);
   max-height: none;
+}
+
+#tuning-modal:not(.inline-modal) .modal-panel {
+  width: min(900px, 94vw);
+  max-height: calc(100dvh - 32px);
+}
+
+#tuning-modal:not(.inline-modal) .tuning-body {
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .tuning-section-grid {

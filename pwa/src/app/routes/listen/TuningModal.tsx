@@ -206,6 +206,7 @@ export type VisualsTuningProps = {
 
 export function TuningModal({
   open = true,
+  overlay = false,
   playMode,
   tuneForm,
   onTuneFormChange,
@@ -219,6 +220,7 @@ export function TuningModal({
   onReset,
 }: {
   open?: boolean;
+  overlay?: boolean;
   playMode: PlayMode;
   tuneForm: TuneFormState;
   onTuneFormChange: (next: TuneFormState) => void;
@@ -411,8 +413,9 @@ export function TuningModal({
       id="tuning-modal"
       open={open}
       onClose={onClose}
-      inline
+      inline={!overlay}
       ariaLabelledBy="tuning-title"
+      backdropLabel={t("listen.closeTuningDialog")}
     >
       <div className="modal-header">
           <div className="modal-header-main">

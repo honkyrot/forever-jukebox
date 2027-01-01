@@ -1598,6 +1598,40 @@ describe("Listen route behavior", () => {
     rendered.unmount();
   });
 
+  it("toggles and persists tuning modal overlay mode from settings", async () => {
+    const rendered = renderListen();
+    await settleEffects();
+    mockAppState.isSettingsOpen = true;
+    rendered.rerender();
+
+    const overlayToggle = getRequired<HTMLInputElement>(
+      document.body,
+      "#settings-tuning-modal-overlay",
+    );
+    expect(overlayToggle.checked).toBe(false);
+    await click(overlayToggle);
+    expect(window.localStorage.getItem("fj-tuning-modal-overlay")).toBe("true");
+    expect(overlayToggle.checked).toBe(true);
+
+    mockAppState.isSettingsOpen = false;
+    rendered.rerender();
+
+    await openTuningModal(rendered.container);
+    const tuningModal = getRequired<HTMLDivElement>(
+      rendered.container,
+      "#tuning-modal",
+    );
+    expect(tuningModal.className).toBe("modal open");
+    expect(tuningModal.getAttribute("aria-modal")).toBe("true");
+
+    await click(
+      getRequired<HTMLButtonElement>(tuningModal, ".modal-backdrop"),
+    );
+    expect(rendered.container.querySelector("#tuning-modal")).toBeNull();
+
+    rendered.unmount();
+  });
+
   it("expires the sleep timer through the playback stop path", async () => {
     vi.useFakeTimers();
     let nowMs = 0;

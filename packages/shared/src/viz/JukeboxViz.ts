@@ -43,14 +43,13 @@ import {
 import {
   HIGHWAY_AHEAD_BEATS,
   HIGHWAY_BEHIND_BEATS,
+  buildWaveformDeckTimeline,
   computeFollowTarget3D,
   computeHighwayLayout,
   computeMatrixSimilarityGrid,
   computeMultiBandHighwayDecks,
   createConstellationControlPointResolver,
   createConstellationPositioner,
-  createFingerprintControlPointResolver,
-  createFingerprintPositioner,
   createGlobeControlPointResolver,
   createGlobePositioner,
   createHelixControlPointResolver,
@@ -89,11 +88,15 @@ import {
   createTapestryPositioner,
   createTorusControlPointResolver,
   createTorusPositioner,
+  createWaveformControlPointResolver,
+  createWaveformPositioner,
+  findWaveformBeatAtTime,
   formatShortTrackLabel,
   getDefaultCamera3D,
   getHighwayBounds,
   getMatrixBounds,
   getMultiTrackHue,
+  getWaveformBounds,
   isThreeDVizMode,
   projectBandHighwayNote,
   projectHighwayNote,
@@ -103,12 +106,15 @@ import {
   resolveTrackBeatWindow,
   resolveTrackSlices,
   resolveViz3DControlPoint,
+  resolveWaveformDeckTimeAtOffset,
+  resolveWaveformTrackDuration,
   type Camera3D,
   type CustomVizMode,
   type MatrixSimilarityGrid,
   type ProjectedPoint3D,
   type ThreeDVizMode,
   type Viz3DGeometry,
+  type WaveformJumpEvent,
 } from "./extraLayouts";
 import {
   drawViz3DBase,
@@ -122,8 +128,6 @@ import {
 import {
   drawConstellationBase,
   drawConstellationOverlay,
-  drawFingerprintBase,
-  drawFingerprintOverlay,
   drawHighwayBase,
   drawHighwayOverlay,
   drawHorizonBase,
@@ -136,6 +140,8 @@ import {
   drawSoundscapeOverlay,
   drawTapestryBase,
   drawTapestryOverlay,
+  drawWaveformBase,
+  drawWaveformOverlay,
   type CustomVizRenderHelpers,
 } from "./dataDrivenRenderers";
 import {
@@ -453,6 +459,7 @@ class CanvasViz {
   private dpr = 0;
   private rawData: VisualizationData | null = null;
   private data: VisualizationData | null = null;
+  private audioBuffer: AudioBuffer | null = null;
   private visualDensity: VisualDensity = DEFAULT_VISUAL_DENSITY;
   private rawEdgeByVisualEdge = new Map<Edge, Edge>();
   private visualEdgeByRawEdge = new Map<Edge, Edge>();
@@ -553,6 +560,7 @@ class CanvasViz {
   private onViewportChange: ((dirty: boolean) => void) | null = null;
   private traversedEdgeCounts = new Map<string, number>();
   private recentTrail: number[] = [];
+  private recentWaveformJumps: WaveformJumpEvent[] = [];
   private beatEnteredAt = 0;
   private playbackMotion = {
     playing: false,
@@ -642,6 +650,10 @@ class CanvasViz {
     );
   }
 
+  private get isWaveformMode(): boolean {
+    return this.customMode === "waveform";
+  }
+
   private get threeDMode(): ThreeDVizMode | null {
     return isThreeDVizMode(this.customMode) ? this.customMode : null;
   }
@@ -674,10 +686,10 @@ class CanvasViz {
 
   /**
    * Returns true for 2D layouts that have a spatial beat path suitable for
-   * follow-camera zoom/pan tracking (excludes 3D and fixed-strikeline Highway modes).
+   * follow-camera zoom/pan tracking (excludes 3D, Highway, and Dual-View Waveform modes).
    */
   private get isFollow2DSupported(): boolean {
-    return !this.threeDMode && !this.isHighwayMode;
+    return !this.threeDMode && !this.isHighwayMode && !this.isWaveformMode;
   }
 
   private get isFollow2DActive(): boolean {
@@ -982,6 +994,7 @@ class CanvasViz {
     if (resetHistory) {
       this.traversedEdgeCounts.clear();
       this.recentTrail = [];
+      this.recentWaveformJumps = [];
     } else {
       this.traversedEdgeCounts.clear();
       this.recentTrail = this.currentIndex >= 0 ? [this.currentIndex] : [];
@@ -1049,7 +1062,7 @@ class CanvasViz {
     this.playbackMotion.playbackRate = nextRate;
     this.playbackMotion.updatedAt = now;
 
-    if (this.isHighwayMode && this.visible && this.data) {
+    if ((this.isHighwayMode || this.isWaveformMode) && this.visible && this.data) {
       if (this.playbackMotion.playing) {
         if (this.overlayRafId === null) {
           this.drawOverlay();
@@ -1127,6 +1140,91 @@ class CanvasViz {
   }
 
   /**
+   * Attaches the decoded AudioBuffer so Waveform can extract real PCM peaks
+   * and redraws immediately when Waveform is active.
+   */
+  setAudioBuffer(buffer: AudioBuffer | null) {
+    if (this.audioBuffer === buffer) {
+      return;
+    }
+    this.audioBuffer = buffer;
+    if (this.isWaveformMode && this.visible && this.data) {
+      this.drawBase();
+      this.drawOverlay();
+    }
+  }
+
+  /**
+   * Resolves continuous audio playback time (seconds) for the 60fps zoomed
+   * Waveform deck using the latest Web Audio anchor or wall-clock beat elapsed time.
+   */
+  private resolveContinuousPlaybackTime(now: number): number {
+    if (!this.data || this.data.beats.length === 0) {
+      return 0;
+    }
+    const rawBeats = this.rawData?.beats ?? this.data.beats;
+    const duration = resolveWaveformTrackDuration(
+      rawBeats,
+      this.audioBuffer?.duration,
+    );
+    if (this.rawCurrentIndex < 0) {
+      return 0;
+    }
+    const beat = rawBeats[this.rawCurrentIndex];
+    const beatStart =
+      typeof beat?.start === "number" && Number.isFinite(beat.start)
+        ? beat.start
+        : 0;
+    const beatDuration =
+      typeof beat?.duration === "number" &&
+      Number.isFinite(beat.duration) &&
+      beat.duration > 0.02
+        ? beat.duration
+        : 0.5;
+    if (this.prefersReducedMotion()) {
+      return Math.max(0, Math.min(duration, beatStart));
+    }
+
+    const { playing, anchoredTime, anchoredAt, playbackRate } =
+      this.playbackMotion;
+    if (anchoredTime !== null) {
+      const elapsedSec = playing
+        ? (Math.max(0, now - anchoredAt) / 1000) * playbackRate
+        : 0;
+      const candidate = anchoredTime + elapsedSec;
+      // Guard against stale anchors after a jump by ensuring candidate stays near the active beat.
+      if (
+        candidate >= beatStart - 0.35 &&
+        candidate <= beatStart + beatDuration * 1.45
+      ) {
+        return Math.max(0, Math.min(duration, candidate));
+      }
+    }
+    if (playing && this.beatEnteredAt > 0) {
+      const wallElapsed =
+        (Math.max(0, now - this.beatEnteredAt) / 1000) * playbackRate;
+      const clampedOffset = Math.min(beatDuration * 0.99, wallElapsed);
+      return Math.max(0, Math.min(duration, beatStart + clampedOffset));
+    }
+    return Math.max(0, Math.min(duration, beatStart));
+  }
+
+  /**
+   * Returns true while Waveform's zoomed deck should keep scheduling 60fps frames.
+   */
+  private shouldAnimateWaveformScroll(now: number): boolean {
+    return (
+      this.isWaveformMode &&
+      this.visible &&
+      this.data !== null &&
+      this.currentIndex >= 0 &&
+      this.playbackMotion.playing &&
+      !this.prefersReducedMotion() &&
+      now - this.playbackMotion.updatedAt <= 2500
+    );
+  }
+
+  /**
    * Returns true while Rhythm Highway should keep scheduling 60fps scroll frames.
    */
   private shouldAnimateHighwayScroll(now: number): boolean {
@@ -1151,6 +1249,42 @@ class CanvasViz {
     this.beatEnteredAt = performance.now();
     if (!this.playbackMotion.playing) {
       this.playbackMotion.anchoredTime = null;
+    }
+    if (lastJumped) {
+      if (previousIndex === null) {
+        // Manual seek resets past splice continuity.
+        this.recentWaveformJumps = [];
+      } else if (previousIndex !== currentIndex) {
+        const rawBeats = this.rawData?.beats ?? this.data?.beats ?? [];
+        const fromBeat = rawBeats[previousIndex];
+        const toBeat = rawBeats[currentIndex];
+        if (fromBeat && toBeat) {
+          // Track-end wrap finishes the last beat; branch jumps cut right at `fromBeat.start`.
+          const isWrap =
+            previousIndex === rawBeats.length - 1 && currentIndex === 0;
+          const fromTimeSec = isWrap
+            ? fromBeat.start + Math.max(0.02, fromBeat.duration)
+            : fromBeat.start;
+          const matchedPred = this.rawPredictedJumps.find(
+            (j) => j.fromIndex === previousIndex && j.toIndex === currentIndex,
+          );
+          const nextSeq =
+            matchedPred?.sequenceIndex ??
+            ((this.recentWaveformJumps[this.recentWaveformJumps.length - 1]
+              ?.sequenceIndex ?? -1) +
+              1);
+          this.recentWaveformJumps.push({
+            fromTimeSec,
+            toTimeSec: toBeat.start,
+            fromIndex: previousIndex,
+            toIndex: currentIndex,
+            sequenceIndex: nextSeq,
+          });
+          if (this.recentWaveformJumps.length > 8) {
+            this.recentWaveformJumps.shift();
+          }
+        }
+      }
     }
     this.rawCurrentIndex = currentIndex;
     this.currentSubStep = 0;
@@ -1248,6 +1382,7 @@ class CanvasViz {
     this.predictedJumpControls = [];
     this.traversedEdgeCounts.clear();
     this.recentTrail = [];
+    this.recentWaveformJumps = [];
     this.beatEnteredAt = 0;
     this.playbackMotion = {
       playing: false,
@@ -1316,6 +1451,7 @@ class CanvasViz {
     this.anchorEdit = null;
     this.traversedEdgeCounts.clear();
     this.recentTrail = [];
+    this.recentWaveformJumps = [];
     this.beatEnteredAt = 0;
     this.playbackMotion = {
       playing: false,
@@ -2153,8 +2289,8 @@ class CanvasViz {
           drawSoundscapeBase(helpers);
         } else if (this.customMode === "horizon") {
           drawHorizonBase(helpers);
-        } else if (this.customMode === "fingerprint") {
-          drawFingerprintBase(helpers);
+        } else if (this.customMode === "waveform") {
+          drawWaveformBase(helpers);
         } else if (this.customMode === "constellation") {
           drawConstellationBase(helpers);
         } else if (this.customMode === "tapestry") {
@@ -2547,6 +2683,46 @@ class CanvasViz {
         );
       }
     }
+    if (this.isWaveformMode && this.data && this.positions.length > 0) {
+      const bounds = getWaveformBounds(this.size.width, this.size.height);
+      if (
+        bounds.width > 0 &&
+        x >= bounds.left &&
+        x <= bounds.left + bounds.width
+      ) {
+        const duration = resolveWaveformTrackDuration(
+          this.data.beats,
+          this.audioBuffer?.duration,
+        );
+        // Bottom zoomed scrolling deck: map clicked offset through the spliced timeline.
+        if (y >= bounds.deckTop && y <= bounds.deckBottom) {
+          const focusTime = this.resolveContinuousPlaybackTime(performance.now());
+          const deckOffsetSec =
+            ((x - bounds.deckCenterX) / bounds.width) * bounds.windowSec;
+          const timeline = buildWaveformDeckTimeline({
+            beats: this.data.beats,
+            duration,
+            focusTime,
+            halfWindowSec: bounds.windowSec * 0.5,
+            predictedJumps: this.predictedJumps,
+            recentJumps: this.recentWaveformJumps,
+          });
+          const clickedTime = resolveWaveformDeckTimeAtOffset(
+            timeline,
+            deckOffsetSec,
+            focusTime,
+          );
+          return findWaveformBeatAtTime(this.data.beats, clickedTime);
+        }
+        // Top overview waveform band: snap by time while keeping upper/lower arc zones free for edge selection.
+        const bandHalf = Math.max(14, bounds.overviewWaveHalfH + 4);
+        if (Math.abs(y - bounds.overviewMidY) <= bandHalf) {
+          const clickedTime = ((x - bounds.left) / bounds.width) * duration;
+          return findWaveformBeatAtTime(this.data.beats, clickedTime);
+        }
+      }
+      return null;
+    }
     if (this.isHighwayMode && this.data && this.positions.length > 0) {
       const layout = computeHighwayLayout(this.data.beats);
       const focusBeat = this.resolveHighwayFocusBeat(performance.now());
@@ -2852,6 +3028,14 @@ class CanvasViz {
     if (this.currentIndex < 0) {
       if (this.customMode === "river" && customHelpers) {
         drawRiverOverlay(customHelpers, -1, this.theme.beatHighlight);
+      } else if (this.customMode === "waveform" && customHelpers) {
+        drawWaveformOverlay(
+          customHelpers,
+          -1,
+          this.theme.beatHighlight,
+          0,
+          this.hoveredBeat,
+        );
       }
       if (hasAnimatedLookahead) {
         this.scheduleOverlayFrame();
@@ -2882,8 +3066,15 @@ class CanvasViz {
           drawSoundscapeOverlay(customHelpers, this.currentIndex);
         } else if (this.customMode === "horizon") {
           drawHorizonOverlay(customHelpers, this.currentIndex, cursorColor);
-        } else if (this.customMode === "fingerprint") {
-          drawFingerprintOverlay(customHelpers, this.currentIndex, cursorColor);
+        } else if (this.customMode === "waveform") {
+          const focusTime = this.resolveContinuousPlaybackTime(now);
+          drawWaveformOverlay(
+            customHelpers,
+            this.currentIndex,
+            cursorColor,
+            focusTime,
+            this.hoveredBeat,
+          );
         } else if (this.customMode === "constellation") {
           drawConstellationOverlay(customHelpers, this.currentIndex, cursorColor);
         } else if (this.customMode === "tapestry") {
@@ -2900,7 +3091,7 @@ class CanvasViz {
       }
       if (this.tileCanvas) {
         this.drawTileMarker(this.currentIndex, cursorColor);
-      } else {
+      } else if (this.customMode !== "waveform") {
         this.drawBeatCursor(current, cursorColor, this.currentIndex);
       }
     }
@@ -2949,9 +3140,10 @@ class CanvasViz {
         this.jumpLine = null;
       }
     }
-    const scheduledRaf = hasAnimatedLookahead
-      ? this.scheduleOverlayFrame()
-      : false;
+    const scheduledRaf =
+      hasAnimatedLookahead || this.shouldAnimateWaveformScroll(now)
+        ? this.scheduleOverlayFrame()
+        : false;
     if (!scheduledRaf && fadeDelayMs !== null) {
       this.requestOverlayAnimation(fadeDelayMs);
     }
@@ -3263,7 +3455,7 @@ class CanvasViz {
 
   /**
    * Computes the target camera heading angle (in radians) for 2D follow orientation.
-   * Center-anchored layouts (Constellation, Soundscape, Fingerprint, Galaxy, Random)
+   * Center-anchored layouts (Constellation, Soundscape, Galaxy, Random)
    * orient radially around the canvas center so the core stays beneath the seek bar;
    * path layouts follow the local beat tangent while guarding against row/ring wraps.
    */
@@ -4454,7 +4646,9 @@ class CanvasViz {
       traversedEdgeCounts: this.traversedEdgeCounts,
       recentTrail: this.recentTrail,
       predictedJumps: this.predictedJumps,
+      recentWaveformJumps: this.recentWaveformJumps,
       jumpLine: this.jumpLine,
+      audioBuffer: this.audioBuffer,
       now,
       resolveModeBeatColor: (beatIndex, alpha, fallback, similarityRatio) =>
         this.resolveModeBeatColor(beatIndex, alpha, fallback, similarityRatio),
@@ -5150,12 +5344,11 @@ function getDefaultVisualizationDefinitions(): VisualizationDefinition[] {
       },
     },
     {
-      positioner: createFingerprintPositioner(),
+      positioner: createWaveformPositioner(),
       options: {
         forceBendEdges: true,
-        edgeControlPointResolver: createFingerprintControlPointResolver(),
-        customMode: "fingerprint",
-        followOrientation: "radial",
+        edgeControlPointResolver: createWaveformControlPointResolver(),
+        customMode: "waveform",
       },
     },
     {
@@ -5331,6 +5524,7 @@ export class JukeboxViz {
   private multiTrackMode = false;
   private visible = true;
   private data: VizData | null = null;
+  private audioBuffer: AudioBuffer | null = null;
   private selectedEdge: Edge | null = null;
   private predictedJumps: PredictedJump[] = [];
   private lastUpdate: LastUpdate | null = null;
@@ -5489,6 +5683,9 @@ export class JukeboxViz {
     if (this.data) {
       viz.setData(this.data);
     }
+    if (this.audioBuffer) {
+      viz.setAudioBuffer(this.audioBuffer);
+    }
     if (this.selectedEdge) {
       viz.setSelectedEdge(this.selectedEdge);
     }
@@ -5589,6 +5786,15 @@ export class JukeboxViz {
     this.activeViz?.setData(data);
   }
 
+  /**
+   * Provides the decoded AudioBuffer to the active visualization so PCM-based
+   * layouts (Waveform) render true audio peaks.
+   */
+  setAudioBuffer(buffer: AudioBuffer | null) {
+    this.audioBuffer = buffer;
+    this.activeViz?.setAudioBuffer(buffer);
+  }
+
   setAnchorHighlightEnabled(enabled: boolean) {
     this.anchorHighlightEnabled = enabled;
     this.activeViz?.setAnchorHighlightEnabled(enabled);
@@ -5663,6 +5869,7 @@ export class JukeboxViz {
     this.activeViz?.destroy();
     this.activeViz = null;
     this.data = null;
+    this.audioBuffer = null;
     this.selectedEdge = null;
     this.predictedJumps = [];
     this.lastUpdate = null;

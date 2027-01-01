@@ -40,6 +40,7 @@ describe("SettingsModal", () => {
         },
         theme: "dark",
         heroTitleBpmSyncEnabled: true,
+        tuningModalOverlay: false,
         sleepTimer: {
           configuredDurationMs: null,
           endTimeMs: null,
@@ -346,5 +347,28 @@ describe("SettingsModal", () => {
     expect(useAppStore.getState().heroTitleBpmSyncEnabled).toBe(true);
     expect(localStorage.getItem("fj-hero-title-bpm-sync")).toBe("true");
     expect(toggle.checked).toBe(true);
+  });
+
+  it("toggles tuning modal overlay mode and persists the preference", async () => {
+    render(<SettingsModal />);
+    act(() => {
+      useAppStore.setState({ settingsModalOpen: true });
+    });
+
+    const toggle = document.getElementById(
+      "settings-tuning-modal-overlay",
+    ) as HTMLInputElement;
+    expect(toggle).not.toBeNull();
+    expect(toggle.checked).toBe(false);
+
+    await userEvent.click(toggle);
+    expect(useAppStore.getState().tuningModalOverlay).toBe(true);
+    expect(localStorage.getItem("fj-tuning-modal-overlay")).toBe("true");
+    expect(toggle.checked).toBe(true);
+
+    await userEvent.click(toggle);
+    expect(useAppStore.getState().tuningModalOverlay).toBe(false);
+    expect(localStorage.getItem("fj-tuning-modal-overlay")).toBe("false");
+    expect(toggle.checked).toBe(false);
   });
 });

@@ -348,6 +348,7 @@ export function resetForNewTrack(
     putBackAnchorEdgeId: null,
   };
   jukebox?.setData(emptyVizData);
+  jukebox?.setAudioBuffer?.(null);
   jukebox?.reset();
   syncPredictedJumps(context);
 }
@@ -402,7 +403,9 @@ async function loadAudioFromJobDetailed(
   if (isStaleLoad(generation)) {
     return { ok: false, fatal: false, error: null };
   }
-  autocanonizer?.setAudio(player.getBuffer(), player.getContext());
+  const decodedBuffer = player.getBuffer();
+  context.jukebox?.setAudioBuffer?.(decodedBuffer);
+  autocanonizer?.setAudio(decodedBuffer, player.getContext());
   useAppStore.setState({ audioLoaded: true });
   useAppStore.setState({ audioLoadInFlight: false });
   updateVizVisibility();
@@ -1164,7 +1167,9 @@ export async function tryLoadCachedAudio(
     touchCachedTrack(trackId, cached.audio.byteLength).catch((err) => {
       console.warn(`Cache touch failed: ${String(err)}`);
     });
-    autocanonizer?.setAudio(player.getBuffer(), player.getContext());
+    const cachedBuffer = player.getBuffer();
+    context.jukebox?.setAudioBuffer?.(cachedBuffer);
+    autocanonizer?.setAudio(cachedBuffer, player.getContext());
     useAppStore.setState({ audioLoaded: true });
     useAppStore.setState({ audioLoadInFlight: false });
     updateVizVisibility();

@@ -11,22 +11,33 @@ import {
   HIGHWAY_LANE_HUES,
   HIGHWAY_LANE_LABELS,
   PITCH_CLASS_LABELS,
+  buildWaveformDeckTimeline,
   computeConstellationData,
-  computeFingerprintLayout,
   computeHighwayLayout,
   computeHorizonProfile,
   computeMetroLayout,
   computeSoundscapeProjection,
   computeTapestryLayout,
+  findWaveformBeatAtTime,
   getConstellationBounds,
   getHighwayBounds,
   getHorizonBounds,
   getMetroBounds,
   getRiverBounds,
+  getSectionRuns,
   getSoundscapeBounds,
   getTapestryBounds,
+  getWaveformBounds,
   projectHighwayNote,
+  resolveWaveformTrackDuration,
+  type WaveformJumpEvent,
 } from "./dataDrivenLayouts";
+import {
+  resolveTimeLockedBinsPerBucket,
+  resolveWaveformPeaks,
+  sampleTimeLockedWaveformWindow,
+  sampleWaveformWindow,
+} from "./waveformPeaks";
 import type { MatrixSimilarityGrid } from "./extraLayouts";
 
 const BEAT_DOT_RADIUS_PX = 2;
@@ -82,7 +93,9 @@ export interface CustomVizRenderHelpers {
   traversedEdgeCounts?: ReadonlyMap<string, number>;
   recentTrail?: readonly number[];
   predictedJumps?: readonly PredictedJump[];
+  recentWaveformJumps?: readonly WaveformJumpEvent[];
   jumpLine?: { from: number; to: number; at: number } | null;
+  audioBuffer?: AudioBuffer | null;
   now?: number;
   resolveModeBeatColor: (
     beatIndex: number,
@@ -830,111 +843,641 @@ export function drawHorizonOverlay(
 }
 
 /**
- * Draws the Force-Folded Fingerprint base layer: specimen reticle, loop-knot halos,
- * smooth quadratic-midpoint elastic backbone, branch edges, beats, and start/end rings.
+ * Formats seconds as `m:ss.d` for the zoomed Waveform deck playhead readout.
  */
-export function drawFingerprintBase(helpers: CustomVizRenderHelpers): void {
-  const { baseCtx: ctx, size, center, data, positions, theme } = helpers;
-  if (positions.length === 0) {
-    return;
-  }
-
-  const cache = computeFingerprintLayout(data.beats, data.edges);
-  const maxDistance = getMaxEdgeDistance(data.edges);
-  const minDim = Math.min(size.width, size.height);
-
-  // 1. Subtle specimen framing reticle.
-  ctx.strokeStyle = themeHighlightRgba(theme, 0.1, "rgba(74, 199, 255, 0.1)");
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (const r of [minDim * 0.22, minDim * 0.42]) {
-    if (r <= 0) continue;
-    ctx.moveTo(center.x + r, center.y);
-    ctx.arc(center.x, center.y, r, 0, Math.PI * 2);
-  }
-  ctx.stroke();
-
-  // 2. Soft knot halos around heavily branched loop hubs.
-  for (let i = 0; i < positions.length; i += 1) {
-    const intensity = cache.knotIntensity[i] ?? 0;
-    if (intensity < 0.35) continue;
-    const p = positions[i];
-    ctx.fillStyle = themeHighlightRgba(
-      theme,
-      0.06 + intensity * 0.08,
-      `rgba(255, 212, 106, ${(0.06 + intensity * 0.08).toFixed(3)})`,
-    );
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, 8 + intensity * 10, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // 3. Smooth sequential elastic backbone ribbon.
-  if (positions.length >= 2) {
-    const traceSpline = () => {
-      ctx.beginPath();
-      ctx.moveTo(positions[0].x, positions[0].y);
-      for (let i = 1; i < positions.length - 1; i += 1) {
-        const midX = (positions[i].x + positions[i + 1].x) * 0.5;
-        const midY = (positions[i].y + positions[i + 1].y) * 0.5;
-        ctx.quadraticCurveTo(positions[i].x, positions[i].y, midX, midY);
-      }
-      const last = positions[positions.length - 1];
-      ctx.lineTo(last.x, last.y);
-    };
-
-    ctx.strokeStyle = themeHighlightRgba(theme, 0.14, "rgba(74, 199, 255, 0.14)");
-    ctx.lineWidth = 4;
-    traceSpline();
-    ctx.stroke();
-
-    ctx.strokeStyle = helpers.resolveBeatHighlightColor(0.38);
-    ctx.lineWidth = 1.4;
-    traceSpline();
-    ctx.stroke();
-  }
-
-  // 4. Branch edges + anchor + beat markers.
-  drawBranchEdgesAndAnchor(ctx, helpers, maxDistance);
-  drawBeatMarkers(ctx, helpers, maxDistance);
-
-  // 5. Distinct start (beat 0) and end (last beat) markers.
-  const first = positions[0];
-  const last = positions[positions.length - 1];
-  if (first) {
-    ctx.strokeStyle = "#3ddc84";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(first.x, first.y, 5, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  if (last && positions.length > 1) {
-    ctx.strokeStyle = theme.edgeSelected;
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(last.x, last.y, 5, 0, Math.PI * 2);
-    ctx.stroke();
-  }
+function formatWaveformTime(seconds: number): string {
+  const clamped = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  const mins = Math.floor(clamped / 60);
+  const secs = Math.floor(clamped % 60);
+  const tenths = Math.floor((clamped - Math.floor(clamped)) * 10);
+  return `${mins}:${String(secs).padStart(2, "0")}.${tenths}`;
 }
 
 /**
- * Draws an outer halo ring around the active beat cursor in Fingerprint so it stays
- * easy to track inside tight loop knots.
+ * Formats seconds as compact `m:ss` for jump destination pills.
  */
-export function drawFingerprintOverlay(
+function formatWaveformShortTime(seconds: number): string {
+  const total = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+/**
+ * Computes a Rekordbox-inspired frequency-brightness tint for default Waveform
+ * mode (warm amber/indigo lows shifting to crisp cyan/ice highs) blended with
+ * the active theme highlight hue when available.
+ */
+function waveformDefaultColor(
+  brightness: number,
+  alpha: number,
+  theme: VizThemeColors,
+): string {
+  const b = Math.max(0, Math.min(1, brightness));
+  const a = Math.max(0, Math.min(1, alpha)).toFixed(3);
+  if (theme.beatHighlightRgb) {
+    // Shift gently from warmer bass tint toward bright theme highlight on treble transients.
+    const { r, g, b: tb } = theme.beatHighlightRgb;
+    const warmR = Math.min(255, Math.round(r * 0.65 + 115));
+    const warmG = Math.min(255, Math.round(g * 0.55 + 55));
+    const warmB = Math.min(255, Math.round(tb * 0.7 + 40));
+    const hiR = Math.min(255, Math.round(r * 0.85 + 38));
+    const hiG = Math.min(255, Math.round(g * 0.9 + 30));
+    const hiB = Math.min(255, Math.round(tb * 0.95 + 20));
+    const outR = Math.round(warmR + (hiR - warmR) * b);
+    const outG = Math.round(warmG + (hiG - warmG) * b);
+    const outB = Math.round(warmB + (hiB - warmB) * b);
+    return `rgba(${outR}, ${outG}, ${outB}, ${a})`;
+  }
+  const hue = 24 + b * 176;
+  const sat = 82 - b * 10;
+  const light = 54 + b * 14;
+  return `hsla(${hue.toFixed(1)}, ${sat.toFixed(1)}%, ${light.toFixed(1)}%, ${a})`;
+}
+
+/**
+ * Resolves a bar color for a Waveform column at `beatIdx` respecting the user's
+ * active `visualEffectMode`.
+ */
+function resolveWaveformColumnColor(
+  helpers: CustomVizRenderHelpers,
+  beatIdx: number,
+  brightness: number,
+  alpha: number,
+  maxDistance: number,
+): string {
+  const mode = helpers.visualPreferences.visualEffectMode;
+  const fallback = waveformDefaultColor(brightness, alpha, helpers.theme);
+  if (mode === "0") {
+    return fallback;
+  }
+  let simRatio = 0.7;
+  if (mode === "2" && maxDistance > 0) {
+    const neighbors = helpers.data.beats[beatIdx]?.neighbors ?? [];
+    let bestDist = maxDistance;
+    for (const edge of neighbors) {
+      if (!edge.deleted && edge.distance < bestDist) {
+        bestDist = edge.distance;
+      }
+    }
+    simRatio = Math.max(0, Math.min(1, 1 - bestDist / maxDistance));
+  }
+  return helpers.resolveModeBeatColor(beatIdx, alpha, fallback, simRatio);
+}
+
+/**
+ * Draws the Dual-View Waveform base layer:
+ * - Top panel: full-track mirrored PCM overview waveform with section markers
+ *   and forward (above) / backward (below) jump arcs.
+ * - Bottom panel: recessed CDJ-style deck frame and time-window ruler ready for
+ *   the 60fps scrolling waveform overlay.
+ */
+export function drawWaveformBase(helpers: CustomVizRenderHelpers): void {
+  const { baseCtx: ctx, size, data, theme } = helpers;
+  const bounds = getWaveformBounds(size.width, size.height);
+  if (bounds.width <= 0 || bounds.overviewBottom <= bounds.overviewTop) {
+    return;
+  }
+
+  const beats = data.beats;
+  const duration = resolveWaveformTrackDuration(beats, helpers.audioBuffer?.duration);
+  const peaks = resolveWaveformPeaks(helpers.audioBuffer, beats, duration);
+  const maxDistance = getMaxEdgeDistance(data.edges);
+
+  ctx.save();
+
+  // 1. Subtle backdrop cards for Overview (top) and Live Scrolling Deck (bottom).
+  ctx.fillStyle = "rgba(255, 255, 255, 0.025)";
+  ctx.fillRect(
+    bounds.left,
+    bounds.overviewTop,
+    bounds.width,
+    bounds.overviewBottom - bounds.overviewTop,
+  );
+  ctx.fillStyle = "rgba(255, 255, 255, 0.035)";
+  ctx.fillRect(
+    bounds.left,
+    bounds.deckTop,
+    bounds.width,
+    bounds.deckBottom - bounds.deckTop,
+  );
+
+  ctx.strokeStyle = themeHighlightRgba(theme, 0.14, "rgba(148, 197, 255, 0.14)");
+  ctx.lineWidth = 1;
+  ctx.strokeRect(
+    bounds.left,
+    bounds.overviewTop,
+    bounds.width,
+    bounds.overviewBottom - bounds.overviewTop,
+  );
+  ctx.strokeRect(
+    bounds.left,
+    bounds.deckTop,
+    bounds.width,
+    bounds.deckBottom - bounds.deckTop,
+  );
+
+  // 2. Section dividers & faint alternating tint bands on the overview panel.
+  const sections = getSectionRuns(beats);
+  for (let s = 0; s < sections.length; s += 1) {
+    const run = sections[s];
+    const startBeat = beats[run.start];
+    const endBeat = beats[run.end];
+    if (!startBeat || !endBeat) continue;
+    const x0 = bounds.left + (startBeat.start / duration) * bounds.width;
+    const x1 =
+      bounds.left +
+      ((endBeat.start + Math.max(0.05, endBeat.duration)) / duration) *
+        bounds.width;
+    if (s % 2 === 1) {
+      ctx.fillStyle = "rgba(255, 255, 255, 0.02)";
+      ctx.fillRect(
+        x0,
+        bounds.overviewMidY - bounds.overviewWaveHalfH,
+        Math.max(1, x1 - x0),
+        bounds.overviewWaveHalfH * 2,
+      );
+    }
+    if (s > 0) {
+      ctx.strokeStyle = themeHighlightRgba(theme, 0.13, "rgba(255, 255, 255, 0.13)");
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x0, bounds.overviewMidY - bounds.overviewWaveHalfH - 4);
+      ctx.lineTo(x0, bounds.overviewMidY + bounds.overviewWaveHalfH + 4);
+      ctx.stroke();
+    }
+  }
+
+  // 3. Branch arcs above (forward) and below (backward) the overview waveform.
+  drawBranchEdgesAndAnchor(ctx, helpers, maxDistance);
+
+  // 4. Full-track mirrored PCM overview waveform (solid gapless peak + inner RMS core).
+  const overviewCols = Math.max(48, Math.min(1600, Math.floor(bounds.width)));
+  const colW = bounds.width / overviewCols;
+  const overview = sampleWaveformWindow(peaks, 0, duration, overviewCols, false);
+
+  for (let c = 0; c < overview.count; c += 1) {
+    if (!overview.inBounds[c]) continue;
+    const x0 = Math.round(bounds.left + c * colW);
+    const x1 = Math.round(bounds.left + (c + 1) * colW);
+    const barW = x1 - x0;
+    if (barW <= 0) continue;
+    const tSec = ((c + 0.5) / overview.count) * duration;
+    const beatIdx = findWaveformBeatAtTime(beats, tSec);
+    const posH = Math.max(1, Math.abs(overview.max[c]) * bounds.overviewWaveHalfH);
+    const negH = Math.max(1, Math.abs(overview.min[c]) * bounds.overviewWaveHalfH);
+    const rmsH = Math.max(0.8, overview.rms[c] * bounds.overviewWaveHalfH);
+    const bright = overview.brightness[c];
+
+    ctx.fillStyle = resolveWaveformColumnColor(
+      helpers,
+      beatIdx,
+      bright,
+      0.34,
+      maxDistance,
+    );
+    ctx.fillRect(x0, bounds.overviewMidY - posH, barW, posH + negH);
+
+    ctx.fillStyle = resolveWaveformColumnColor(
+      helpers,
+      beatIdx,
+      Math.min(1, bright + 0.15),
+      0.72,
+      maxDistance,
+    );
+    ctx.fillRect(x0, bounds.overviewMidY - rmsH, barW, rmsH * 2);
+  }
+
+  // Zero-crossing baseline across both overview and deck.
+  ctx.strokeStyle = themeHighlightRgba(theme, 0.2, "rgba(255, 255, 255, 0.2)");
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(bounds.left, bounds.overviewMidY);
+  ctx.lineTo(bounds.left + bounds.width, bounds.overviewMidY);
+  ctx.moveTo(bounds.left, bounds.deckMidY);
+  ctx.lineTo(bounds.left + bounds.width, bounds.deckMidY);
+  ctx.stroke();
+
+  // 5. Subtle panel labels and deck time-offset ruler (-5s / 0s / +5s).
+  if (typeof ctx.fillText === "function") {
+    ctx.font = "600 10px system-ui, sans-serif";
+    ctx.fillStyle = themeHighlightRgba(theme, 0.55, "rgba(210, 228, 255, 0.55)");
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText("OVERVIEW", bounds.left + 8, bounds.overviewTop + 6);
+    ctx.fillText("LIVE DECK", bounds.left + 8, bounds.deckTop + 6);
+
+    const halfSec = bounds.windowSec * 0.5;
+    ctx.textBaseline = "bottom";
+    ctx.fillStyle = themeHighlightRgba(theme, 0.42, "rgba(200, 218, 240, 0.42)");
+    ctx.textAlign = "left";
+    ctx.fillText(`-${halfSec.toFixed(0)}s`, bounds.left + 8, bounds.deckBottom - 4);
+    ctx.textAlign = "right";
+    ctx.fillText(
+      `+${halfSec.toFixed(0)}s`,
+      bounds.left + bounds.width - 8,
+      bounds.deckBottom - 4,
+    );
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Draws the 60fps Waveform overlay:
+ * - Overview zoom-window bracket(s), played-region tint, hover hairline, and playhead needle.
+ * - Zoomed scrolling PCM deck centered on `focusTimeSec` with seamless jump
+ *   splicing: upcoming predicted jumps cut directly into their destination
+ *   waveforms at the splice seam, while past jumps keep the just-played audio
+ *   scrolling cleanly off to the left without teleporting.
+ */
+export function drawWaveformOverlay(
   helpers: CustomVizRenderHelpers,
   beatIndex: number,
-  color: string,
+  cursorColor: string,
+  focusTimeSec: number,
+  hoveredBeat: number | null,
 ): void {
-  const pos = helpers.positions[beatIndex];
-  if (!pos) return;
-  const ctx = helpers.overlayCtx;
+  const { overlayCtx: ctx, size, data, theme } = helpers;
+  const bounds = getWaveformBounds(size.width, size.height);
+  if (bounds.width <= 0 || bounds.deckBottom <= bounds.deckTop) {
+    return;
+  }
+
+  const beats = data.beats;
+  const duration = resolveWaveformTrackDuration(beats, helpers.audioBuffer?.duration);
+  const peaks = resolveWaveformPeaks(helpers.audioBuffer, beats, duration);
+  const maxDistance = getMaxEdgeDistance(data.edges);
+  const focusTime = Math.max(
+    0,
+    Math.min(duration, Number.isFinite(focusTimeSec) ? focusTimeSec : 0),
+  );
+  const halfWin = bounds.windowSec * 0.5;
+  const timeline = buildWaveformDeckTimeline({
+    beats,
+    duration,
+    focusTime,
+    halfWindowSec: halfWin,
+    predictedJumps: helpers.predictedJumps,
+    recentJumps: helpers.recentWaveformJumps,
+  });
+
   ctx.save();
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1.8;
+
+  // 1. Overview zoom-window bracket(s) + played progress tint + playhead needle.
+  const playX = bounds.left + (focusTime / duration) * bounds.width;
+
+  // Played tint along the overview waveform band.
+  if (beatIndex >= 0 && playX > bounds.left) {
+    ctx.fillStyle = themeHighlightRgba(theme, 0.09, "rgba(74, 199, 255, 0.09)");
+    ctx.fillRect(
+      bounds.left,
+      bounds.overviewMidY - bounds.overviewWaveHalfH,
+      playX - bounds.left,
+      bounds.overviewWaveHalfH * 2,
+    );
+  }
+
+  // Highlight every audio slice currently visible in the bottom deck on the overview.
+  const bracketTop = bounds.overviewMidY - bounds.overviewWaveHalfH - 5;
+  const bracketH = bounds.overviewWaveHalfH * 2 + 10;
+  for (const seg of timeline.segments) {
+    const a0 = Math.max(0, Math.min(duration, seg.audioStartSec));
+    const a1 = Math.max(0, Math.min(duration, seg.audioEndSec));
+    if (a1 <= a0 + 0.01) continue;
+    const bx0 = bounds.left + (a0 / duration) * bounds.width;
+    const bx1 = bounds.left + (a1 / duration) * bounds.width;
+    const bw = Math.max(2, bx1 - bx0);
+    ctx.fillStyle = themeHighlightRgba(
+      theme,
+      seg.isSplicedPreview ? 0.08 : 0.12,
+      seg.isSplicedPreview
+        ? "rgba(74, 199, 255, 0.08)"
+        : "rgba(74, 199, 255, 0.12)",
+    );
+    ctx.fillRect(bx0, bracketTop, bw, bracketH);
+    ctx.strokeStyle = themeHighlightRgba(
+      theme,
+      seg.isSplicedPreview ? 0.36 : 0.52,
+      seg.isSplicedPreview
+        ? "rgba(74, 199, 255, 0.36)"
+        : "rgba(74, 199, 255, 0.52)",
+    );
+    ctx.lineWidth = seg.isSplicedPreview ? 1 : 1.2;
+    ctx.strokeRect(bx0, bracketTop, bw, bracketH);
+  }
+
+  // Subtle hover hairline on overview.
+  if (hoveredBeat !== null && beats[hoveredBeat]) {
+    const hoverBeat = beats[hoveredBeat];
+    const hoverX =
+      bounds.left +
+      ((hoverBeat.start + hoverBeat.duration * 0.5) / duration) * bounds.width;
+    ctx.strokeStyle = helpers.resolveBeatHighlightColor(0.55);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(hoverX, bounds.overviewTop + 4);
+    ctx.lineTo(hoverX, bounds.overviewBottom - 4);
+    ctx.stroke();
+  }
+
+  // Overview vertical playhead needle.
+  ctx.strokeStyle = cursorColor;
+  ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.arc(pos.x, pos.y, 15, 0, Math.PI * 2);
+  ctx.moveTo(playX, bounds.overviewMidY - bounds.overviewWaveHalfH - 8);
+  ctx.lineTo(playX, bounds.overviewMidY + bounds.overviewWaveHalfH + 8);
   ctx.stroke();
+  ctx.fillStyle = cursorColor;
+  ctx.beginPath();
+  ctx.arc(playX, bounds.overviewMidY, 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 2. Clipped 60fps Zoomed Scrolling Deck with seamless jump splicing.
+  ctx.save();
+  if (typeof ctx.rect === "function" && typeof ctx.clip === "function") {
+    ctx.beginPath();
+    ctx.rect(
+      bounds.left + 1,
+      bounds.deckTop + 1,
+      Math.max(0, bounds.width - 2),
+      Math.max(0, bounds.deckBottom - bounds.deckTop - 2),
+    );
+    ctx.clip();
+  }
+
+  const pxPerSec = bounds.width / bounds.windowSec;
+  const beatStride = Math.max(1, helpers.visualPreferences.visualDensity ?? 1);
+  const deckInnerH = Math.max(0, bounds.deckBottom - bounds.deckTop - 2);
+  const deckBinsPerBucket = resolveTimeLockedBinsPerBucket(
+    peaks,
+    bounds.windowSec,
+    bounds.width,
+  );
+
+  // Render each spliced timeline segment clipped strictly to its exact pixel span.
+  for (const seg of timeline.segments) {
+    const segSpanSec = seg.deckEndOffset - seg.deckStartOffset;
+    if (segSpanSec <= 1e-4) continue;
+    const segX0 = Math.round(bounds.deckCenterX + seg.deckStartOffset * pxPerSec);
+    const segX1 = Math.round(bounds.deckCenterX + seg.deckEndOffset * pxPerSec);
+    const segW = segX1 - segX0;
+    if (segW <= 0) continue;
+
+    ctx.save();
+    if (typeof ctx.rect === "function" && typeof ctx.clip === "function") {
+      ctx.beginPath();
+      ctx.rect(segX0, bounds.deckTop + 1, segW, deckInnerH);
+      ctx.clip();
+    }
+
+    // 2a. Scrolling beat grid & downbeat bar lines for this segment's audio range.
+    const rawFirstBeat = Math.max(
+      0,
+      findWaveformBeatAtTime(beats, seg.audioStartSec) - beatStride,
+    );
+    const firstVisBeat = Math.floor(rawFirstBeat / beatStride) * beatStride;
+    for (let i = firstVisBeat; i < beats.length; i += beatStride) {
+      const b = beats[i];
+      if (b.start > seg.audioEndSec + 0.2) {
+        break;
+      }
+      if (b.start < seg.audioStartSec - 0.2) {
+        continue;
+      }
+      const bx =
+        bounds.deckCenterX +
+        (seg.deckStartOffset + (b.start - seg.audioStartSec)) * pxPerSec;
+      if (bx < segX0 - 10 || bx > segX1 + 10) {
+        continue;
+      }
+      const isDownbeat = b.indexInParent === 0;
+      const isPast = bx < bounds.deckCenterX;
+      ctx.strokeStyle = isDownbeat
+        ? themeHighlightRgba(
+            theme,
+            isPast ? 0.22 : 0.36,
+            `rgba(255, 255, 255, ${(isPast ? 0.22 : 0.36).toFixed(3)})`,
+          )
+        : themeHighlightRgba(
+            theme,
+            isPast ? 0.06 : 0.12,
+            `rgba(255, 255, 255, ${(isPast ? 0.06 : 0.12).toFixed(3)})`,
+          );
+      ctx.lineWidth = isDownbeat ? 1.3 : 1;
+      ctx.beginPath();
+      ctx.moveTo(bx, bounds.deckTop + 16);
+      ctx.lineTo(bx, bounds.deckBottom - 16);
+      ctx.stroke();
+
+      // Subtle branch availability pip along deck rails for beats with active branches.
+      const neighbors = b.neighbors;
+      if (neighbors && neighbors.length > 0) {
+        let hasForward = false;
+        let hasBackward = false;
+        for (const edge of neighbors) {
+          if (edge.deleted) continue;
+          if (edge.dest.which >= i) {
+            hasForward = true;
+          } else {
+            hasBackward = true;
+          }
+          if (hasForward && hasBackward) break;
+        }
+        const pipAlpha = isPast ? 0.3 : 0.72;
+        if (hasForward) {
+          ctx.fillStyle = `rgba(74, 222, 128, ${pipAlpha.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(bx, bounds.deckTop + 12, 2.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if (hasBackward) {
+          ctx.fillStyle = `rgba(251, 146, 60, ${pipAlpha.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(bx, bounds.deckBottom - 12, 2.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // 2b. High-resolution mirrored PCM waveform (time-locked, uniform stride across all segments).
+    const deckSlice = sampleTimeLockedWaveformWindow(
+      peaks,
+      seg.audioStartSec,
+      seg.audioEndSec,
+      Math.max(1, Math.ceil(segW)),
+      deckBinsPerBucket,
+    );
+
+    for (let c = 0; c < deckSlice.count; c += 1) {
+      const x0 = Math.round(
+        bounds.deckCenterX +
+          (seg.deckStartOffset + (deckSlice.startSec[c] - seg.audioStartSec)) *
+            pxPerSec,
+      );
+      const x1 = Math.round(
+        bounds.deckCenterX +
+          (seg.deckStartOffset + (deckSlice.endSec[c] - seg.audioStartSec)) *
+            pxPerSec,
+      );
+      const barW = x1 - x0;
+      if (barW <= 0) continue;
+      const midX = (x0 + x1) * 0.5;
+      const tSec = (deckSlice.startSec[c] + deckSlice.endSec[c]) * 0.5;
+      const beatIdx = findWaveformBeatAtTime(beats, tSec);
+      const isPast = midX < bounds.deckCenterX;
+      const pastScale = isPast ? 0.55 : 1;
+      const bright = deckSlice.brightness[c];
+
+      const posH = Math.max(1.5, Math.abs(deckSlice.max[c]) * bounds.deckWaveHalfH);
+      const negH = Math.max(1.5, Math.abs(deckSlice.min[c]) * bounds.deckWaveHalfH);
+      const rmsH = Math.max(1, deckSlice.rms[c] * bounds.deckWaveHalfH);
+
+      // Outer peak envelope.
+      ctx.fillStyle = resolveWaveformColumnColor(
+        helpers,
+        beatIdx,
+        bright,
+        0.38 * pastScale,
+        maxDistance,
+      );
+      ctx.fillRect(x0, bounds.deckMidY - posH, barW, posH + negH);
+
+      // Bright inner RMS core.
+      ctx.fillStyle = resolveWaveformColumnColor(
+        helpers,
+        beatIdx,
+        Math.min(1, bright + 0.18),
+        0.86 * pastScale,
+        maxDistance,
+      );
+      ctx.fillRect(x0, bounds.deckMidY - rmsH, barW, rmsH * 2);
+    }
+
+    ctx.restore();
+  }
+
+  // 2c. Splice seam dividers and destination time pills at every jump transition.
+  for (const splice of timeline.splices) {
+    const sx = Math.round(bounds.deckCenterX + splice.deckOffsetSec * pxPerSec);
+    if (sx < bounds.left || sx > bounds.left + bounds.width) {
+      continue;
+    }
+    const forward = splice.toIndex >= splice.fromIndex;
+    const colorIdx =
+      (((splice.sequenceIndex) % HIGHWAY_JUMP_RAINBOW_HUES.length) +
+        HIGHWAY_JUMP_RAINBOW_HUES.length) %
+      HIGHWAY_JUMP_RAINBOW_HUES.length;
+    const hue = HIGHWAY_JUMP_RAINBOW_HUES[colorIdx];
+    const lineAlpha = splice.isPast ? 0.5 : 0.92;
+    const glowAlpha = splice.isPast ? 0.1 : 0.22;
+
+    // Soft splice glow ribbon.
+    ctx.fillStyle = `hsla(${hue}, 96%, 64%, ${glowAlpha.toFixed(3)})`;
+    ctx.fillRect(sx - 3, bounds.deckTop + 2, 6, deckInnerH);
+
+    // Crisp full-height splice seam line.
+    ctx.strokeStyle = `hsla(${hue}, 100%, 72%, ${lineAlpha.toFixed(3)})`;
+    ctx.lineWidth = splice.isPast ? 1.5 : 2;
+    ctx.beginPath();
+    ctx.moveTo(sx, bounds.deckTop + 2);
+    ctx.lineTo(sx, bounds.deckBottom - 2);
+    ctx.stroke();
+
+    // Destination timestamp badge pinned neatly beside the splice seam.
+    if (typeof ctx.fillText === "function") {
+      const targetText = `${forward ? "↷" : "↶"} ${formatWaveformShortTime(splice.toTimeSec)}`;
+      const nearCenterPlayhead = Math.abs(sx - bounds.deckCenterX) < 56;
+      const railY =
+        forward && !nearCenterPlayhead
+          ? bounds.deckTop + 20
+          : bounds.deckBottom - 20;
+      ctx.font = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const tw =
+        typeof ctx.measureText === "function"
+          ? ctx.measureText(targetText).width
+          : targetText.length * 6.2;
+      const pillW = tw + 10;
+      const pillH = 16;
+      const pillX = Math.min(bounds.left + bounds.width - pillW - 4, sx + 5);
+      const pillY = railY - pillH * 0.5;
+      ctx.fillStyle = `rgba(10, 14, 24, ${(splice.isPast ? 0.58 : 0.84).toFixed(2)})`;
+      ctx.fillRect(pillX, pillY, pillW, pillH);
+      ctx.strokeStyle = `hsla(${hue}, 96%, 68%, ${(splice.isPast ? 0.45 : 0.85).toFixed(2)})`;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(pillX, pillY, pillW, pillH);
+      ctx.fillStyle = `hsla(${hue}, 100%, 82%, ${(splice.isPast ? 0.65 : 0.98).toFixed(2)})`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(targetText, pillX + 5, railY);
+    }
+  }
+
+  // 2d. Jump-warp pulse at the center playhead when a branch jump just fired.
+  const jump = helpers.jumpLine;
+  const now = helpers.now ?? Date.now();
+  if (jump) {
+    const age = now - jump.at;
+    if (age >= 0 && age < CUSTOM_JUMP_FADE_MS) {
+      const alpha = 1 - age / CUSTOM_JUMP_FADE_MS;
+      const pulseW = 10 + (1 - alpha) * 44;
+      ctx.fillStyle = helpers.resolveBeatHighlightColor(alpha * 0.24);
+      ctx.fillRect(
+        bounds.deckCenterX - pulseW * 0.5,
+        bounds.deckTop,
+        pulseW,
+        bounds.deckBottom - bounds.deckTop,
+      );
+    }
+  }
+
+  // 2e. Fixed center playhead needle + chevron caps + live timestamp pill.
+  ctx.strokeStyle = cursorColor;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(bounds.deckCenterX, bounds.deckTop + 2);
+  ctx.lineTo(bounds.deckCenterX, bounds.deckBottom - 2);
+  ctx.stroke();
+
+  ctx.fillStyle = cursorColor;
+  // Top downward triangle.
+  ctx.beginPath();
+  ctx.moveTo(bounds.deckCenterX, bounds.deckTop + 10);
+  ctx.lineTo(bounds.deckCenterX - 5, bounds.deckTop + 2);
+  ctx.lineTo(bounds.deckCenterX + 5, bounds.deckTop + 2);
+  ctx.closePath();
+  ctx.fill();
+  // Bottom upward triangle.
+  ctx.beginPath();
+  ctx.moveTo(bounds.deckCenterX, bounds.deckBottom - 10);
+  ctx.lineTo(bounds.deckCenterX - 5, bounds.deckBottom - 2);
+  ctx.lineTo(bounds.deckCenterX + 5, bounds.deckBottom - 2);
+  ctx.closePath();
+  ctx.fill();
+
+  if (typeof ctx.fillText === "function") {
+    const timeText = formatWaveformTime(focusTime);
+    ctx.font = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+    const textW =
+      typeof ctx.measureText === "function"
+        ? ctx.measureText(timeText).width
+        : timeText.length * 6.8;
+    const pillW = textW + 12;
+    const pillH = 18;
+    const pillX = bounds.deckCenterX - pillW * 0.5;
+    const pillY = bounds.deckTop + 14;
+    ctx.fillStyle = "rgba(10, 14, 24, 0.82)";
+    ctx.fillRect(pillX, pillY, pillW, pillH);
+    ctx.strokeStyle = cursorColor;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(pillX, pillY, pillW, pillH);
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(timeText, bounds.deckCenterX, pillY + pillH * 0.5);
+  }
+
+  ctx.restore();
   ctx.restore();
 }
 

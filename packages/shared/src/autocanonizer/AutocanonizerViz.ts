@@ -195,6 +195,12 @@ export class AutocanonizerViz {
   private camera3DRafId: number | null = null;
   private orbit3DRafId: number | null = null;
   private orbit3DLastMs = 0;
+  private waveformRafId: number | null = null;
+  private mainAudioBuffer: AudioBuffer | null = null;
+  private otherAudioBuffer: AudioBuffer | null = null;
+  private liveTimeProvider:
+    | (() => Partial<Record<AutocanonizerVoiceKey, number | null>> | null)
+    | null = null;
   private rawBeats: CanonizerBeat[] = [];
   private beats: CanonizerBeat[] = [];
   private sections: CanonizerSections = [];
@@ -514,6 +520,99 @@ export class AutocanonizerViz {
     this.orbit3DRafId = window.requestAnimationFrame(step);
   }
 
+  private get isWaveformActive(): boolean {
+    return AUTOCANONIZER_VISUALIZATION_LABELS[this.activeVizIndex] === "Waveform";
+  }
+
+  private stopWaveformLoop(): void {
+    if (
+      this.waveformRafId !== null &&
+      typeof window !== "undefined" &&
+      typeof window.cancelAnimationFrame === "function"
+    ) {
+      window.cancelAnimationFrame(this.waveformRafId);
+    }
+    this.waveformRafId = null;
+  }
+
+  /**
+   * Starts or stops the 60fps overlay animation loop while Autocanonizer
+   * Waveform is visible and actively playing.
+   */
+  private syncWaveformLoop(): void {
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const shouldRun =
+      this.visible &&
+      this.playing &&
+      this.isWaveformActive &&
+      !prefersReducedMotion &&
+      typeof window !== "undefined" &&
+      typeof window.requestAnimationFrame === "function";
+    if (!shouldRun) {
+      this.stopWaveformLoop();
+      return;
+    }
+    if (this.waveformRafId !== null) {
+      return;
+    }
+    let scheduling = false;
+    const step = () => {
+      this.waveformRafId = null;
+      if (!this.visible || !this.playing || !this.isWaveformActive) {
+        return;
+      }
+      if (this.beats.length > 0) {
+        this.drawOverlay();
+      }
+      // Guard against synchronous test rAF stubs triggering infinite recursion.
+      if (!scheduling) {
+        scheduling = true;
+        this.waveformRafId = window.requestAnimationFrame(step);
+        scheduling = false;
+      }
+    };
+    scheduling = true;
+    this.waveformRafId = window.requestAnimationFrame(step);
+    scheduling = false;
+  }
+
+  /**
+   * Attaches the decoded main (and optional secondary) AudioBuffers so the
+   * Autocanonizer Waveform style renders true PCM peaks.
+   */
+  setAudioBuffers(
+    mainBuffer: AudioBuffer | null,
+    otherBuffer: AudioBuffer | null,
+  ): void {
+    if (
+      this.mainAudioBuffer === mainBuffer &&
+      this.otherAudioBuffer === otherBuffer
+    ) {
+      return;
+    }
+    this.mainAudioBuffer = mainBuffer;
+    this.otherAudioBuffer = otherBuffer;
+    if (this.isWaveformActive && this.visible && this.beats.length > 0) {
+      this.drawBase();
+      this.drawOverlay();
+    }
+  }
+
+  /**
+   * Registers a callback queried each animation frame for continuous
+   * AudioContext-anchored per-voice playback timestamps (seconds).
+   */
+  setLiveTimeProvider(
+    provider:
+      | (() => Partial<Record<AutocanonizerVoiceKey, number | null>> | null)
+      | null,
+  ): void {
+    this.liveTimeProvider = provider;
+  }
+
   /**
    * Switches the active Autocanonizer visualization style, resets the viewport
    * or 3D camera, and redraws all canvas layers.
@@ -543,6 +642,7 @@ export class AutocanonizerViz {
     this.drawBase();
     this.drawOverlay();
     this.syncOrbit3DLoop();
+    this.syncWaveformLoop();
   }
 
   /**
@@ -711,6 +811,7 @@ export class AutocanonizerViz {
       this.scheduleSubBeatSnap();
     }
     this.syncOrbit3DLoop();
+    this.syncWaveformLoop();
   }
 
   private toVisualIndex(rawIndex: number, subStep = 0): number {
@@ -839,10 +940,12 @@ export class AutocanonizerViz {
       this.drawOverlay();
       this.scheduleSubBeatSnap();
       this.syncOrbit3DLoop();
+      this.syncWaveformLoop();
     } else {
       this.cancelSubBeatSnap();
       this.cancelCamera3DRedraw();
       this.stopOrbit3DLoop();
+      this.stopWaveformLoop();
     }
   }
 
@@ -1022,6 +1125,10 @@ export class AutocanonizerViz {
     this.cancelSubBeatSnap();
     this.cancelCamera3DRedraw();
     this.stopOrbit3DLoop();
+    this.stopWaveformLoop();
+    this.mainAudioBuffer = null;
+    this.otherAudioBuffer = null;
+    this.liveTimeProvider = null;
     this.overlayCanvas.removeEventListener("click", this.handleClick);
     this.overlayCanvas.removeEventListener("wheel", this.handleWheel);
     this.overlayCanvas.removeEventListener(
@@ -3279,6 +3386,11 @@ export class AutocanonizerViz {
       useSquareBeats: this.useSquareBeats,
       camera3D: this.effectiveCamera3D,
       webgl3D: this.isThreeDActive ? this.webgl3D : null,
+      mainAudioBuffer: this.mainAudioBuffer,
+      otherAudioBuffer: this.otherAudioBuffer,
+      liveVoiceTimes: this.isWaveformActive
+        ? (this.liveTimeProvider?.() ?? null)
+        : null,
     };
   }
 

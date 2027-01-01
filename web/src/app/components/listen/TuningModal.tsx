@@ -251,6 +251,8 @@ function RangeRow({
 export function TuningModal() {
   const { t } = useTranslation();
   const open = useAppStore((s) => s.tuningModalOpen);
+  const tuningModalOverlay = useAppStore((s) => s.tuningModalOverlay);
+  const settingsModalOpen = useAppStore((s) => s.settingsModalOpen);
   const playMode = useAppStore((s) => s.playMode);
   const bpmBarEnabled = useAppStore((s) => s.bpmBarEnabled);
   const bpmBarStyle = useAppStore((s) => s.bpmBarStyle);
@@ -725,8 +727,18 @@ export function TuningModal() {
     );
   };
 
+  // Defer opening the overlay dialog while Settings is open so toggling this
+  // preference inside Settings never steals focus or modal stack order.
+  const modalOpen = open && (!tuningModalOverlay || !settingsModalOpen);
+
   return (
-    <Modal id="tuning-modal" open={open} onClose={close} inline>
+    <Modal
+      id="tuning-modal"
+      open={modalOpen}
+      onClose={close}
+      inline={!tuningModalOverlay}
+      ariaLabelledBy="tuning-title"
+    >
       <div className="modal-header">
         <div className="modal-header-main">
           <h2 id="tuning-title">

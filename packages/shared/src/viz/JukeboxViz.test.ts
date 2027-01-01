@@ -25,8 +25,8 @@ import {
   visualizationSeparatesPairedEdges,
 } from "../constants/visualization";
 import {
+  buildWaveformDeckTimeline,
   computeConstellationData,
-  computeFingerprintLayout,
   computeFollowTarget3D,
   computeHighwayLayout,
   computeHorizonProfile,
@@ -38,7 +38,6 @@ import {
   computeTapestryLayout,
   computeViz3DGeometry,
   createConstellationPositioner,
-  createFingerprintPositioner,
   createGlobePositioner,
   createHelixPositioner,
   createHighwayPositioner,
@@ -58,16 +57,20 @@ import {
   createTapestryControlPointResolver,
   createTapestryPositioner,
   createTorusPositioner,
+  createWaveformControlPointResolver,
+  createWaveformPositioner,
   getConstellationBounds,
   getDefaultCamera3D,
   getHighwayBounds,
   getHorizonBounds,
   getMatrixBounds,
+  getWaveformBounds,
   projectHighwayNote,
   projectBandHighwayNote,
   projectPoint3D,
   resolveBandDeckFocusBeat,
   resolveTrackBeatWindow,
+  resolveWaveformDeckTimeAtOffset,
 } from "./extraLayouts";
 import { computeBeatPitchColor } from "../engine/beatColors";
 
@@ -78,12 +81,15 @@ function createMockCtx() {
     save: vi.fn(),
     restore: vi.fn(),
     beginPath: vi.fn(),
+    closePath: vi.fn(),
     arc: vi.fn(),
     fill: vi.fn(),
     stroke: vi.fn(),
     moveTo: vi.fn(),
     lineTo: vi.fn(),
     quadraticCurveTo: vi.fn(),
+    fillRect: vi.fn(),
+    strokeRect: vi.fn(),
     lineWidth: 0,
     fillStyle: "",
     strokeStyle: "",
@@ -1610,7 +1616,7 @@ describe("JukeboxViz", () => {
         createMatrixPositioner(),
         createSoundscapePositioner(),
         createHorizonPositioner(),
-        createFingerprintPositioner(),
+        createWaveformPositioner(),
         createConstellationPositioner(),
         createTapestryPositioner(),
         createMetroPositioner(),
@@ -1677,7 +1683,7 @@ describe("JukeboxViz", () => {
       expect(VISUALIZATION_LABELS.slice(11)).toEqual([
         "Soundscape",
         "Horizon",
-        "Fingerprint",
+        "Waveform",
         "Constellation",
         "Tapestry",
         "Metro",
@@ -1697,7 +1703,7 @@ describe("JukeboxViz", () => {
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Metro"))).toBe(true);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Ridge"))).toBe(true);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Soundscape"))).toBe(false);
-      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Fingerprint"))).toBe(false);
+      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Waveform"))).toBe(true);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Constellation"))).toBe(false);
 
       for (let i = 0; i < VISUALIZATION_LABELS.length; i += 1) {
@@ -1901,50 +1907,187 @@ describe("JukeboxViz", () => {
       expect(ctx.stroke).toHaveBeenCalled();
     });
 
-    it("folds Fingerprint deterministically and pulls connected beats closer", () => {
-      const fingerprintIndex = VISUALIZATION_LABELS.indexOf("Fingerprint");
-      expect(fingerprintIndex).toBe(13);
+    it("renders dual-view Waveform with real AudioBuffer PCM, separated jump arcs, and click-to-seek on overview and scrolling deck", () => {
+      const waveformIndex = VISUALIZATION_LABELS.indexOf("Waveform");
+      expect(waveformIndex).toBe(13);
+      expect(isNonLinearVisualization(waveformIndex)).toBe(false);
 
       const beats = Array.from({ length: 12 }, (_, which) => ({
         which,
         start: which,
         duration: 1,
-        neighbors: [],
+        indexInParent: which % 4,
+        neighbors: [] as any[],
       }));
-      const noEdgeLayout = computeFingerprintLayout(beats as any, []);
-      const noEdgeDist = Math.hypot(
-        noEdgeLayout.nx[0] - noEdgeLayout.nx[6],
-        noEdgeLayout.ny[0] - noEdgeLayout.ny[6],
-      );
+      const fwdEdge = { id: 1, src: beats[1], dest: beats[8], distance: 2, deleted: false };
+      const bwdEdge = { id: 2, src: beats[8], dest: beats[1], distance: 2, deleted: false };
+      beats[1].neighbors = [fwdEdge];
+      beats[8].neighbors = [bwdEdge];
 
-      const edge = { id: 1, src: beats[0], dest: beats[6], distance: 2, deleted: false };
-      const withEdgeA = computeFingerprintLayout(beats as any, [edge as any]);
-      const withEdgeB = computeFingerprintLayout(beats as any, [edge as any]);
-      expect(Array.from(withEdgeA.nx)).toEqual(Array.from(withEdgeB.nx));
-      expect(Array.from(withEdgeA.ny)).toEqual(Array.from(withEdgeB.ny));
+      const resolver = createWaveformControlPointResolver();
+      const bounds = getWaveformBounds(400, 300);
+      const fromPt = { x: bounds.left + 40, y: bounds.overviewMidY };
+      const toPt = { x: bounds.left + 260, y: bounds.overviewMidY };
+      const fwdCtrl = resolver({
+        edge: fwdEdge as any,
+        from: fromPt,
+        to: toPt,
+        fromIndex: 1,
+        toIndex: 8,
+        data: { beats: beats as any, edges: [fwdEdge as any, bwdEdge as any] },
+        center: { x: 200, y: 150 },
+      });
+      const bwdCtrl = resolver({
+        edge: bwdEdge as any,
+        from: toPt,
+        to: fromPt,
+        fromIndex: 8,
+        toIndex: 1,
+        data: { beats: beats as any, edges: [fwdEdge as any, bwdEdge as any] },
+        center: { x: 200, y: 150 },
+      });
+      // Forward arcs curve above overviewMidY; backward arcs curve below it.
+      expect(fwdCtrl[1]).toBeLessThan(bounds.overviewMidY);
+      expect(bwdCtrl[1]).toBeGreaterThan(bounds.overviewMidY);
 
-      const withEdgeDist = Math.hypot(
-        withEdgeA.nx[0] - withEdgeA.nx[6],
-        withEdgeA.ny[0] - withEdgeA.ny[6],
-      );
-      expect(withEdgeDist).toBeLessThan(noEdgeDist);
+      const samples = new Float32Array(12000);
+      for (let i = 0; i < samples.length; i += 1) {
+        samples[i] = Math.sin(i * 0.25) * 0.7;
+      }
+      const mockBuffer = {
+        duration: 12,
+        length: 12000,
+        sampleRate: 1000,
+        numberOfChannels: 1,
+        getChannelData: () => samples,
+      } as unknown as AudioBuffer;
 
-      const viz = new JukeboxViz(createContainer(), { initialIndex: fingerprintIndex });
-      const ctx = canvases[0].getContext("2d") as unknown as {
-        arc: ReturnType<typeof vi.fn>;
+      const viz = new JukeboxViz(createContainer(), { initialIndex: waveformIndex });
+      const baseCtx = canvases[0].getContext("2d") as unknown as {
+        fillRect: ReturnType<typeof vi.fn>;
       };
+      const overlayCtx = canvases[1].getContext("2d") as unknown as {
+        fillRect: ReturnType<typeof vi.fn>;
+      };
+      viz.setAudioBuffer(mockBuffer);
       viz.setData({
         beats,
         beatVisits: Array(12).fill(0),
         beatColors: Array(12).fill("#4ac7ff"),
-        edges: [edge],
+        edges: [fwdEdge, bwdEdge],
+        lastBranchPoint: 8,
+        anchorEdgeId: null,
+        userAnchorEdgeId: null,
+      } as any);
+      expect(baseCtx.fillRect).toHaveBeenCalled();
+
+      overlayCtx.fillRect.mockClear();
+      viz.setPlaybackMotion({ playing: true, currentTime: 4.5, playbackRate: 1 });
+      viz.update(4, false, 3);
+      expect(overlayCtx.fillRect).toHaveBeenCalled();
+
+      // Click-to-seek works on both the top overview waveform band and bottom zoomed deck.
+      const onSelect = vi.fn();
+      viz.setOnSelect(onSelect);
+      const overlayCanvas = canvases[1] as any;
+      const b300 = getWaveformBounds(300, 300);
+      const clickHandler = overlayCanvas.addEventListener.mock.calls.find(
+        (call: any[]) => call[0] === "click",
+      )?.[1];
+      expect(clickHandler).toBeTypeOf("function");
+
+      clickHandler({ clientX: b300.left + b300.width * 0.75, clientY: b300.overviewMidY });
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(onSelect.mock.calls[0][0]).toBeGreaterThanOrEqual(8);
+
+      onSelect.mockClear();
+      clickHandler({ clientX: b300.deckCenterX + b300.width * 0.25, clientY: b300.deckMidY });
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(onSelect.mock.calls[0][0]).toBeGreaterThanOrEqual(6);
+    });
+
+    it("splices upcoming predicted jumps and past jump history seamlessly in the Waveform Live Deck", () => {
+      const waveformIndex = VISUALIZATION_LABELS.indexOf("Waveform");
+      const beats = Array.from({ length: 120 }, (_, which) => ({
+        which,
+        start: which,
+        duration: 1,
+        indexInParent: which % 4,
+        neighbors: [] as any[],
+      }));
+
+      // 1. Upcoming jump at t=47s -> t=112s when focusTime is 46.5s (+0.5s ahead).
+      const preJump = buildWaveformDeckTimeline({
+        beats: beats as any,
+        duration: 120,
+        focusTime: 46.5,
+        halfWindowSec: 5,
+        predictedJumps: [{ fromIndex: 47, toIndex: 112, edgeId: 1, sequenceIndex: 0 }],
+        recentJumps: [],
+      });
+      expect(preJump.splices).toHaveLength(1);
+      expect(preJump.splices[0].deckOffsetSec).toBeCloseTo(0.5, 4);
+      expect(preJump.splices[0].isPast).toBe(false);
+      // Clicking +2.0s right of playhead lands inside the spliced destination waveform (112 + 1.5 = 113.5s).
+      expect(resolveWaveformDeckTimeAtOffset(preJump, 2.0, 46.5)).toBeCloseTo(113.5, 4);
+      // Clicking -1.0s left of playhead stays on the pre-jump source waveform (45.5s).
+      expect(resolveWaveformDeckTimeAtOffset(preJump, -1.0, 46.5)).toBeCloseTo(45.5, 4);
+
+      // 2. Right after the jump fires (focusTime=112.5s), the past splice scrolls to -0.5s and
+      // keeps the just-played pre-jump waveform (42..47s) seamlessly on the left.
+      const postJump = buildWaveformDeckTimeline({
+        beats: beats as any,
+        duration: 120,
+        focusTime: 112.5,
+        halfWindowSec: 5,
+        predictedJumps: [],
+        recentJumps: [
+          { fromTimeSec: 47, toTimeSec: 112, fromIndex: 47, toIndex: 112, sequenceIndex: 0 },
+        ],
+      });
+      expect(postJump.splices).toHaveLength(1);
+      expect(postJump.splices[0].deckOffsetSec).toBeCloseTo(-0.5, 4);
+      expect(postJump.splices[0].isPast).toBe(true);
+      expect(resolveWaveformDeckTimeAtOffset(postJump, -2.0, 112.5)).toBeCloseTo(45.5, 4);
+      expect(resolveWaveformDeckTimeAtOffset(postJump, 1.0, 112.5)).toBeCloseTo(113.5, 4);
+
+      // 3. End-to-end JukeboxViz click on the spliced future deck seeks into the destination region.
+      const viz = new JukeboxViz(createContainer(), { initialIndex: waveformIndex });
+      viz.setData({
+        beats,
+        beatVisits: Array(120).fill(0),
+        beatColors: Array(120).fill("#4ac7ff"),
+        edges: [],
         lastBranchPoint: -1,
         anchorEdgeId: null,
         userAnchorEdgeId: null,
       } as any);
-      ctx.arc.mockClear();
-      viz.update(4, false, 3);
-      expect(ctx.arc).toHaveBeenCalled();
+      viz.setPredictedJumps([{ fromIndex: 47, toIndex: 112, edgeId: 1, sequenceIndex: 0 }]);
+      viz.setPlaybackMotion({ playing: false, currentTime: 46.5, playbackRate: 1 });
+      viz.update(46, false, 45);
+
+      const onSelect = vi.fn();
+      viz.setOnSelect(onSelect);
+      const overlayCanvas = canvases[1] as any;
+      const b300 = getWaveformBounds(300, 300);
+      const clickHandler = overlayCanvas.addEventListener.mock.calls.find(
+        (call: any[]) => call[0] === "click",
+      )?.[1];
+      // Click +2.5s right of center playhead -> should seek into the ~114s destination waveform!
+      clickHandler({ clientX: b300.deckCenterX + b300.width * 0.25, clientY: b300.deckMidY });
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(onSelect.mock.calls[0][0]).toBeGreaterThanOrEqual(112);
+
+      // Firing the jump records it in recentWaveformJumps so past audio stays spliced on the left.
+      viz.setPlaybackMotion({ playing: false, currentTime: 112.5, playbackRate: 1 });
+      viz.update(112, true, 47);
+      viz.setPredictedJumps([]);
+      onSelect.mockClear();
+      // Click -2.5s left of center playhead -> should resolve back to the pre-jump ~45s audio!
+      clickHandler({ clientX: b300.deckCenterX - b300.width * 0.25, clientY: b300.deckMidY });
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(onSelect.mock.calls[0][0]).toBeGreaterThanOrEqual(43);
+      expect(onSelect.mock.calls[0][0]).toBeLessThanOrEqual(47);
     });
 
     it("maps Constellation beats onto the Circle of Fifths and renders anchors", () => {

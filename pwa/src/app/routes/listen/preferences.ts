@@ -27,6 +27,7 @@ const ANCHOR_HIGHLIGHT_STORAGE_KEY = "fj-highlight-anchor-branch";
 const BRANCH_STATS_STORAGE_KEY = "fj-branch-stats-enabled";
 const CUSTOM_ANCHOR_STORAGE_KEY = "fj-custom-anchor-enabled";
 const SPECTRUM_STORAGE_KEY = "fj-audio-visualizer-enabled";
+const TUNING_MODAL_OVERLAY_STORAGE_KEY = "fj-tuning-modal-overlay";
 
 function coerceVisualizationIndex(index: number) {
   if (
@@ -172,4 +173,20 @@ export function resolveStoredVolume(): number {
 
 export function storeVolume(volume: number) {
   safeLocalStorageSet(VOLUME_STORAGE_KEY, String(volume));
+}
+
+/**
+ * Reads the persisted tuning modal overlay preference from localStorage,
+ * defaulting to false (inline panel) when unset or inaccessible.
+ */
+export function resolveStoredTuningModalOverlay(): boolean {
+  const stored = safeLocalStorageGet(TUNING_MODAL_OVERLAY_STORAGE_KEY);
+  return stored === "true" || stored === "1";
+}
+
+/**
+ * Persists whether the tuning panel should render as an overlay modal dialog.
+ */
+export function storeTuningModalOverlay(enabled: boolean): void {
+  safeLocalStorageSet(TUNING_MODAL_OVERLAY_STORAGE_KEY, String(enabled));
 }

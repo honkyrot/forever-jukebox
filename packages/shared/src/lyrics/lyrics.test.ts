@@ -783,4 +783,26 @@ describe("lyrics sync & branch-aware karaoke", () => {
     expect(previewAndMuted.aqua.activeLine).toBeNull();
     expect(previewAndMuted.aqua.upcomingLine).toBeNull();
   });
+
+  it("previews upcoming lyrics for currently silent voices scheduled to enter within leadInSec", () => {
+    const entering = resolveAutocanonizerLyricsState({
+      lyrics: sample,
+      mainTimeSec: 4.5,
+      otherTimeSec: 8.5,
+      goldTimeSec: null,
+      pinkTimeSec: null,
+      upcomingEntries: {
+        // Gold enters in 0.8s right inside "Branch target" (14.0..17.0).
+        gold: { audioTimeSec: 15.0, secondsUntil: 0.8 },
+        // Pink enters in 3.5s (beyond 2.5s leadInSec) -> stays hidden.
+        pink: { audioTimeSec: 8.2, secondsUntil: 3.5 },
+      },
+    });
+    expect(entering.gold.activeLine).toBeNull();
+    expect(entering.gold.upcomingLine?.text).toBe("Branch target");
+    expect(entering.gold.upcomingLineVisible).toBe(true);
+    expect(entering.pink.activeLine).toBeNull();
+    expect(entering.pink.upcomingLine).toBeNull();
+    expect(entering.pink.upcomingLineVisible).toBe(false);
+  });
 });
