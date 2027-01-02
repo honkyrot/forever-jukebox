@@ -1,4 +1,8 @@
 import type { TFunction } from "i18next";
+import {
+  normalizeBarAlignmentMode,
+  type BarAlignmentMode,
+} from "@forever-jukebox/shared";
 import type { JukeboxAudioMode } from "@forever-jukebox/shared/audio/BufferedAudioPlayer";
 import { MAX_RANDOM_BRANCH_DELTA } from "@forever-jukebox/shared/constants/playback";
 
@@ -28,6 +32,7 @@ export type TuneFormState = {
   minLongBranchPercent: number;
   maxLongBranchPercent: number;
   removeSequentialBranches: boolean;
+  barAlignmentMode?: BarAlignmentMode;
 };
 
 export function formatMinJumpDistance(percent: number, t: TFunction) {
@@ -54,6 +59,8 @@ export function tuneFormChanged(previous: TuneFormState, next: TuneFormState): b
     previous.justBackwards !== next.justBackwards ||
     previous.minLongBranchPercent !== next.minLongBranchPercent ||
     previous.maxLongBranchPercent !== next.maxLongBranchPercent ||
-    previous.removeSequentialBranches !== next.removeSequentialBranches
+    previous.removeSequentialBranches !== next.removeSequentialBranches ||
+    normalizeBarAlignmentMode(previous.barAlignmentMode) !==
+      normalizeBarAlignmentMode(next.barAlignmentMode)
   );
 }

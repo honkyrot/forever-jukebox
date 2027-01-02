@@ -3,7 +3,11 @@ import type {
   BufferedAudioPlayer,
   JukeboxAudioMode,
 } from "@forever-jukebox/shared/audio/BufferedAudioPlayer";
-import type { Edge, TimeSignatureBranchMode } from "@forever-jukebox/shared/types";
+import type {
+  BarAlignmentMode,
+  Edge,
+  TimeSignatureBranchMode,
+} from "@forever-jukebox/shared/types";
 import type { FavoriteTrack } from "./favorites";
 import type { PlaylistState } from "./playlist";
 import type { AppConfig } from "./api";
@@ -154,6 +158,7 @@ export type AppState = {
   timeSignatureSimilarityRestrictEnabled: boolean;
   timeSignatureSimilarityNumerator: number;
   timeSignatureSimilarityDenominator: number;
+  barAlignmentMode: BarAlignmentMode;
   tempoSyncEnabled: boolean;
   normalizeVolumeEnabled: boolean;
   postMixNormalizeVolumeEnabled: boolean;

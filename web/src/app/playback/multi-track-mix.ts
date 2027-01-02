@@ -7,7 +7,9 @@ import {
 	clampTimeSignatureTrackOffset,
 	computeTempoSyncRatio,
 	mergeTrackAnalyses,
+	normalizeMeterSections,
 	normalizeTimeSignatureBranchMode,
+	type MeterSection,
 	type TimeSignatureBranchMode,
 	type TrackAnalysis,
 } from "@forever-jukebox/shared";
@@ -54,11 +56,14 @@ import {
 	normalizeBpmBarTimeSignatureMode,
 	resolveEffectiveMetronomeConfig,
 	resolveStoredBpmBarBeatOffsetForTrack,
+	resolveTrackMeterMapState,
 	storeBpmBarBeatOffsetForTrack,
 	storeBpmBarDenominator,
+	storeBpmBarGrouping,
 	storeBpmBarNumerator,
 	storeBpmBarTimeSignatureMode,
 	storeTimeSignatureSimilarityRestrictForTrack,
+	storeTrackMeterMapOverride,
 	type BpmBarTimeSignatureInput,
 	type BpmBarTimeSignatureMode,
 } from "../bpmBarTimeSignature";
@@ -78,6 +83,7 @@ import {
 } from "./load-generation";
 import {
 	resetLiveBpm,
+	resetLiveMeter,
 	updateTrackInfo,
 	updateVizVisibility,
 } from "./status-ui";
@@ -225,6 +231,7 @@ function applyLoadedMixSources(
 		timeSignatureSimilarityRestrictEnabled,
 		timeSignatureSimilarityNumerator,
 		timeSignatureSimilarityDenominator,
+		barAlignmentMode,
 		tempoSyncEnabled,
 		normalizeVolumeEnabled,
 		postMixNormalizeVolumeEnabled,
@@ -288,6 +295,7 @@ function applyLoadedMixSources(
 		timeSignatureSimilarityRestrict: timeSignatureSimilarityRestrictEnabled,
 		timeSignatureSimilarityNumerator,
 		timeSignatureSimilarityDenominator,
+		barAlignmentMode,
 	});
 	context.engine.loadAnalysis(mergedAnalysis);
 
@@ -665,6 +673,7 @@ export function setTimeSignatureSimilarityNumerator(
 		timeSignatureSimilarityRestrictEnabled,
 		timeSignatureBranchingEnabled,
 		timeSignatureBranchMode,
+		barAlignmentMode,
 	} = useAppStore.getState();
 	if (context.engine) {
 		context.engine.updateConfig({ timeSignatureSimilarityNumerator: clamped });
@@ -672,7 +681,11 @@ export function setTimeSignatureSimilarityNumerator(
 			multiTrackEnabled &&
 			timeSignatureBranchingEnabled &&
 			timeSignatureBranchMode === "overwrite";
-		if (timeSignatureSimilarityRestrictEnabled && !isOverwrite) {
+		if (
+			(timeSignatureSimilarityRestrictEnabled ||
+				barAlignmentMode === "custom") &&
+			!isOverwrite
+		) {
 			rebuildMixGraphAndSyncViz(context);
 		}
 	}
@@ -707,6 +720,7 @@ export function setTimeSignatureSimilarityDenominator(
 		timeSignatureSimilarityRestrictEnabled,
 		timeSignatureBranchingEnabled,
 		timeSignatureBranchMode,
+		barAlignmentMode,
 	} = useAppStore.getState();
 	if (context.engine) {
 		context.engine.updateConfig({ timeSignatureSimilarityDenominator: clamped });
@@ -714,7 +728,11 @@ export function setTimeSignatureSimilarityDenominator(
 			multiTrackEnabled &&
 			timeSignatureBranchingEnabled &&
 			timeSignatureBranchMode === "overwrite";
-		if (timeSignatureSimilarityRestrictEnabled && !isOverwrite) {
+		if (
+			(timeSignatureSimilarityRestrictEnabled ||
+				barAlignmentMode === "custom") &&
+			!isOverwrite
+		) {
 			rebuildMixGraphAndSyncViz(context);
 		}
 	}
@@ -839,6 +857,7 @@ export function setTimeSignatureTrackOffset(
 		context.engine.updateConfig({ timeSignatureTrackOffsets: next });
 		if (
 			state.timeSignatureSimilarityRestrictEnabled ||
+			state.barAlignmentMode === "custom" ||
 			(state.multiTrackEnabled && state.timeSignatureBranchingEnabled)
 		) {
 			rebuildMixGraphAndSyncViz(context);
@@ -856,6 +875,7 @@ export function buildBpmBarTimeSignatureInputFromStore(): BpmBarTimeSignatureInp
 		bpmBarTimeSignatureMode: state.bpmBarTimeSignatureMode,
 		bpmBarNumerator: state.bpmBarNumerator,
 		bpmBarDenominator: state.bpmBarDenominator,
+		bpmBarGrouping: state.bpmBarGrouping,
 		bpmBarBeatOffset: state.bpmBarBeatOffset,
 		multiTrackEnabled: state.multiTrackEnabled,
 		coverSyncEnabled: state.coverSyncEnabled,
@@ -869,9 +889,73 @@ export function buildBpmBarTimeSignatureInputFromStore(): BpmBarTimeSignatureInp
 		timeSignatureSimilarityNumerator: state.timeSignatureSimilarityNumerator,
 		timeSignatureSimilarityDenominator:
 			state.timeSignatureSimilarityDenominator,
+		barAlignmentMode: state.barAlignmentMode,
+		meterSections: state.multiTrackEnabled ? null : state.meterMapSections,
 		metronomeEnabled: state.metronomeEnabled,
 		metronomeDetectedBeatsPerBar: state.metronomeDetectedBeatsPerBar,
 	};
+}
+
+/**
+ * Re-resolves the active track's meter map from user overrides and the curated
+ * registry, updating store state, metronome config, and live HUD badge.
+ */
+export function refreshTrackMeterMapFromStore(context: AppContext): void {
+	const state = useAppStore.getState();
+	const resolved = resolveTrackMeterMapState({
+		trackId: getCurrentTrackId(),
+		title: state.trackTitle,
+		artist: state.trackArtist,
+	});
+	useAppStore.setState({
+		meterMapSections: resolved.sections,
+		meterMapSource: resolved.source,
+		meterMapCuratedEntry: resolved.curatedEntry,
+		meterMapCuratedDisabled: resolved.curatedDisabled,
+	});
+	syncMetronomeOverlayFromStore(context);
+	resetLiveMeter(buildBpmBarTimeSignatureInputFromStore());
+}
+
+/**
+ * Persists a user-edited list of meter sections for the active track and
+ * updates the BPM bar, metronome, and HUD badge immediately.
+ */
+export function setTrackMeterMapSections(
+	context: AppContext,
+	sections: readonly MeterSection[],
+): void {
+	const trackId = getCurrentTrackId();
+	const clean = normalizeMeterSections(sections);
+	if (clean.length === 0) {
+		storeTrackMeterMapOverride(trackId, null);
+	} else {
+		storeTrackMeterMapOverride(trackId, { sections: clean });
+	}
+	refreshTrackMeterMapFromStore(context);
+}
+
+/**
+ * Enables or disables an opt-in curated meter-map preset for the active track.
+ */
+export function setCuratedMeterMapDisabled(
+	context: AppContext,
+	disabled: boolean,
+): void {
+	storeTrackMeterMapOverride(
+		getCurrentTrackId(),
+		disabled ? null : { useCurated: true },
+	);
+	refreshTrackMeterMapFromStore(context);
+}
+
+/**
+ * Clears any user or preset meter-map override on the active track, restoring
+ * audio-detected Beat This! bars.
+ */
+export function resetTrackMeterMap(context: AppContext): void {
+	storeTrackMeterMapOverride(getCurrentTrackId(), null);
+	refreshTrackMeterMapFromStore(context);
 }
 
 /**
@@ -959,6 +1043,7 @@ export function setBpmBarTimeSignatureMode(
 	storeBpmBarTimeSignatureMode(normalized);
 	useAppStore.setState({ bpmBarTimeSignatureMode: normalized });
 	syncMetronomeOverlayFromStore(context);
+	resetLiveMeter(buildBpmBarTimeSignatureInputFromStore());
 }
 
 /**
@@ -971,6 +1056,7 @@ export function setBpmBarNumerator(
 ): void {
 	const clamped = clampTimeSignatureNumerator(numerator);
 	storeBpmBarNumerator(clamped);
+	storeBpmBarGrouping("");
 	const state = useAppStore.getState();
 	if (!state.multiTrackEnabled) {
 		if (state.timeSignatureSimilarityRestrictEnabled) {
@@ -981,20 +1067,25 @@ export function setBpmBarNumerator(
 		}
 		useAppStore.setState({
 			bpmBarNumerator: clamped,
+			bpmBarGrouping: "",
 			timeSignatureSimilarityNumerator: clamped,
 		});
 		if (context.engine) {
 			context.engine.updateConfig({
 				timeSignatureSimilarityNumerator: clamped,
 			});
-			if (state.timeSignatureSimilarityRestrictEnabled) {
+			if (
+				state.timeSignatureSimilarityRestrictEnabled ||
+				state.barAlignmentMode === "custom"
+			) {
 				rebuildMixGraphAndSyncViz(context);
 			}
 		}
 	} else {
-		useAppStore.setState({ bpmBarNumerator: clamped });
+		useAppStore.setState({ bpmBarNumerator: clamped, bpmBarGrouping: "" });
 	}
 	syncMetronomeOverlayFromStore(context);
+	resetLiveMeter(buildBpmBarTimeSignatureInputFromStore());
 }
 
 /**
@@ -1007,6 +1098,7 @@ export function setBpmBarDenominator(
 ): void {
 	const clamped = clampTimeSignatureDenominator(denominator);
 	storeBpmBarDenominator(clamped);
+	storeBpmBarGrouping("");
 	const state = useAppStore.getState();
 	if (!state.multiTrackEnabled) {
 		if (state.timeSignatureSimilarityRestrictEnabled) {
@@ -1017,20 +1109,40 @@ export function setBpmBarDenominator(
 		}
 		useAppStore.setState({
 			bpmBarDenominator: clamped,
+			bpmBarGrouping: "",
 			timeSignatureSimilarityDenominator: clamped,
 		});
 		if (context.engine) {
 			context.engine.updateConfig({
 				timeSignatureSimilarityDenominator: clamped,
 			});
-			if (state.timeSignatureSimilarityRestrictEnabled) {
+			if (
+				state.timeSignatureSimilarityRestrictEnabled ||
+				state.barAlignmentMode === "custom"
+			) {
 				rebuildMixGraphAndSyncViz(context);
 			}
 		}
 	} else {
-		useAppStore.setState({ bpmBarDenominator: clamped });
+		useAppStore.setState({ bpmBarDenominator: clamped, bpmBarGrouping: "" });
 	}
 	syncMetronomeOverlayFromStore(context);
+	resetLiveMeter(buildBpmBarTimeSignatureInputFromStore());
+}
+
+/**
+ * Updates the optional additive accent-grouping override (e.g. "2+2+3") for
+ * the BPM bar and 3-tier metronome accents.
+ */
+export function setBpmBarGrouping(
+	context: AppContext,
+	grouping: string,
+): void {
+	const trimmed = grouping.trim();
+	storeBpmBarGrouping(trimmed);
+	useAppStore.setState({ bpmBarGrouping: trimmed });
+	syncMetronomeOverlayFromStore(context);
+	resetLiveMeter(buildBpmBarTimeSignatureInputFromStore());
 }
 
 /**

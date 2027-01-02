@@ -299,8 +299,14 @@ ensure_engine_env() {
   if ! "$ENGINE_VENV/bin/python" -c "import pkg_resources" >/dev/null 2>&1; then
     "$ENGINE_VENV/bin/python" -m pip install setuptools
   fi
-  if ! "$ENGINE_VENV/bin/python" -c "import numpy, scipy, essentia, packaging" >/dev/null 2>&1; then
+  if ! "$ENGINE_VENV/bin/python" -c "import numpy, scipy, essentia, onnxruntime, packaging" >/dev/null 2>&1; then
     "$ENGINE_VENV/bin/python" -m pip install -r "$ROOT/engine/requirements.txt"
+  fi
+  local beat_this_dir="$ROOT/engine/models/beat_this"
+  if [[ ! -f "$beat_this_dir/logmel.onnx" ]] || [[ ! -f "$beat_this_dir/beat_this_final0.onnx" ]]; then
+    if ! "$ENGINE_VENV/bin/python" "$ROOT/engine/scripts/install_beat_this_models.py" --model final0 --model-dir "$beat_this_dir"; then
+      echo "Warning: Beat This! ONNX model download failed; engine will fall back to madmom-beats-lite."
+    fi
   fi
   local has_madmom_beats_lite=0
   if "$ENGINE_VENV/bin/python" -c "import madmom_beats_lite" >/dev/null 2>&1; then

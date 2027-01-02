@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PlayMode } from "@forever-jukebox/shared/constants/playback";
 import {
   isSmoothBpmBarStyle,
-  resolveBpmBarActiveSegment,
+  resolveBpmBarBeatTicks,
+  resolveBpmBarPulseLayout,
   resolveBpmBarSmoothAnimation,
+  resolveWaveformMeterGridConfig,
+  type BpmBarTimeSignatureInput,
 } from "../../bpmBarTimeSignature";
+import { updateLiveMeterForBeat } from "../../playback/status-ui";
 import { attachViz, getAppContext } from "../../runtime";
 import { useAppStore } from "../../store";
 import { ModifierBadges } from "../ModifierBadges";
@@ -49,6 +53,7 @@ export function VizContainer() {
   const bpmBarTimeSignatureMode = useAppStore((s) => s.bpmBarTimeSignatureMode);
   const bpmBarNumerator = useAppStore((s) => s.bpmBarNumerator);
   const bpmBarDenominator = useAppStore((s) => s.bpmBarDenominator);
+  const bpmBarGrouping = useAppStore((s) => s.bpmBarGrouping);
   const bpmBarBeatOffset = useAppStore((s) => s.bpmBarBeatOffset);
   const multiTrackEnabled = useAppStore((s) => s.multiTrackEnabled);
   const autocanonizerMixEnabled = useAppStore((s) => s.autocanonizerMixEnabled);
@@ -77,6 +82,8 @@ export function VizContainer() {
   const timeSignatureSimilarityDenominator = useAppStore(
     (s) => s.timeSignatureSimilarityDenominator,
   );
+  const barAlignmentMode = useAppStore((s) => s.barAlignmentMode);
+  const meterMapSections = useAppStore((s) => s.meterMapSections);
   const metronomeEnabled = useAppStore((s) => s.metronomeEnabled);
   const metronomeDetectedBeatsPerBar = useAppStore(
     (s) => s.metronomeDetectedBeatsPerBar,
@@ -98,17 +105,24 @@ export function VizContainer() {
   const vizStatsRef = useRef<HTMLDivElement | null>(null);
   const segmentRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const smoothFillRef = useRef<HTMLSpanElement | null>(null);
+  const bpmBarSegmentsContainerRef = useRef<HTMLDivElement | null>(null);
+  const prevBarShapeKeyRef = useRef<string | null>(null);
+  const [subdivisionOverride, setSubdivisionOverride] = useState<{
+    pulseId: number;
+    subIndex: number;
+  } | null>(null);
   const vizPanelRef = useRef<HTMLDivElement | null>(null);
   const vizLayerRef = useRef<HTMLDivElement | null>(null);
   const canonizerLayerRef = useRef<HTMLDivElement | null>(null);
   const songSyncLayerRef = useRef<HTMLDivElement | null>(null);
   const wubMachineLayerRef = useRef<HTMLDivElement | null>(null);
 
-  const { segmentCount, activeSegmentIndex } = resolveBpmBarActiveSegment(
-    {
+  const bpmBarInput: BpmBarTimeSignatureInput = useMemo(
+    () => ({
       bpmBarTimeSignatureMode,
       bpmBarNumerator,
       bpmBarDenominator,
+      bpmBarGrouping,
       bpmBarBeatOffset,
       multiTrackEnabled,
       coverSyncEnabled,
@@ -120,13 +134,53 @@ export function VizContainer() {
       timeSignatureSimilarityRestrictEnabled,
       timeSignatureSimilarityNumerator,
       timeSignatureSimilarityDenominator,
+      barAlignmentMode,
+      meterSections: multiTrackEnabled ? null : meterMapSections,
       metronomeEnabled,
       metronomeDetectedBeatsPerBar,
-    },
+    }),
+    [
+      bpmBarTimeSignatureMode,
+      bpmBarNumerator,
+      bpmBarDenominator,
+      bpmBarGrouping,
+      bpmBarBeatOffset,
+      multiTrackEnabled,
+      coverSyncEnabled,
+      timeSignatureBranchingEnabled,
+      timeSignatureBranchMode,
+      timeSignatureNumerator,
+      timeSignatureDenominator,
+      timeSignatureTrackOffsets,
+      timeSignatureSimilarityRestrictEnabled,
+      timeSignatureSimilarityNumerator,
+      timeSignatureSimilarityDenominator,
+      barAlignmentMode,
+      meterMapSections,
+      metronomeEnabled,
+      metronomeDetectedBeatsPerBar,
+    ],
+  );
+  const activeSubdivisionIndex =
+    subdivisionOverride && subdivisionOverride.pulseId === vizStatsPulseId
+      ? subdivisionOverride.subIndex
+      : 0;
+  const {
+    segmentCount,
+    activeSegmentIndex,
+    subdivisionsPerBeat,
+    groups: bpmBarGroups,
+    groupStartIndices: bpmBarGroupStarts,
+    meterLabel: activeMeterLabel,
+  } = resolveBpmBarPulseLayout(
+    bpmBarInput,
     vizStatsPulseBeatIndex,
     vizStatsPulseBeat,
     vizBeats,
+    activeSubdivisionIndex,
   );
+  const groupStartSet = new Set(bpmBarGroupStarts);
+  const barShapeKey = `${segmentCount ?? "solid"}|${bpmBarGroups?.join("+") ?? ""}`;
 
   const isSmoothStyle = isSmoothBpmBarStyle(bpmBarStyle);
   const showSegmentOverlay =
@@ -205,12 +259,21 @@ export function VizContainer() {
     return () => window.removeEventListener("resize", handleResize);
   }, []);
 
-  // Trigger the beat-pulse or smooth progress CSS animation without remounting #viz-stats.
+  // Trigger the beat-pulse or smooth progress CSS animation without remounting #viz-stats,
+  // scheduling exact sub-beat pulses when /8 or /16 meters subdivide each beat.
   useLayoutEffect(() => {
     const el = vizStatsRef.current;
     if (!el) {
       return;
     }
+    const timers: number[] = [];
+    const clearTimers = () => {
+      for (const id of timers) {
+        window.clearTimeout(id);
+      }
+      timers.length = 0;
+    };
+
     el.classList.remove("pulse");
     const fillEl = smoothFillRef.current;
     if (!bpmBarEnabled || vizStatsPulseId <= 0) {
@@ -225,80 +288,177 @@ export function VizContainer() {
       }
       return;
     }
-    if (isSmoothStyle) {
-      if (!fillEl) {
-        return;
-      }
-      const ctx = getAppContext();
-      const playbackRate =
-        playMode === "jukebox" ? (ctx.player?.getPlaybackRate?.() ?? 1) : 1;
-      const currentTimeSec =
-        playMode === "jukebox" && ctx.player?.isPlaying?.()
-          ? ctx.player.getCurrentTime()
-          : null;
-      const anim = resolveBpmBarSmoothAnimation({
-        segmentCount,
-        activeSegmentIndex,
-        beatIndex: vizStatsPulseBeatIndex,
-        beat: vizStatsPulseBeat,
-        playbackRate,
-        currentTimeSec,
-      });
-      fillEl.classList.remove("is-animating", "is-downbeat");
-      if (!anim) {
-        for (const segEl of segmentRefs.current) {
-          segEl?.classList.remove("is-pulsing");
+
+    const ctx = getAppContext();
+    const playbackRate =
+      playMode === "jukebox" ? (ctx.player?.getPlaybackRate?.() ?? 1) : 1;
+
+    const triggerSubdivisionVisual = (
+      segIndex: number | null,
+      subdivisionIndex: number,
+      useCurrentTimeCompensation: boolean,
+      overrideSegCount?: number | null,
+    ) => {
+      const effectiveSegCount =
+        overrideSegCount !== undefined ? overrideSegCount : segmentCount;
+      if (isSmoothStyle) {
+        if (!fillEl) {
+          return;
+        }
+        const currentTimeSec =
+          useCurrentTimeCompensation &&
+          playMode === "jukebox" &&
+          ctx.player?.isPlaying?.()
+            ? ctx.player.getCurrentTime()
+            : null;
+        const anim = resolveBpmBarSmoothAnimation({
+          segmentCount: effectiveSegCount,
+          activeSegmentIndex: segIndex,
+          beatIndex: vizStatsPulseBeatIndex,
+          beat: vizStatsPulseBeat,
+          playbackRate,
+          currentTimeSec,
+          subdivisionsPerBeat,
+          subdivisionIndex,
+        });
+        fillEl.classList.remove("is-animating", "is-downbeat");
+        if (!anim) {
+          for (const segEl of segmentRefs.current) {
+            segEl?.classList.remove("is-pulsing");
+          }
+          return;
+        }
+        fillEl.style.setProperty("--bpm-bar-from", String(anim.fromFraction));
+        fillEl.style.setProperty("--bpm-bar-to", String(anim.toFraction));
+        fillEl.style.setProperty("--bpm-bar-duration", `${anim.durationMs}ms`);
+        // Force reflow so the CSS animation restarts cleanly on the next pulse.
+        void fillEl.offsetWidth;
+        if (anim.isDownbeat) {
+          fillEl.classList.add("is-downbeat");
+        }
+        fillEl.classList.add("is-animating");
+        if (bpmBarStyle === "smooth-pulse") {
+          if (effectiveSegCount !== null && segIndex !== null) {
+            const segEl = segmentRefs.current[segIndex];
+            if (segEl) {
+              segEl.classList.remove("is-pulsing");
+              void segEl.offsetWidth;
+              segEl.classList.add("is-pulsing");
+            }
+          } else if (effectiveSegCount === null) {
+            void el.offsetWidth;
+            el.classList.add("pulse");
+          }
         }
         return;
       }
-      fillEl.style.setProperty("--bpm-bar-from", String(anim.fromFraction));
-      fillEl.style.setProperty("--bpm-bar-to", String(anim.toFraction));
-      fillEl.style.setProperty("--bpm-bar-duration", `${anim.durationMs}ms`);
-      // Force reflow so the CSS animation restarts cleanly on the next beat.
-      void fillEl.offsetWidth;
-      if (anim.isDownbeat) {
-        fillEl.classList.add("is-downbeat");
-      }
-      fillEl.classList.add("is-animating");
-      if (bpmBarStyle === "smooth-pulse") {
-        if (segmentCount !== null && activeSegmentIndex !== null) {
-          const segEl = segmentRefs.current[activeSegmentIndex];
+      if (effectiveSegCount !== null) {
+        if (segIndex !== null) {
+          const segEl = segmentRefs.current[segIndex];
           if (segEl) {
             segEl.classList.remove("is-pulsing");
             void segEl.offsetWidth;
             segEl.classList.add("is-pulsing");
           }
-        } else if (segmentCount === null) {
-          void el.offsetWidth;
-          el.classList.add("pulse");
         }
+        return;
       }
-      return;
-    }
-    if (segmentCount !== null) {
-      if (activeSegmentIndex !== null) {
-        const segEl = segmentRefs.current[activeSegmentIndex];
-        if (segEl) {
-          segEl.classList.remove("is-pulsing");
-          void segEl.offsetWidth;
-          segEl.classList.add("is-pulsing");
+      void el.offsetWidth;
+      el.classList.add("pulse");
+    };
+
+    triggerSubdivisionVisual(activeSegmentIndex, activeSubdivisionIndex, activeSubdivisionIndex === 0);
+
+    if (
+      activeSubdivisionIndex === 0 &&
+      subdivisionsPerBeat > 1 &&
+      !isPaused &&
+      vizStatsPulseBeatIndex !== null &&
+      vizStatsPulseBeat !== null
+    ) {
+      const ticks = resolveBpmBarBeatTicks(
+        bpmBarInput,
+        vizStatsPulseBeatIndex,
+        vizStatsPulseBeat,
+        vizBeats,
+        playbackRate,
+      );
+      for (const tick of ticks) {
+        if (tick.subdivisionIndex <= 0 || tick.offsetSeconds <= 0) {
+          continue;
         }
+        const delayMs = Math.max(10, Math.round(tick.offsetSeconds * 1000));
+        timers.push(
+          window.setTimeout(() => {
+            // When a multi-bar pattern (e.g. 5/8 + 7/8) switches bars mid-beat,
+            // morph the bar layout and HUD readout on the exact subdivision downbeat.
+            const shiftsLayout =
+              (tick.segmentCount !== undefined && tick.segmentCount !== segmentCount) ||
+              (tick.meterLabel !== undefined && tick.meterLabel !== activeMeterLabel);
+            if (shiftsLayout) {
+              updateLiveMeterForBeat(
+                bpmBarInput,
+                vizStatsPulseBeatIndex,
+                vizStatsPulseBeat,
+                vizBeats,
+                tick.subdivisionIndex,
+              );
+              setSubdivisionOverride({
+                pulseId: vizStatsPulseId,
+                subIndex: tick.subdivisionIndex,
+              });
+              return;
+            }
+            triggerSubdivisionVisual(
+              tick.segmentIndex,
+              tick.subdivisionIndex,
+              false,
+              tick.segmentCount,
+            );
+          }, delayMs),
+        );
       }
-      return;
     }
-    void el.offsetWidth;
-    el.classList.add("pulse");
+
+    return clearTimers;
   }, [
     vizStatsPulseId,
+    activeSubdivisionIndex,
+    activeMeterLabel,
     bpmBarEnabled,
     bpmBarStyle,
     isSmoothStyle,
+    isPaused,
     segmentCount,
     activeSegmentIndex,
+    subdivisionsPerBeat,
     playMode,
     vizStatsPulseBeatIndex,
     vizStatsPulseBeat,
+    bpmBarInput,
+    vizBeats,
   ]);
+
+  // Add a subtle shift flash when the BPM bar morphs its segment layout mid-track.
+  useLayoutEffect(() => {
+    const prevKey = prevBarShapeKeyRef.current;
+    prevBarShapeKeyRef.current = barShapeKey;
+    const container = bpmBarSegmentsContainerRef.current;
+    if (!container || prevKey === null || prevKey === barShapeKey || vizStatsPulseId <= 0) {
+      return;
+    }
+    container.classList.remove("is-meter-shift");
+    void container.offsetWidth;
+    container.classList.add("is-meter-shift");
+  }, [barShapeKey, vizStatsPulseId]);
+
+  // Keep Waveform Live Deck beatgrids synced with the active BPM bar / meter map.
+  useEffect(() => {
+    const ctx = getAppContext();
+    const grid = resolveWaveformMeterGridConfig(bpmBarInput);
+    ctx.jukebox?.setMeterGrid?.(grid);
+    ctx.autocanonizer?.setMeterGrid?.(grid);
+  }, [bpmBarInput, analysisLoaded]);
 
   // Resize the active controller when the viz becomes visible.
   useEffect(() => {
@@ -325,32 +485,81 @@ export function VizContainer() {
   ]);
 
   /**
-   * Renders the BPM bar beat segments either standalone or overlaid on the smooth bar.
+   * Renders the BPM bar beat segments (optionally grouped by additive accents)
+   * either standalone or overlaid on the smooth bar.
    */
   const renderBpmBarSegments = (overlay: boolean) => {
     if (segmentCount === null) {
       return null;
     }
-    const baseClass =
-      segmentCount > 8 ? "bpm-bar-segments is-dense" : "bpm-bar-segments";
+    const hasGroups = !overlay && bpmBarGroups !== null && bpmBarGroups.length >= 2;
+    const classes = ["bpm-bar-segments"];
+    if (segmentCount > 8) {
+      classes.push("is-dense");
+    }
+    if (overlay) {
+      classes.push("is-overlay");
+    }
+    if (hasGroups) {
+      classes.push("has-groups");
+    }
+
+    const renderSegmentSpan = (idx: number) => {
+      const segClass =
+        idx === 0
+          ? "bpm-bar-segment is-downbeat"
+          : groupStartSet.has(idx)
+            ? "bpm-bar-segment is-group-accent"
+            : "bpm-bar-segment";
+      return (
+        <span
+          key={idx}
+          ref={(node) => {
+            segmentRefs.current[idx] = node;
+          }}
+          data-bpm-segment={idx + 1}
+          className={segClass}
+        />
+      );
+    };
+
+    if (hasGroups && bpmBarGroups) {
+      let cursor = 0;
+      return (
+        <div
+          id="bpm-bar-segments"
+          ref={bpmBarSegmentsContainerRef}
+          className={classes.join(" ")}
+          aria-hidden="true"
+        >
+          {bpmBarGroups.map((groupSize, groupIdx) => {
+            const start = cursor;
+            cursor += groupSize;
+            return (
+              <span
+                key={groupIdx}
+                className="bpm-bar-group"
+                data-bpm-group={groupIdx + 1}
+                style={{ flex: groupSize }}
+              >
+                {Array.from({ length: groupSize }, (_, offset) =>
+                  renderSegmentSpan(start + offset),
+                )}
+              </span>
+            );
+          })}
+        </div>
+      );
+    }
+
     return (
       <div
         id="bpm-bar-segments"
-        className={overlay ? `${baseClass} is-overlay` : baseClass}
+        ref={bpmBarSegmentsContainerRef}
+        className={classes.join(" ")}
         aria-hidden="true"
       >
-        {Array.from({ length: segmentCount }, (_, idx) => (
-          <span
-            key={idx}
-            ref={(node) => {
-              segmentRefs.current[idx] = node;
-            }}
-            data-bpm-segment={idx + 1}
-            className={
-              idx === 0 ? "bpm-bar-segment is-downbeat" : "bpm-bar-segment"
-            }
-          />
-        ))}
+        {Array.from({ length: segmentCount }, (_, idx) => renderSegmentSpan(idx))}
       </div>
     );
   };
@@ -417,7 +626,11 @@ export function VizContainer() {
                     <span
                       key={idx}
                       data-bpm-tick={idx + 1}
-                      className="bpm-bar-smooth-tick"
+                      className={
+                        groupStartSet.has(idx + 1)
+                          ? "bpm-bar-smooth-tick is-group-boundary"
+                          : "bpm-bar-smooth-tick"
+                      }
                       style={{
                         left: `${((idx + 1) / segmentCount) * 100}%`,
                       }}

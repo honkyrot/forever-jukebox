@@ -22,6 +22,15 @@ export const TIME_SIGNATURE_DENOMINATOR_OPTIONS = [1, 2, 4, 8, 16] as const;
 export const MIN_TIME_SIGNATURE_TRACK_OFFSET = -256;
 export const MAX_TIME_SIGNATURE_TRACK_OFFSET = 256;
 
+export type MetronomeAccentTier = "downbeat" | "group" | "beat";
+
+export interface TimeSignaturePulseSpec {
+  subdivisionsPerBar: number;
+  subdivisionsPerBeat: number;
+  groups: number[] | null;
+  groupStartIndices: ReadonlySet<number>;
+}
+
 export interface TimeSignatureBranchOptions {
   numerator?: number;
   denominator?: number;
@@ -102,6 +111,218 @@ export function resolveTimeSignatureBranchStepBeats(
   const num = clampTimeSignatureNumerator(numerator);
   const den = clampTimeSignatureDenominator(denominator);
   return Math.max(1, Math.round((num * 4) / den));
+}
+
+/**
+ * Resolves how many subdivision pulses fire per quarter-note beat for a given
+ * time-signature denominator (2 for /8 eighth-note meters, 4 for /16, 1 otherwise).
+ */
+export function resolveTimeSignatureSubdivisionsPerBeat(
+  denominator?: number,
+): number {
+  const den = clampTimeSignatureDenominator(denominator);
+  if (den === 16) {
+    return 4;
+  }
+  if (den === 8) {
+    return 2;
+  }
+  return 1;
+}
+
+/**
+ * Resolves musical default additive/compound accent sub-groupings for odd and
+ * compound meters (e.g. 7/8 -> [2, 2, 3], 9/8 -> [3, 3, 3], 5/4 -> [3, 2]),
+ * returning null for uniform standard meters such as 2/4, 3/4, or 4/4.
+ */
+export function resolveDefaultTimeSignatureGrouping(
+  numerator?: number,
+  denominator?: number,
+): number[] | null {
+  const num = clampTimeSignatureNumerator(numerator);
+  const den = clampTimeSignatureDenominator(denominator);
+  const subdivisionsPerBeat = resolveTimeSignatureSubdivisionsPerBeat(den);
+
+  if (subdivisionsPerBeat > 1) {
+    if (num <= 4) {
+      return null;
+    }
+    const presets: Record<number, number[]> = {
+      5: [2, 3],
+      6: [3, 3],
+      7: [2, 2, 3],
+      8: [3, 3, 2],
+      9: [3, 3, 3],
+      10: [3, 3, 2, 2],
+      11: [3, 3, 3, 2],
+      12: [3, 3, 3, 3],
+      13: [3, 3, 3, 2, 2],
+      16: [4, 4, 4, 4],
+    };
+    if (presets[num]) {
+      return presets[num].slice();
+    }
+    const groups: number[] = [];
+    const rem = num % 3;
+    const threeCount =
+      rem === 0 ? num / 3 : rem === 1 ? (num - 4) / 3 : (num - 2) / 3;
+    for (let i = 0; i < threeCount; i += 1) {
+      groups.push(3);
+    }
+    if (rem === 1) {
+      groups.push(2, 2);
+    } else if (rem === 2) {
+      groups.push(2);
+    }
+    return groups.length >= 2 ? groups : null;
+  }
+
+  const stepBeats = resolveTimeSignatureBranchStepBeats(num, den);
+  const quarterPresets: Record<number, number[]> = {
+    5: [3, 2],
+    6: [3, 3],
+    7: [4, 3],
+    9: [3, 3, 3],
+    10: [3, 3, 4],
+    11: [4, 4, 3],
+    12: [4, 4, 4],
+  };
+  return quarterPresets[stepBeats] ? quarterPresets[stepBeats].slice() : null;
+}
+
+/**
+ * Parses an additive grouping string (e.g. "2+2+3" or "3, 2, 2") or number
+ * array, returning it when all entries are positive integers summing to `expectedTotal`.
+ */
+export function parseTimeSignatureGrouping(
+  raw: string | readonly number[] | null | undefined,
+  expectedTotal: number,
+): number[] | null {
+  if (!Number.isInteger(expectedTotal) || expectedTotal < 1 || raw == null) {
+    return null;
+  }
+  let parsed: number[];
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return null;
+    }
+    const tokens = trimmed.split(/[\s+,/]+/).filter(Boolean);
+    if (tokens.length === 0) {
+      return null;
+    }
+    parsed = [];
+    for (const token of tokens) {
+      if (!/^\d+$/.test(token)) {
+        return null;
+      }
+      const value = Number.parseInt(token, 10);
+      if (!Number.isInteger(value) || value < 1) {
+        return null;
+      }
+      parsed.push(value);
+    }
+  } else if (Array.isArray(raw)) {
+    if (raw.length === 0) {
+      return null;
+    }
+    parsed = [];
+    for (const item of raw) {
+      if (typeof item !== "number" || !Number.isInteger(item) || item < 1) {
+        return null;
+      }
+      parsed.push(item);
+    }
+  } else {
+    return null;
+  }
+
+  const total = parsed.reduce((sum, value) => sum + value, 0);
+  return total === expectedTotal ? parsed : null;
+}
+
+/**
+ * Formats an additive grouping array as a compact "+"-joined label (e.g. "2+2+3").
+ */
+export function formatTimeSignatureGrouping(
+  groups: readonly number[] | null | undefined,
+): string {
+  if (!groups || groups.length === 0) {
+    return "";
+  }
+  return groups.join("+");
+}
+
+/**
+ * Computes the 0-based start indices of every secondary accent sub-group
+ * after the bar downbeat (index 0).
+ */
+export function buildGroupStartIndices(
+  groups: readonly number[] | null | undefined,
+): Set<number> {
+  const starts = new Set<number>();
+  if (!groups || groups.length < 2) {
+    return starts;
+  }
+  let cursor = 0;
+  for (let i = 0; i < groups.length; i += 1) {
+    if (i > 0) {
+      starts.add(cursor);
+    }
+    cursor += groups[i];
+  }
+  return starts;
+}
+
+/**
+ * Resolves the 3-tier accent level ("downbeat", "group", or "beat") for a
+ * 0-based subdivision position within a bar.
+ */
+export function resolveTimeSignatureAccentTier(
+  positionInBar: number,
+  groupStartIndices?: ReadonlySet<number> | null,
+): MetronomeAccentTier {
+  if (positionInBar === 0) {
+    return "downbeat";
+  }
+  if (groupStartIndices?.has(positionInBar)) {
+    return "group";
+  }
+  return "beat";
+}
+
+/**
+ * Resolves the exact subdivision grid and accent groupings for a time signature,
+ * keeping /8 and /16 meters on exact eighth/sixteenth-note pulses instead of
+ * rounding them to whole quarter-note beats.
+ */
+export function resolveTimeSignaturePulseSpec(
+  numerator?: number,
+  denominator?: number,
+  groupingRaw?: string | readonly number[] | null,
+): TimeSignaturePulseSpec {
+  const num = clampTimeSignatureNumerator(numerator);
+  const den = clampTimeSignatureDenominator(denominator);
+  const subdivisionsPerBeat = resolveTimeSignatureSubdivisionsPerBeat(den);
+  const subdivisionsPerBar =
+    subdivisionsPerBeat > 1
+      ? num
+      : resolveTimeSignatureBranchStepBeats(num, den);
+
+  const explicit = parseTimeSignatureGrouping(groupingRaw, subdivisionsPerBar);
+  const groups =
+    explicit !== null
+      ? explicit.length >= 2
+        ? explicit
+        : null
+      : resolveDefaultTimeSignatureGrouping(num, den);
+
+  return {
+    subdivisionsPerBar,
+    subdivisionsPerBeat,
+    groups,
+    groupStartIndices: buildGroupStartIndices(groups),
+  };
 }
 
 /**

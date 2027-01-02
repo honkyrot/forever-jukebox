@@ -20,6 +20,7 @@ import {
 } from "./tuningModalOverlay";
 import {
   resolveStoredBpmBarDenominator,
+  resolveStoredBpmBarGrouping,
   resolveStoredBpmBarNumerator,
   resolveStoredBpmBarStyle,
   resolveStoredBpmBarTimeSignatureMode,
@@ -48,9 +49,12 @@ import { isLikelyJobId } from "./identity";
 import { emptyPlaylist } from "./playlist";
 import { buildSearchParams, pathForTab, pathForTrack } from "./tabs";
 import {
+  DEFAULT_BAR_ALIGNMENT_MODE,
   DEFAULT_TIME_SIGNATURE_BRANCH_MODE,
   DEFAULT_TIME_SIGNATURE_DENOMINATOR,
   DEFAULT_TIME_SIGNATURE_NUMERATOR,
+  type MeterSection,
+  type TrackMeterMap,
 } from "@forever-jukebox/shared";
 import {
   DEFAULT_BEATS_PER_BAR,
@@ -196,6 +200,14 @@ type ShellSlice = {
   trackTempoBpm: number | null;
   bpmText: string;
   bpmTrend: BpmTrend;
+  liveMeterText: string | null;
+  liveMeterGroupingText: string;
+  liveMeterSectionLabel: string | null;
+  liveMeterChanged: boolean;
+  meterMapSections: MeterSection[];
+  meterMapSource: "user" | "curated" | "none";
+  meterMapCuratedEntry: TrackMeterMap | null;
+  meterMapCuratedDisabled: boolean;
   bpmBarEnabled: boolean;
   heroTitleBpmSyncEnabled: boolean;
   tuningModalOverlay: boolean;
@@ -206,6 +218,7 @@ type ShellSlice = {
   bpmBarTimeSignatureMode: BpmBarTimeSignatureMode;
   bpmBarNumerator: number;
   bpmBarDenominator: number;
+  bpmBarGrouping: string;
   bpmBarBeatOffset: number;
   visualPreferences: VisualPreferences;
   vizViewportDirty: boolean;
@@ -328,6 +341,14 @@ const createUiSlice: Slice<
     | "trackTempoBpm"
     | "bpmText"
     | "bpmTrend"
+    | "liveMeterText"
+    | "liveMeterGroupingText"
+    | "liveMeterSectionLabel"
+    | "liveMeterChanged"
+    | "meterMapSections"
+    | "meterMapSource"
+    | "meterMapCuratedEntry"
+    | "meterMapCuratedDisabled"
     | "bpmBarEnabled"
     | "heroTitleBpmSyncEnabled"
     | "tuningModalOverlay"
@@ -338,6 +359,7 @@ const createUiSlice: Slice<
     | "bpmBarTimeSignatureMode"
     | "bpmBarNumerator"
     | "bpmBarDenominator"
+    | "bpmBarGrouping"
     | "bpmBarBeatOffset"
     | "visualPreferences"
     | "vizViewportDirty"
@@ -427,6 +449,14 @@ const createUiSlice: Slice<
     trackTempoBpm: null,
     bpmText: "--",
     bpmTrend: null,
+    liveMeterText: null,
+    liveMeterGroupingText: "",
+    liveMeterSectionLabel: null,
+    liveMeterChanged: false,
+    meterMapSections: [],
+    meterMapSource: "none",
+    meterMapCuratedEntry: null,
+    meterMapCuratedDisabled: false,
     bpmBarEnabled:
       typeof localStorage === "undefined" ||
       localStorage.getItem("bpmBarEnabled") !== "false",
@@ -443,6 +473,7 @@ const createUiSlice: Slice<
     bpmBarTimeSignatureMode: resolveStoredBpmBarTimeSignatureMode(),
     bpmBarNumerator: resolveStoredBpmBarNumerator(),
     bpmBarDenominator: resolveStoredBpmBarDenominator(),
+    bpmBarGrouping: resolveStoredBpmBarGrouping(),
     bpmBarBeatOffset: 0,
     visualPreferences: readStoredVisualPreferences(),
     vizViewportDirty: false,
@@ -747,6 +778,7 @@ const createTuningSlice: Slice<
     | "timeSignatureSimilarityRestrictEnabled"
     | "timeSignatureSimilarityNumerator"
     | "timeSignatureSimilarityDenominator"
+    | "barAlignmentMode"
     | "tempoSyncEnabled"
     | "normalizeVolumeEnabled"
     | "postMixNormalizeVolumeEnabled"
@@ -777,6 +809,7 @@ const createTuningSlice: Slice<
   timeSignatureSimilarityRestrictEnabled: false,
   timeSignatureSimilarityNumerator: DEFAULT_TIME_SIGNATURE_NUMERATOR,
   timeSignatureSimilarityDenominator: DEFAULT_TIME_SIGNATURE_DENOMINATOR,
+  barAlignmentMode: DEFAULT_BAR_ALIGNMENT_MODE,
   tempoSyncEnabled: true,
   normalizeVolumeEnabled: true,
   postMixNormalizeVolumeEnabled: false,

@@ -444,6 +444,76 @@ class BpmMultiplierTests(unittest.TestCase):
         self.assertEqual(out_n[v2_idx], 1)
         self.assertEqual(v2_idx - 39, 33)
 
+    def test_force_steady_beat_grid_promotes_halftime_first_half_and_avoids_50fps_quantization_drift(self) -> None:
+        # True track runs at 160.0 BPM (0.375s = 18.75 frames at 50 fps), quantized to 20 ms frames.
+        # First 80s tracked at half-time (80 BPM); remaining 120s tracked at 1x (160 BPM).
+        true_period = 60.0 / 160.0  # 0.375s
+        phase = 0.12
+        times: list[float] = []
+        numbers: list[int] = []
+        confs: list[float] = []
+
+        # Half-time first half (every 2 beats from 0 to 80s, quantized to 50 fps).
+        for k in range(0, 214, 2):
+            t_q = round((phase + k * true_period) * 50.0) / 50.0
+            times.append(t_q)
+            numbers.append(((k // 2) % 4) + 1)
+            confs.append(0.95)
+
+        # Full-time second half (every beat from 80s to 200s, quantized to 50 fps).
+        for k in range(214, 534):
+            t_q = round((phase + k * true_period) * 50.0) / 50.0
+            times.append(t_q)
+            numbers.append((k % 4) + 1)
+            confs.append(0.95)
+
+        duration = phase + 534 * true_period
+        # User passes forced_bpm=158.0 (from quantized readout) while actual audio is 160.0 BPM.
+        out_t, out_n, _ = force_steady_beat_grid(
+            times, numbers, confs, duration, forced_bpm=158.0, default_beats_per_bar=4
+        )
+
+        self.assertEqual(len(out_t), len(out_n))
+        # Every true beat across BOTH the half-time first half and 1x second half stays locked within 15 ms.
+        for k in range(0, 534, 4):
+            expected_t = phase + k * true_period
+            nearest_err = min(abs(t - expected_t) for t in out_t)
+            self.assertLess(nearest_err, 0.015, f"Drifted at beat {k} ({expected_t:.2f}s)")
+
+        # Overall span tempo recovers ~160.0 BPM instead of frame-quantized 157.895 BPM.
+        avg_period = (out_t[-1] - out_t[0]) / (len(out_t) - 1)
+        self.assertAlmostEqual(60.0 / avg_period, 160.0, delta=0.15)
+
+    def test_analyze_audio_forwards_forced_bpm_and_recovers_unquantized_50fps_tempo(self) -> None:
+        sr = 100
+        audio = np.zeros(2000, dtype=np.float32)  # 20.0s
+        frame_times = np.linspace(0.0, 20.0, 201)
+        frame_features = {
+            "frame_times": frame_times,
+            "mfcc": np.zeros((201, 13), dtype=float),
+            "hpcp": np.ones((201, 12), dtype=float),
+            "rms_db": np.full(201, -12.0, dtype=float),
+        }
+        # 50 fps quantized 160.0 BPM beats: 3 intervals of 0.38s + 1 interval of 0.36s per bar.
+        beat_times = [round((0.1 + i * 0.375) * 50.0) / 50.0 for i in range(52)]
+        beat_numbers = [(i % 4) + 1 for i in range(52)]
+        beat_confs = [0.95] * 52
+
+        with (
+            patch("app.analysis.decode_audio", return_value=(audio, sr)),
+            patch(
+                "app.analysis.extract_beats",
+                return_value=(beat_times, beat_numbers, beat_confs),
+            ) as mock_extract,
+            patch("app.analysis.compute_frame_features", return_value=frame_features),
+            patch("app.analysis.compute_novelty", return_value=np.zeros(201, dtype=float)),
+            patch("app.analysis.segment_from_novelty", return_value=[0.0, 10.0, 20.0]),
+        ):
+            result = analyze_audio("kotori.wav", forced_bpm=158.0)
+
+        self.assertEqual(mock_extract.call_args.kwargs.get("forced_bpm"), 158.0)
+        self.assertAlmostEqual(result["track"]["tempo"], 160.0, delta=0.2)
+
 
 if __name__ == "__main__":
     unittest.main()

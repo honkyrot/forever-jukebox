@@ -21,6 +21,10 @@ import {
 } from "../viz/viz3dLayouts";
 import type { WebGL3DLayer } from "../viz/viz3dWebGL";
 import {
+  resolveWaveformBeatGridLines,
+  type WaveformMeterGridConfig,
+} from "../engine/meterMap";
+import {
   resolveTimeLockedBinsPerBucket,
   resolveWaveformPeaks,
   sampleTimeLockedWaveformWindow,
@@ -92,6 +96,8 @@ export interface AutocanonizerRenderState {
   webgl3D?: WebGL3DLayer | null;
   mainAudioBuffer?: AudioBuffer | null;
   otherAudioBuffer?: AudioBuffer | null;
+  rawMainBeats?: readonly CanonizerBeat[] | null;
+  meterGrid?: WaveformMeterGridConfig | null;
   liveVoiceTimes?: Partial<Record<AutocanonizerVoiceKey, number | null>> | null;
 }
 
@@ -5316,7 +5322,10 @@ function drawAutocanonizerWaveformOverlay(
         ctx.clip();
       }
 
-      // Scrolling beat grid ticks for this segment's source beats.
+      // Scrolling 3-tier beat grid ticks for this segment's source beats.
+      const useCustomMeterGrid =
+        voice.sourceIndex === 0 && Boolean(state.meterGrid);
+      const rawMainBeats = state.rawMainBeats ?? srcBeats;
       const rawFirst = Math.max(
         0,
         findBeatIndexByTime(srcBeats, seg.audioStartSec) - beatStride,
@@ -5326,19 +5335,51 @@ function drawAutocanonizerWaveformOverlay(
         const beat = srcBeats[b];
         if (beat.start > seg.audioEndSec + 0.2) break;
         if (beat.start < seg.audioStartSec - 0.2) continue;
-        const bx =
-          strip.centerX +
-          (seg.deckStartOffset + (beat.start - seg.audioStartSec)) * pxPerSec;
-        if (bx < segX0 - 10 || bx > segX1 + 10) continue;
-        const isDownbeat = beat.indexInParent === 0;
-        ctx.strokeStyle = isDownbeat
-          ? colorWithAlpha(voice.color, 0.24)
-          : "rgba(255, 255, 255, 0.06)";
-        ctx.lineWidth = isDownbeat ? 1.2 : 0.8;
-        ctx.beginPath();
-        ctx.moveTo(bx, strip.topY + 2);
-        ctx.lineTo(bx, strip.bottomY - 2);
-        ctx.stroke();
+        const rawIdx = Math.floor(b / beatStride);
+        const rawBeat = useCustomMeterGrid ? (rawMainBeats[rawIdx] ?? beat) : beat;
+        const gridLines = useCustomMeterGrid
+          ? resolveWaveformBeatGridLines(
+              rawBeat,
+              rawIdx,
+              rawMainBeats,
+              state.meterGrid,
+            )
+          : [
+              {
+                timeSec: beat.start,
+                accentTier:
+                  beat.indexInParent === 0
+                    ? ("downbeat" as const)
+                    : ("beat" as const),
+                isSubdivision: false,
+              },
+            ];
+        for (const line of gridLines) {
+          const lx =
+            strip.centerX +
+            (seg.deckStartOffset + (line.timeSec - seg.audioStartSec)) * pxPerSec;
+          if (lx < segX0 - 10 || lx > segX1 + 10) continue;
+          const isDownbeat = line.accentTier === "downbeat";
+          const isGroupAccent = line.accentTier === "group";
+          ctx.strokeStyle = isDownbeat
+            ? colorWithAlpha(voice.color, 0.34)
+            : isGroupAccent
+              ? colorWithAlpha(voice.color, 0.19)
+              : line.isSubdivision
+                ? "rgba(255, 255, 255, 0.04)"
+                : "rgba(255, 255, 255, 0.07)";
+          ctx.lineWidth = isDownbeat
+            ? 1.35
+            : isGroupAccent
+              ? 1.05
+              : line.isSubdivision
+                ? 0.65
+                : 0.8;
+          ctx.beginPath();
+          ctx.moveTo(lx, strip.topY + 2);
+          ctx.lineTo(lx, strip.bottomY - 2);
+          ctx.stroke();
+        }
       }
 
       // Time-locked gapless PCM bars using a single uniform stride across all segments.

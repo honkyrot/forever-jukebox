@@ -1,4 +1,5 @@
 import type { JukeboxEngine } from "../engine";
+import type { WaveformMeterGridConfig } from "../engine/meterMap";
 import type {
   Edge,
   PredictedJump,
@@ -460,6 +461,7 @@ class CanvasViz {
   private rawData: VisualizationData | null = null;
   private data: VisualizationData | null = null;
   private audioBuffer: AudioBuffer | null = null;
+  private meterGrid: WaveformMeterGridConfig | null = null;
   private visualDensity: VisualDensity = DEFAULT_VISUAL_DENSITY;
   private rawEdgeByVisualEdge = new Map<Edge, Edge>();
   private visualEdgeByRawEdge = new Map<Edge, Edge>();
@@ -1150,6 +1152,17 @@ class CanvasViz {
     this.audioBuffer = buffer;
     if (this.isWaveformMode && this.visible && this.data) {
       this.drawBase();
+      this.drawOverlay();
+    }
+  }
+
+  /**
+   * Updates the active BPM bar / meter-map beatgrid config used by Waveform's
+   * Live Deck and redraws immediately when Waveform is visible.
+   */
+  setMeterGrid(config: WaveformMeterGridConfig | null) {
+    this.meterGrid = config;
+    if (this.isWaveformMode && this.visible && this.data) {
       this.drawOverlay();
     }
   }
@@ -4649,6 +4662,8 @@ class CanvasViz {
       recentWaveformJumps: this.recentWaveformJumps,
       jumpLine: this.jumpLine,
       audioBuffer: this.audioBuffer,
+      rawBeats: this.rawData?.beats ?? null,
+      meterGrid: this.meterGrid,
       now,
       resolveModeBeatColor: (beatIndex, alpha, fallback, similarityRatio) =>
         this.resolveModeBeatColor(beatIndex, alpha, fallback, similarityRatio),
@@ -5525,6 +5540,7 @@ export class JukeboxViz {
   private visible = true;
   private data: VizData | null = null;
   private audioBuffer: AudioBuffer | null = null;
+  private meterGrid: WaveformMeterGridConfig | null = null;
   private selectedEdge: Edge | null = null;
   private predictedJumps: PredictedJump[] = [];
   private lastUpdate: LastUpdate | null = null;
@@ -5686,6 +5702,9 @@ export class JukeboxViz {
     if (this.audioBuffer) {
       viz.setAudioBuffer(this.audioBuffer);
     }
+    if (this.meterGrid) {
+      viz.setMeterGrid(this.meterGrid);
+    }
     if (this.selectedEdge) {
       viz.setSelectedEdge(this.selectedEdge);
     }
@@ -5793,6 +5812,15 @@ export class JukeboxViz {
   setAudioBuffer(buffer: AudioBuffer | null) {
     this.audioBuffer = buffer;
     this.activeViz?.setAudioBuffer(buffer);
+  }
+
+  /**
+   * Forwards the active BPM bar / meter-map beatgrid configuration so Waveform
+   * replicates downbeats, additive group accents, and shifting meter sections.
+   */
+  setMeterGrid(config: WaveformMeterGridConfig | null) {
+    this.meterGrid = config;
+    this.activeViz?.setMeterGrid(config);
   }
 
   setAnchorHighlightEnabled(enabled: boolean) {

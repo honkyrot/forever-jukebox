@@ -81,6 +81,7 @@ function HeroTitleButton() {
         bpmBarTimeSignatureMode: state.bpmBarTimeSignatureMode,
         bpmBarNumerator: state.bpmBarNumerator,
         bpmBarDenominator: state.bpmBarDenominator,
+        bpmBarGrouping: state.bpmBarGrouping,
         bpmBarBeatOffset: state.bpmBarBeatOffset,
         multiTrackEnabled: state.multiTrackEnabled,
         coverSyncEnabled: state.coverSyncEnabled,
@@ -94,6 +95,8 @@ function HeroTitleButton() {
         timeSignatureSimilarityNumerator: state.timeSignatureSimilarityNumerator,
         timeSignatureSimilarityDenominator:
           state.timeSignatureSimilarityDenominator,
+        barAlignmentMode: state.barAlignmentMode,
+        meterSections: state.multiTrackEnabled ? null : state.meterMapSections,
         metronomeEnabled: state.metronomeEnabled,
         metronomeDetectedBeatsPerBar: state.metronomeDetectedBeatsPerBar,
       },

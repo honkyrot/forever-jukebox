@@ -1,4 +1,5 @@
 import type { JukeboxAudioMode } from "../audio/audioModes";
+import { DEFAULT_BAR_ALIGNMENT_MODE, normalizeBarAlignmentMode } from "./graph";
 import { DEFAULT_JUKEBOX_CONFIG, type JukeboxEngine } from "./JukeboxEngine";
 import type { JukeboxConfig } from "./types";
 
@@ -15,6 +16,10 @@ export function hasNonDefaultTuningConfig(
     config.justLongBranches !== defaults.justLongBranches ||
     config.removeSequentialBranches !== defaults.removeSequentialBranches ||
     (config.maxLongBranchPercent ?? 0) !== (defaults.maxLongBranchPercent ?? 0) ||
+    normalizeBarAlignmentMode(config.barAlignmentMode) !==
+      normalizeBarAlignmentMode(
+        defaults.barAlignmentMode ?? DEFAULT_BAR_ALIGNMENT_MODE,
+      ) ||
     config.minRandomBranchChance !== defaults.minRandomBranchChance ||
     config.maxRandomBranchChance !== defaults.maxRandomBranchChance ||
     config.randomBranchChanceDelta !== defaults.randomBranchChanceDelta

@@ -8,7 +8,12 @@ import {
   getAudioModeSettings,
   type JukeboxAudioMode,
 } from "@forever-jukebox/shared/audio/audioModes";
-import type { JukeboxConfig, RandomMode, TrackAnalysis } from "@forever-jukebox/shared";
+import type {
+  JukeboxConfig,
+  MeterSection,
+  RandomMode,
+  TrackAnalysis,
+} from "@forever-jukebox/shared";
 import type { CanonizerRenderPlan } from "@forever-jukebox/shared/autocanonizer/canonizerRenderPlan";
 import { renderCanonizerAudio } from "./canonizer";
 import {
@@ -58,6 +63,9 @@ export interface ExportJukeboxAudioOptions {
   metronomeVolumePct?: number;
   metronomeBeatsPerBar?: number | null;
   metronomeBeatOffset?: number;
+  metronomeSubdivisionsPerBeat?: number;
+  metronomeGrouping?: readonly number[] | null;
+  metronomeMeterSections?: readonly MeterSection[] | null;
   sectionStartBeatIndices?: number[];
   trackGains?: readonly number[];
   postMixNormalization?: boolean;
@@ -142,6 +150,9 @@ export async function exportJukeboxAudio(
           metronomeVolumePct: options.metronomeVolumePct,
           metronomeBeatsPerBar: options.metronomeBeatsPerBar,
           metronomeBeatOffset: options.metronomeBeatOffset,
+          metronomeSubdivisionsPerBeat: options.metronomeSubdivisionsPerBeat,
+          metronomeGrouping: options.metronomeGrouping,
+          metronomeMeterSections: options.metronomeMeterSections,
         })
       : []),
   ].sort((a, b) => a.outputStart - b.outputStart);

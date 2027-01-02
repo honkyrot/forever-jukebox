@@ -3,6 +3,7 @@ import {
   DEFAULT_AUTOCANONIZER_VISUALIZATION_INDEX,
   isThreeDAutocanonizerVisualization,
 } from "../constants/visualization";
+import type { WaveformMeterGridConfig } from "../engine/meterMap";
 import type { QuantumBase, VisualSubbeats } from "../engine/types";
 import {
   normalizeVisualDensity,
@@ -198,6 +199,7 @@ export class AutocanonizerViz {
   private waveformRafId: number | null = null;
   private mainAudioBuffer: AudioBuffer | null = null;
   private otherAudioBuffer: AudioBuffer | null = null;
+  private meterGrid: WaveformMeterGridConfig | null = null;
   private liveTimeProvider:
     | (() => Partial<Record<AutocanonizerVoiceKey, number | null>> | null)
     | null = null;
@@ -597,6 +599,17 @@ export class AutocanonizerViz {
     this.otherAudioBuffer = otherBuffer;
     if (this.isWaveformActive && this.visible && this.beats.length > 0) {
       this.drawBase();
+      this.drawOverlay();
+    }
+  }
+
+  /**
+   * Updates the active BPM bar / meter-map beatgrid config used by Autocanonizer
+   * Waveform voice strips and redraws immediately when Waveform is visible.
+   */
+  setMeterGrid(config: WaveformMeterGridConfig | null): void {
+    this.meterGrid = config;
+    if (this.isWaveformActive && this.visible && this.beats.length > 0) {
       this.drawOverlay();
     }
   }
@@ -3388,6 +3401,8 @@ export class AutocanonizerViz {
       webgl3D: this.isThreeDActive ? this.webgl3D : null,
       mainAudioBuffer: this.mainAudioBuffer,
       otherAudioBuffer: this.otherAudioBuffer,
+      rawMainBeats: this.rawBeats,
+      meterGrid: this.meterGrid,
       liveVoiceTimes: this.isWaveformActive
         ? (this.liveTimeProvider?.() ?? null)
         : null,

@@ -3,6 +3,7 @@ import {
   buildJumpGraph,
   calculateMaxLongBranch,
   calculateMinLongBranch,
+  DEFAULT_BAR_ALIGNMENT_MODE,
   DEFAULT_MIN_LONG_BRANCH_PERCENT,
   selectExistingAnchorSource,
 } from "./graph";
@@ -69,6 +70,7 @@ export const DEFAULT_JUKEBOX_CONFIG: JukeboxConfig = {
   timeSignatureSimilarityRestrict: false,
   timeSignatureSimilarityNumerator: DEFAULT_TIME_SIGNATURE_NUMERATOR,
   timeSignatureSimilarityDenominator: DEFAULT_TIME_SIGNATURE_DENOMINATOR,
+  barAlignmentMode: DEFAULT_BAR_ALIGNMENT_MODE,
 };
 
 const TICK_INTERVAL_MS = 50;

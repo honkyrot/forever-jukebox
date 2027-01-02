@@ -51,6 +51,7 @@ WORKDIR /app
 COPY api/requirements.txt /app/api/requirements.txt
 COPY engine/requirements.txt /app/engine/requirements.txt
 COPY engine/scripts/install_madmom_beats_lite.py /app/engine/scripts/install_madmom_beats_lite.py
+COPY engine/scripts/install_beat_this_models.py /app/engine/scripts/install_beat_this_models.py
 
 RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --upgrade pip wheel "setuptools==81.0.0" \
@@ -60,6 +61,12 @@ RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-build-isolation --only-binary=essentia -r /app/engine/requirements.txt \
     && /opt/venv/bin/python /app/engine/scripts/install_madmom_beats_lite.py --python /opt/venv/bin/python \
     && if /opt/venv/bin/pip show madmom >/dev/null 2>&1; then /opt/venv/bin/pip uninstall -y madmom && /opt/venv/bin/python /app/engine/scripts/install_madmom_beats_lite.py --python /opt/venv/bin/python; fi
+
+# Pre-bake Beat This! ONNX models in their own cached Docker layer so code rebuilds
+# do not re-download ~88 MB of weights.
+RUN /opt/venv/bin/python /app/engine/scripts/install_beat_this_models.py \
+      --model final0 \
+      --model-dir /opt/beat-this-models
 
 RUN curl -fsSL --proto '=https' --proto-redir '=https' \
       "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip" \
@@ -85,7 +92,8 @@ RUN sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh
 
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONPATH="/app/api" \
-    ENGINE_REPO="/app/engine"
+    ENGINE_REPO="/app/engine" \
+    BEAT_THIS_MODEL_DIR="/opt/beat-this-models"
 
 EXPOSE 8000
 ENTRYPOINT ["/app/entrypoint.sh"]

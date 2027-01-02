@@ -136,6 +136,21 @@ describe("tuningStore", () => {
     expect(config?.minLongBranchPercent).toBe(20);
   });
 
+  it("round-trips and normalizes barAlignmentMode", () => {
+    const withContext: SavedTuning = {
+      ...sample,
+      config: { ...sample.config, barAlignmentMode: "context" },
+    };
+    saveTuning("fp-ba", withContext);
+    expect(loadTuning("fp-ba")?.config.barAlignmentMode).toBe("context");
+
+    const invalid = loadStoredConfig({
+      ...sample.config,
+      barAlignmentMode: "bogus",
+    });
+    expect(invalid?.barAlignmentMode).toBe("strict");
+  });
+
   it("clearAllTuning removes only fj-tuning: keys", () => {
     saveTuning("fp-1", sample);
     saveTuning("fp-2", sample);

@@ -43,6 +43,8 @@ describe("hasNonDefaultTuningConfig", () => {
       { justBackwards: true },
       { justLongBranches: true },
       { removeSequentialBranches: true },
+      { barAlignmentMode: "context" as const },
+      { barAlignmentMode: "custom" as const },
       { minRandomBranchChance: 0.2 },
       { maxRandomBranchChance: 0.6 },
       { randomBranchChanceDelta: 0.04 },

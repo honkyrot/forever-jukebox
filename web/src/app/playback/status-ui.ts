@@ -1,5 +1,17 @@
-import { countTuningBranches } from "@forever-jukebox/shared";
-import type { BpmBarPulseBeat } from "../bpmBarTimeSignature";
+import {
+  METER_CHANGE_CLEAR_TIMEOUT_MS,
+  clearMeterShiftFlag,
+  countTuningBranches,
+  createMeterShiftTrackerState,
+  stepMeterShiftTracker,
+  type MeterShiftTrackerState,
+  type QuantumBase,
+} from "@forever-jukebox/shared";
+import {
+  resolveHudMeterReadout,
+  type BpmBarPulseBeat,
+  type BpmBarTimeSignatureInput,
+} from "../bpmBarTimeSignature";
 import {
   BPM_CHANGE_CLEAR_TIMEOUT_MS,
   clearBpmTrackerTrend,
@@ -19,6 +31,108 @@ export type TuningModalTab = "tuning" | "extras";
 
 let bpmTrackerState: BpmTrackerState = createBpmTrackerState();
 let bpmTrendClearTimerId: number | null = null;
+let meterTrackerState: MeterShiftTrackerState = createMeterShiftTrackerState();
+let meterShiftClearTimerId: number | null = null;
+
+/**
+ * Cancels any pending fallback timeout for clearing the meter-shift flash.
+ */
+function clearMeterShiftTimer(): void {
+  if (meterShiftClearTimerId !== null && typeof window !== "undefined") {
+    window.clearTimeout(meterShiftClearTimerId);
+  }
+  meterShiftClearTimerId = null;
+}
+
+/**
+ * Commits the live meter tracker readout to the store only when values change.
+ */
+function commitLiveMeterToStore(): void {
+  const current = useAppStore.getState();
+  if (
+    current.liveMeterText !== meterTrackerState.meterLabel ||
+    current.liveMeterGroupingText !== meterTrackerState.groupingLabel ||
+    current.liveMeterSectionLabel !== meterTrackerState.sectionLabel ||
+    current.liveMeterChanged !== meterTrackerState.changed
+  ) {
+    useAppStore.setState({
+      liveMeterText: meterTrackerState.meterLabel,
+      liveMeterGroupingText: meterTrackerState.groupingLabel,
+      liveMeterSectionLabel: meterTrackerState.sectionLabel,
+      liveMeterChanged: meterTrackerState.changed,
+    });
+  }
+}
+
+/**
+ * Schedules a fallback timeout so the transient meter-shift highlight clears
+ * even if playback pauses or stops emitting beats.
+ */
+function scheduleMeterShiftClear(): void {
+  clearMeterShiftTimer();
+  if (typeof window === "undefined") {
+    return;
+  }
+  meterShiftClearTimerId = window.setTimeout(() => {
+    meterShiftClearTimerId = null;
+    meterTrackerState = clearMeterShiftFlag(meterTrackerState);
+    commitLiveMeterToStore();
+  }, METER_CHANGE_CLEAR_TIMEOUT_MS);
+}
+
+/**
+ * Resets live meter HUD tracking to the opening meter readout without flashing.
+ */
+export function resetLiveMeter(input?: BpmBarTimeSignatureInput | null): void {
+  clearMeterShiftTimer();
+  const readout = input
+    ? resolveHudMeterReadout(input, null, null, null, 0)
+    : { label: null, groupingLabel: "", sectionLabel: null };
+  meterTrackerState = createMeterShiftTrackerState(
+    readout.label,
+    readout.groupingLabel,
+    readout.sectionLabel,
+  );
+  commitLiveMeterToStore();
+}
+
+/**
+ * Advances live meter HUD tracking on beat or subdivision boundaries, flashing
+ * the badge briefly whenever the meter or accent grouping shifts.
+ */
+export function updateLiveMeterForBeat(
+  input: BpmBarTimeSignatureInput,
+  beatIndex: number | null,
+  beat: BpmBarPulseBeat | null,
+  vizBeats?: readonly QuantumBase[] | null,
+  subdivisionIndex = 0,
+): void {
+  const readout = resolveHudMeterReadout(
+    input,
+    beatIndex,
+    beat,
+    vizBeats,
+    subdivisionIndex,
+  );
+  const prev = meterTrackerState;
+  const next = stepMeterShiftTracker(
+    prev,
+    readout.label,
+    readout.groupingLabel,
+    readout.sectionLabel,
+  );
+  meterTrackerState = next;
+  if (!next.changed) {
+    clearMeterShiftTimer();
+  } else if (
+    !prev.changed ||
+    next.meterLabel !== prev.meterLabel ||
+    next.groupingLabel !== prev.groupingLabel
+  ) {
+    scheduleMeterShiftClear();
+  }
+  commitLiveMeterToStore();
+}
 
 /**
  * Cancels any pending fallback timeout for clearing the BPM trend arrow.

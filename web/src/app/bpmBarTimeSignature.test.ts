@@ -16,24 +16,31 @@ import {
   readStoredBpmBarOffsetMap,
   readStoredTimeSignatureSimilarityRestrictMap,
   resolveBpmBarActiveSegment,
+  resolveBpmBarBeatTicks,
+  resolveBpmBarPulseLayout,
   resolveBpmBarSegmentCount,
   resolveBpmBarSmoothAnimation,
   resolveEffectiveMetronomeConfig,
   resolveHeroTitleBeatPulse,
+  resolveHudMeterReadout,
   resolveStoredBpmBarBeatOffsetForTrack,
   resolveStoredBpmBarDenominator,
+  resolveStoredBpmBarGrouping,
   resolveStoredBpmBarNumerator,
   resolveStoredBpmBarStyle,
   resolveStoredBpmBarTimeSignatureMode,
   resolveStoredHeroTitleBpmSyncEnabled,
   resolveStoredTimeSignatureSimilarityRestrictForTrack,
+  resolveTrackMeterMapState,
   storeBpmBarBeatOffsetForTrack,
   storeBpmBarDenominator,
+  storeBpmBarGrouping,
   storeBpmBarNumerator,
   storeBpmBarStyle,
   storeBpmBarTimeSignatureMode,
   storeHeroTitleBpmSyncEnabled,
   storeTimeSignatureSimilarityRestrictForTrack,
+  storeTrackMeterMapOverride,
   type BpmBarTimeSignatureInput,
 } from "./bpmBarTimeSignature";
 
@@ -576,5 +583,265 @@ describe("bpmBarTimeSignature", () => {
     expect(resolveHeroTitleBeatPulse(customInput, 1, makeBeat(1))).toBe("strong");
     expect(resolveHeroTitleBeatPulse(customInput, 2, makeBeat(2))).toBe("light");
     expect(resolveHeroTitleBeatPulse(customInput, 4, makeBeat(4))).toBe("strong");
+  });
+
+  it("follows custom similarity time signature in auto mode when barAlignmentMode is custom", () => {
+    const input = makeInput({
+      bpmBarTimeSignatureMode: "auto",
+      timeSignatureSimilarityRestrictEnabled: false,
+      timeSignatureSimilarityNumerator: 7,
+      timeSignatureSimilarityDenominator: 4,
+      barAlignmentMode: "custom",
+    });
+    expect(resolveBpmBarSegmentCount(input)).toBe(7);
+    expect(resolveEffectiveMetronomeConfig(input)).toEqual({
+      beatsPerBarOverride: 7,
+      beatOffset: 0,
+    });
+    expect(resolveBpmBarActiveSegment(input, 6, makeBeat(6))).toEqual({
+      segmentCount: 7,
+      activeSegmentIndex: 6,
+    });
+    expect(resolveBpmBarActiveSegment(input, 7, makeBeat(7))).toEqual({
+      segmentCount: 7,
+      activeSegmentIndex: 0,
+    });
+  });
+
+  it("supports exact /8 eighth-note subdivisions, 3-tier additive accents, and persisted grouping overrides", () => {
+    expect(resolveStoredBpmBarGrouping()).toBe("");
+    storeBpmBarGrouping("3+2+2");
+    expect(resolveStoredBpmBarGrouping()).toBe("3+2+2");
+    storeBpmBarGrouping("");
+    expect(resolveStoredBpmBarGrouping()).toBe("");
+
+    const input78 = makeInput({
+      bpmBarTimeSignatureMode: "custom",
+      bpmBarNumerator: 7,
+      bpmBarDenominator: 8,
+    });
+    expect(resolveBpmBarSegmentCount(input78)).toBe(7);
+    expect(resolveEffectiveMetronomeConfig(input78)).toEqual({
+      beatsPerBarOverride: 7,
+      beatOffset: 0,
+    });
+
+    // Across 4 quarter-note beats (= 8 eighth notes), 7/8 (2+2+3) wraps cleanly
+    // on beat 3, subdivision 1 (the 8th eighth note = beat 1 of bar 2).
+    const allTicks = [0, 1, 2, 3].flatMap((b) =>
+      resolveBpmBarBeatTicks(
+        input78,
+        b,
+        makeBeat(b, { start: b * 0.5, duration: 0.5 }),
+      ),
+    );
+    expect(allTicks.map((t) => t.segmentIndex)).toEqual([0, 1, 2, 3, 4, 5, 6, 0]);
+    expect(allTicks.map((t) => t.accent)).toEqual([
+      "downbeat",
+      "beat",
+      "group",
+      "beat",
+      "group",
+      "beat",
+      "beat",
+      "downbeat",
+    ]);
+    expect(allTicks[0].offsetSeconds).toBe(0);
+    expect(allTicks[1].offsetSeconds).toBeCloseTo(0.25, 5);
+
+    // Prefers analyzed tatum child timestamps when present.
+    const tatumBeat = makeBeat(0, {
+      start: 1.0,
+      duration: 0.6,
+      children: [makeBeat(0, { start: 1.0, duration: 0.35 }), makeBeat(1, { start: 1.35, duration: 0.25 })],
+    });
+    const tatumTicks = resolveBpmBarBeatTicks(input78, 0, tatumBeat, null, 1);
+    expect(tatumTicks[1].offsetSeconds).toBeCloseTo(0.35, 5);
+
+    // Custom grouping override "3+2+2" moves secondary group accents to indices 3 and 5.
+    const layoutCustom = resolveBpmBarPulseLayout(
+      { ...input78, bpmBarGrouping: "3+2+2" },
+      1,
+      makeBeat(1),
+      null,
+      1,
+    );
+    expect(layoutCustom.groups).toEqual([3, 2, 2]);
+    expect(layoutCustom.groupStartIndices).toEqual([3, 5]);
+    expect(layoutCustom.activeSegmentIndex).toBe(3);
+    expect(layoutCustom.accentTier).toBe("group");
+
+    // Smooth animation divides beat duration across /8 subdivisions.
+    expect(
+      resolveBpmBarSmoothAnimation({
+        segmentCount: 7,
+        activeSegmentIndex: 1,
+        beatIndex: 0,
+        beat: makeBeat(0, { start: 0, duration: 0.5 }),
+        subdivisionsPerBeat: 2,
+        subdivisionIndex: 1,
+      }),
+    ).toEqual({
+      fromFraction: 1 / 7,
+      toFraction: 2 / 7,
+      durationMs: 250,
+      isDownbeat: false,
+    });
+  });
+
+  it("keeps curated presets opt-in by default and morphs BPM bar segments when enabled", () => {
+    // Matches curated preset metadata without auto-overriding Beat This! audio bars.
+    const defaultState = resolveTrackMeterMapState({
+      trackId: "track-second-sanctuary",
+      title: "The Second Sanctuary",
+      artist: "Toby Fox",
+    });
+    expect(defaultState.source).toBe("none");
+    expect(defaultState.curatedDisabled).toBe(true);
+    expect(defaultState.curatedEntry?.id).toBe("the-second-sanctuary-toby-fox");
+    expect(defaultState.sections).toEqual([]);
+
+    // Explicitly opting into the curated preset activates its sections.
+    storeTrackMeterMapOverride("track-second-sanctuary", { useCurated: true });
+    const curated = resolveTrackMeterMapState({
+      trackId: "track-second-sanctuary",
+      title: "The Second Sanctuary",
+      artist: "Toby Fox",
+    });
+    expect(curated.source).toBe("curated");
+    expect(curated.curatedDisabled).toBe(false);
+    expect(curated.sections.length).toBeGreaterThanOrEqual(4);
+
+    // Clearing the override returns to audio-detected bars.
+    storeTrackMeterMapOverride("track-second-sanctuary", null);
+    const cleared = resolveTrackMeterMapState({
+      trackId: "track-second-sanctuary",
+      title: "The Second Sanctuary",
+      artist: "Toby Fox",
+    });
+    expect(cleared.source).toBe("none");
+    expect(cleared.curatedDisabled).toBe(true);
+    expect(cleared.sections).toEqual([]);
+
+    // In Auto mode with active meterSections, segments morph across section boundaries.
+    const beats = Array.from({ length: 160 }, (_, idx) =>
+      makeBeat(idx, { start: idx * 0.5, duration: 0.5 }),
+    );
+    const shiftingInput = makeInput({
+      bpmBarTimeSignatureMode: "auto",
+      meterSections: curated.sections,
+    });
+    expect(resolveBpmBarSegmentCount(shiftingInput)).toBe(9);
+
+    const introLayout = resolveBpmBarPulseLayout(shiftingInput, 0, beats[0], beats, 0);
+    expect(introLayout.segmentCount).toBe(9);
+    expect(introLayout.groups).toEqual([2, 3, 4]);
+    expect(introLayout.meterLabel).toBe("9/8");
+
+    // Beat 50 = 25.0s -> 12/8 Main A.
+    const mainALayout = resolveBpmBarPulseLayout(shiftingInput, 50, beats[50], beats, 0);
+    expect(mainALayout.segmentCount).toBe(12);
+    expect(mainALayout.groups).toEqual([3, 3, 3, 3]);
+    expect(mainALayout.meterLabel).toBe("12/8");
+    expect(mainALayout.activeSegmentIndex).toBe(0);
+
+    // Beat 134 = 67.0s -> 5/8 Bridge.
+    const bridgeLayout = resolveBpmBarPulseLayout(shiftingInput, 134, beats[134], beats, 0);
+    expect(bridgeLayout.segmentCount).toBe(5);
+    expect(bridgeLayout.groups).toEqual([2, 3]);
+    expect(bridgeLayout.meterLabel).toBe("5/8");
+    expect(bridgeLayout.sectionLabel).toBe("Bridge");
+
+    // HUD readout hides on plain 4/4 Auto tracks, shows on meter-mapped and odd tracks.
+    expect(resolveHudMeterReadout(makeInput(), 0, beats[0], beats).label).toBeNull();
+    expect(
+      resolveHudMeterReadout(shiftingInput, 134, beats[134], beats),
+    ).toEqual({
+      label: "5/8",
+      groupingLabel: "2+3",
+      sectionLabel: "Bridge",
+    });
+  });
+
+  it("dynamically morphs Auto BPM bar segments and HUD pill from variable Beat This! bar lengths", () => {
+    const bar7: QuantumBase = {
+      start: 0,
+      duration: 3.5,
+      which: 0,
+      prev: null,
+      next: null,
+      overlappingSegments: [],
+      neighbors: [],
+      allNeighbors: [],
+      children: Array.from({ length: 7 }, (_, i) => makeBeat(i)),
+    };
+    const bar4: QuantumBase = {
+      start: 3.5,
+      duration: 2.0,
+      which: 1,
+      prev: bar7,
+      next: null,
+      overlappingSegments: [],
+      neighbors: [],
+      allNeighbors: [],
+      children: Array.from({ length: 4 }, (_, i) => makeBeat(7 + i)),
+    };
+    const partialTailBar2: QuantumBase = {
+      start: 5.5,
+      duration: 1.0,
+      which: 2,
+      prev: bar4,
+      next: null,
+      overlappingSegments: [],
+      neighbors: [],
+      allNeighbors: [],
+      children: Array.from({ length: 2 }, (_, i) => makeBeat(11 + i)),
+    };
+    bar7.next = bar4;
+    bar4.next = partialTailBar2;
+
+    const input44Base = makeInput({ metronomeDetectedBeatsPerBar: 4 });
+    // 7-beat bar dynamically expands to 7 segments with 4+3 grouping and shows 7/4 HUD pill.
+    const layout7 = resolveBpmBarPulseLayout(
+      input44Base,
+      4,
+      makeBeat(4, { indexInParent: 4, parent: bar7 }),
+    );
+    expect(layout7.segmentCount).toBe(7);
+    expect(layout7.activeSegmentIndex).toBe(4);
+    expect(layout7.groups).toEqual([4, 3]);
+    expect(layout7.accentTier).toBe("group");
+    expect(layout7.meterLabel).toBe("7/4");
+    expect(
+      resolveHudMeterReadout(
+        input44Base,
+        4,
+        makeBeat(4, { indexInParent: 4, parent: bar7 }),
+      ).label,
+    ).toBe("7/4");
+
+    // 4-beat bar stays clean 4/4 with uncluttered HUD.
+    const layout4 = resolveBpmBarPulseLayout(
+      input44Base,
+      7,
+      makeBeat(7, { indexInParent: 0, parent: bar4 }),
+    );
+    expect(layout4.segmentCount).toBe(4);
+    expect(layout4.groups).toBeNull();
+    expect(
+      resolveHudMeterReadout(
+        input44Base,
+        7,
+        makeBeat(7, { indexInParent: 0, parent: bar4 }),
+      ).label,
+    ).toBeNull();
+
+    // Truncated trailing fade-out bar keeps dominant 4/4 instead of flickering to 2/4.
+    const layoutTail = resolveBpmBarPulseLayout(
+      input44Base,
+      11,
+      makeBeat(11, { indexInParent: 0, parent: partialTailBar2 }),
+    );
+    expect(layoutTail.segmentCount).toBe(4);
   });
 });

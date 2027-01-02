@@ -8,6 +8,8 @@ import {
   HI_TICK_GAIN,
   LO_TICK_DURATION_SECONDS,
   LO_TICK_GAIN,
+  MID_TICK_DURATION_SECONDS,
+  MID_TICK_GAIN,
   MAX_METRONOME_VOLUME_PCT,
   MIN_METRONOME_VOLUME_PCT,
   MetronomeOverlayService,
@@ -163,11 +165,13 @@ describe("createMetronomeTickBuffers", () => {
     }
 
     expect(buffers.hi.numberOfChannels).toBe(1);
+    expect(buffers.mid.numberOfChannels).toBe(1);
     expect(buffers.lo.numberOfChannels).toBe(1);
     expect(buffers.hi.duration).toBeCloseTo(HI_TICK_DURATION_SECONDS, 4);
+    expect(buffers.mid.duration).toBeCloseTo(MID_TICK_DURATION_SECONDS, 4);
     expect(buffers.lo.duration).toBeCloseTo(LO_TICK_DURATION_SECONDS, 4);
 
-    for (const buf of [buffers.hi, buffers.lo]) {
+    for (const buf of [buffers.hi, buffers.mid, buffers.lo]) {
       const data = buf.getChannelData(0);
       expect(data.length).toBeGreaterThan(0);
       expect(data[data.length - 1]).toBe(0);
@@ -325,8 +329,40 @@ describe("MetronomeOverlayService", () => {
     // Explicit downbeatOverride takes precedence over internal downbeat calculation.
     service.handleBeatEnter(0, undefined, false);
     service.handleBeatEnter(1, undefined, true);
+    service.handleBeatEnter(2, undefined, "group");
     expect(context.createdGains[7]?.gain.value).toBe(LO_TICK_GAIN);
     expect(context.createdGains[8]?.gain.value).toBe(HI_TICK_GAIN);
+    expect(context.createdGains[9]?.gain.value).toBe(MID_TICK_GAIN);
+  });
+
+  it("schedules 3-tier subdivided ticks and cancels unstarted future ticks on beat change", () => {
+    const context = new MockAudioContext();
+    const service = new MetronomeOverlayService(context as unknown as AudioContext);
+    service.enable();
+
+    context.currentTime = 2.0;
+    service.handleBeatTicks([
+      { offsetSeconds: 0, accent: "downbeat" },
+      { offsetSeconds: 0.25, accent: "group" },
+    ]);
+
+    expect(context.createdSources).toHaveLength(2);
+    expect(context.createdSources[0].start).toHaveBeenCalledWith(2.0);
+    expect(context.createdSources[1].start).toHaveBeenCalledWith(2.25);
+    expect(context.createdGains[1]?.gain.value).toBe(HI_TICK_GAIN);
+    expect(context.createdGains[2]?.gain.value).toBe(MID_TICK_GAIN);
+    expect(context.createdSources[1].buffer?.duration).toBeCloseTo(
+      MID_TICK_DURATION_SECONDS,
+      4,
+    );
+
+    // Jumping to a new beat at t=2.10 cancels only the unstarted t=2.25 tick.
+    context.currentTime = 2.1;
+    service.handleBeatTicks([{ offsetSeconds: 0, accent: "beat" }]);
+    expect(context.createdSources[0].stop).not.toHaveBeenCalled();
+    expect(context.createdSources[1].stop).toHaveBeenCalledWith(0);
+    expect(context.createdSources[2].start).toHaveBeenCalledWith(2.1);
+    expect(context.createdGains[3]?.gain.value).toBe(LO_TICK_GAIN);
   });
 });
 

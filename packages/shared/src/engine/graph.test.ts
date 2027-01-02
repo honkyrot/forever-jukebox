@@ -4,6 +4,8 @@ import {
   buildJumpGraph,
   calculateMaxLongBranch,
   calculateMinLongBranch,
+  contextBeatPairDistance,
+  normalizeBarAlignmentMode,
   parsePinnedThreshold,
 } from "./graph";
 import { Edge, JukeboxConfig, QuantumBase } from "./types";
@@ -1208,5 +1210,266 @@ describe("threshold auto resolution", () => {
     );
     expect(activeDistances.length).toBeGreaterThan(0);
     expect(Math.max(...activeDistances)).toBeLessThanOrEqual(maxCap);
+  });
+});
+
+function makeOddMeterAnalysis(
+  motifPatterns: number[],
+  options: { barLength?: number; durations?: number[]; trackIndices?: number[] } = {},
+) {
+  const barLength = options.barLength ?? 4;
+  const durations = options.durations ?? motifPatterns.map(() => 0.5);
+  const beats: Array<{ start: number; duration: number; confidence: number }> = [];
+  const segments: Array<{
+    start: number;
+    duration: number;
+    confidence: number;
+    loudness_start: number;
+    loudness_max: number;
+    loudness_max_time: number;
+    pitches: number[];
+    timbre: number[];
+  }> = [];
+  const bars: Array<{ start: number; duration: number; confidence: number }> = [];
+
+  let cursor = 0;
+  for (let i = 0; i < motifPatterns.length; i += 1) {
+    const dur = durations[i] ?? 0.5;
+    const tone = motifPatterns[i];
+    const pitches = new Array(12).fill(0);
+    pitches[tone % 12] = 1;
+    const timbre = new Array(12).fill(tone * 3);
+    beats.push({ start: cursor, duration: dur, confidence: 1 });
+    // Keep each segment strictly inside its beat so adjacent beats do not share boundary segments.
+    segments.push({
+      start: cursor + 0.01,
+      duration: Math.max(0.01, dur - 0.02),
+      confidence: 1,
+      loudness_start: -10,
+      loudness_max: -5,
+      loudness_max_time: dur * 0.25,
+      pitches,
+      timbre,
+    });
+    cursor += dur;
+  }
+
+  for (let i = 0; i < beats.length; i += barLength) {
+    const start = beats[i].start;
+    const lastIdx = Math.min(beats.length - 1, i + barLength - 1);
+    const end = beats[lastIdx].start + beats[lastIdx].duration;
+    bars.push({ start, duration: end - start, confidence: 1 });
+  }
+
+  const analysis = normalizeAnalysis({
+    sections: [{ start: 0, duration: cursor, confidence: 1 }],
+    bars,
+    beats,
+    tatums: beats.map((b) => ({ ...b })),
+    segments,
+    track: { duration: cursor, tempo: 120, time_signature: barLength },
+  });
+
+  if (options.trackIndices) {
+    for (let i = 0; i < analysis.beats.length; i += 1) {
+      analysis.beats[i].trackIndex = options.trackIndices[i];
+    }
+  }
+  return analysis;
+}
+
+describe("barAlignmentMode", () => {
+  it("normalizes unknown modes to strict", () => {
+    expect(normalizeBarAlignmentMode(undefined)).toBe("strict");
+    expect(normalizeBarAlignmentMode("invalid")).toBe("strict");
+    expect(normalizeBarAlignmentMode("strict")).toBe("strict");
+    expect(normalizeBarAlignmentMode("custom")).toBe("custom");
+    expect(normalizeBarAlignmentMode("context")).toBe("context");
+  });
+
+  it("phrase-context mode aligns repeating 7/4 phrases misgrouped as 4/4 bars", () => {
+    // Three repeats of a distinct 7-beat motif analyzed in 4/4 bars:
+    // repeat 2 starts on beat 7 (indexInParent = 3), not beat 0.
+    const motif = [0, 1, 2, 3, 4, 5, 6];
+    const pattern = [...motif, ...motif, ...motif];
+
+    const strictAnalysis = makeOddMeterAnalysis(pattern, { barLength: 4 });
+    buildJumpGraph(
+      strictAnalysis,
+      defaultConfig({ currentThreshold: 20, barAlignmentMode: "strict" }),
+    );
+    // Strict mode blocks beat 0 -> beat 7 because indexInParent differs (0 vs 3).
+    expect(
+      strictAnalysis.beats[0].allNeighbors.some((edge) => edge.dest.which === 7),
+    ).toBe(false);
+
+    const contextAnalysis = makeOddMeterAnalysis(pattern, { barLength: 4 });
+    expect(contextBeatPairDistance(contextAnalysis.beats, 0, 7)).toBe(0);
+    expect(contextBeatPairDistance(contextAnalysis.beats, 9, 2)).toBe(0);
+
+    buildJumpGraph(
+      contextAnalysis,
+      defaultConfig({ currentThreshold: 20, barAlignmentMode: "context" }),
+    );
+    expect(
+      contextAnalysis.beats[0].neighbors.some((edge) => edge.dest.which === 7),
+    ).toBe(true);
+    expect(
+      contextAnalysis.beats[9].neighbors.some((edge) => edge.dest.which === 2),
+    ).toBe(true);
+  });
+
+  it("phrase-context mode suppresses isolated single-beat coincidences via surrounding context", () => {
+    // Beat 2 and beat 9 share tone 0, while all neighbors differ sharply.
+    const pattern = [1, 2, 0, 3, 4, 5, 6, 7, 8, 0, 9, 10, 11, 1];
+    const analysis = makeOddMeterAnalysis(pattern, { barLength: 4 });
+
+    const isolatedDist = contextBeatPairDistance(analysis.beats, 2, 9);
+    expect(isolatedDist).toBeGreaterThan(20);
+  });
+
+  it("phrase-context mode guards against large same-track beat duration mismatches", () => {
+    const motif = [0, 1, 2, 3];
+    const analysis = makeOddMeterAnalysis([...motif, ...motif], {
+      barLength: 4,
+      durations: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+    });
+    const mildRubato = makeOddMeterAnalysis([...motif, ...motif], {
+      barLength: 4,
+      durations: [0.5, 0.5, 0.5, 0.5, 0.55, 0.55, 0.55, 0.55],
+    });
+    const dottedMismatch = makeOddMeterAnalysis([...motif, ...motif], {
+      barLength: 4,
+      durations: [0.3, 0.3, 0.3, 0.3, 0.5, 0.5, 0.5, 0.5],
+    });
+
+    const steadyDist = contextBeatPairDistance(analysis.beats, 1, 5);
+    const rubatoDist = contextBeatPairDistance(mildRubato.beats, 1, 5);
+    const dottedDist = contextBeatPairDistance(dottedMismatch.beats, 1, 5);
+    const rawDottedDist =
+      Math.abs(
+        dottedMismatch.beats[1].overlappingSegments[0].duration -
+          dottedMismatch.beats[5].overlappingSegments[0].duration,
+      ) * 100;
+
+    expect(steadyDist).toBe(0);
+    // 10% tempo variance stays below the 20% duration-ratio guard, while a
+    // 40% beat-duration jump incurs the extra duration-mismatch penalty.
+    expect(rubatoDist).toBeLessThan(dottedDist);
+    expect(dottedDist).toBeGreaterThan(rawDottedDist + 15);
+  });
+
+  it("phrase-context mode keeps window boundaries inside each track slice", () => {
+    // Track 0: [0,1,2,3], Track 1: [11,11,0,1,2,3], Track 2: [8,8,8,8].
+    // Comparing track 0's end (beat 3) against track 1's end (beat 9) would
+    // see wildly different beats at offset +1/+2 if context crossed tracks.
+    const analysis = makeOddMeterAnalysis(
+      [0, 1, 2, 3, 11, 11, 0, 1, 2, 3, 8, 8, 8, 8],
+      {
+        barLength: 4,
+        trackIndices: [0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2],
+      },
+    );
+    expect(contextBeatPairDistance(analysis.beats, 3, 9)).toBe(0);
+  });
+
+  it("custom bar alignment matches all beats modulo 7/4 without downbeat-only restriction", () => {
+    const motif = [0, 1, 2, 3, 4, 5, 6];
+    const analysis = makeOddMeterAnalysis([...motif, ...motif, ...motif], {
+      barLength: 4,
+    });
+
+    buildJumpGraph(
+      analysis,
+      defaultConfig({
+        currentThreshold: 20,
+        barAlignmentMode: "custom",
+        timeSignatureSimilarityRestrict: false,
+        timeSignatureSimilarityNumerator: 7,
+        timeSignatureSimilarityDenominator: 4,
+      }),
+    );
+
+    // Non-downbeats (e.g. beat 2 -> beat 9 and beat 5 -> beat 12) connect cleanly.
+    expect(
+      analysis.beats[2].neighbors.some((edge) => edge.dest.which === 9),
+    ).toBe(true);
+    expect(
+      analysis.beats[5].neighbors.some((edge) => edge.dest.which === 12),
+    ).toBe(true);
+
+    // Every similarity edge respects the 7-beat custom bar position.
+    for (const beat of analysis.beats) {
+      for (const edge of beat.allNeighbors) {
+        expect(edge.src.which % 7).toBe(edge.dest.which % 7);
+      }
+    }
+  });
+
+  it("invalidates cached neighbors when barAlignmentMode or custom meter changes", () => {
+    // All beats acoustically identical so edges depend purely on bar alignment.
+    const analysis = makeOddMeterAnalysis(new Array(21).fill(0), {
+      barLength: 4,
+    });
+
+    buildJumpGraph(
+      analysis,
+      defaultConfig({
+        maxBranches: 16,
+        currentThreshold: 20,
+        barAlignmentMode: "strict",
+      }),
+    );
+    expect(
+      analysis.beats[0].allNeighbors.every((edge) => edge.dest.which % 4 === 0),
+    ).toBe(true);
+
+    buildJumpGraph(
+      analysis,
+      defaultConfig({
+        maxBranches: 16,
+        currentThreshold: 20,
+        barAlignmentMode: "custom",
+        timeSignatureSimilarityNumerator: 7,
+        timeSignatureSimilarityDenominator: 4,
+      }),
+    );
+    expect(
+      analysis.beats[0].allNeighbors.every((edge) => edge.dest.which % 7 === 0),
+    ).toBe(true);
+    expect(
+      analysis.beats[0].allNeighbors.some((edge) => edge.dest.which === 7),
+    ).toBe(true);
+
+    // Changing custom signature from 7/4 to 5/4 on the same analysis invalidates cache.
+    buildJumpGraph(
+      analysis,
+      defaultConfig({
+        maxBranches: 16,
+        currentThreshold: 20,
+        barAlignmentMode: "custom",
+        timeSignatureSimilarityNumerator: 5,
+        timeSignatureSimilarityDenominator: 4,
+      }),
+    );
+    expect(
+      analysis.beats[0].allNeighbors.every((edge) => edge.dest.which % 5 === 0),
+    ).toBe(true);
+    expect(
+      analysis.beats[0].allNeighbors.some((edge) => edge.dest.which === 5),
+    ).toBe(true);
+
+    // Switching to context mode drops bar-modulo restrictions completely.
+    buildJumpGraph(
+      analysis,
+      defaultConfig({
+        maxBranches: 16,
+        currentThreshold: 20,
+        barAlignmentMode: "context",
+      }),
+    );
+    expect(
+      analysis.beats[0].allNeighbors.some((edge) => edge.dest.which === 1),
+    ).toBe(true);
   });
 });

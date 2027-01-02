@@ -50,11 +50,16 @@ import {
   type ExtrasApplyResult,
   type ExtrasFormValues,
 } from "./playback";
-import { isBpmBarDownbeat } from "./bpmBarTimeSignature";
+import {
+  isBpmBarDownbeat,
+  resolveBpmBarBeatTicks,
+} from "./bpmBarTimeSignature";
 import {
   pulseVizStats,
   resetLiveBpm,
+  resetLiveMeter,
   updateLiveBpmForBeat,
+  updateLiveMeterForBeat,
 } from "./playback/status-ui";
 import {
   advancePlaylistOnAutocanonizerEnded,
@@ -75,6 +80,7 @@ let lastCowbellBeatsPlayed = 0;
 export function resetPlaybackUiForTest(): void {
   lastCowbellBeatsPlayed = 0;
   resetLiveBpm(null);
+  resetLiveMeter(null);
 }
 
 function formatSignedDuration(seconds: number) {
@@ -331,16 +337,29 @@ export function initializePlayback(): void {
           cursorTimes.limeSeconds === undefined ? 0 : cursorTimes.limeSeconds,
       });
       pulseVizStats(index, beat);
-      context.metronomeOverlay.handleBeatEnter(
+      const canonBpmInput = buildBpmBarTimeSignatureInputFromStore();
+      updateLiveMeterForBeat(canonBpmInput, index, beat ?? null, null, 0);
+      const canonTicks = resolveBpmBarBeatTicks(
+        canonBpmInput,
         index,
-        beat ?? undefined,
-        isBpmBarDownbeat(
-          buildBpmBarTimeSignatureInputFromStore(),
-          index,
-          beat ?? null,
-          null,
-        ),
+        beat ?? null,
+        null,
+        1,
       );
+      if (typeof context.metronomeOverlay.handleBeatTicks === "function") {
+        context.metronomeOverlay.handleBeatTicks(canonTicks);
+      } else {
+        context.metronomeOverlay.handleBeatEnter(
+          index,
+          beat ?? undefined,
+          isBpmBarDownbeat(
+            canonBpmInput,
+            index,
+            beat ?? null,
+            null,
+          ),
+        );
+      }
       updateLiveBpmForBeat(beat, { beatIndex: index, playbackRate: 1 });
     });
 
@@ -352,16 +371,29 @@ export function initializePlayback(): void {
         songSyncTrackSeconds: snapshot.trackSeconds,
       });
       pulseVizStats(idx, snapshot.masterBeat);
-      context.metronomeOverlay.handleBeatEnter(
+      const syncBpmInput = buildBpmBarTimeSignatureInputFromStore();
+      updateLiveMeterForBeat(syncBpmInput, idx, snapshot.masterBeat ?? null, null, 0);
+      const syncTicks = resolveBpmBarBeatTicks(
+        syncBpmInput,
         idx,
-        snapshot.masterBeat ?? undefined,
-        isBpmBarDownbeat(
-          buildBpmBarTimeSignatureInputFromStore(),
-          idx,
-          snapshot.masterBeat ?? null,
-          null,
-        ),
+        snapshot.masterBeat ?? null,
+        null,
+        1,
       );
+      if (typeof context.metronomeOverlay.handleBeatTicks === "function") {
+        context.metronomeOverlay.handleBeatTicks(syncTicks);
+      } else {
+        context.metronomeOverlay.handleBeatEnter(
+          idx,
+          snapshot.masterBeat ?? undefined,
+          isBpmBarDownbeat(
+            syncBpmInput,
+            idx,
+            snapshot.masterBeat ?? null,
+            null,
+          ),
+        );
+      }
       updateLiveBpmForBeat(snapshot.masterBeat, {
         beatIndex: idx,
         playbackRate: 1,
@@ -462,21 +494,42 @@ export function initializePlayback(): void {
             playbackRate: context.player.getPlaybackRate?.(),
           });
           if (beat) {
+            const jukeboxBpmInput = buildBpmBarTimeSignatureInputFromStore();
+            updateLiveMeterForBeat(
+              jukeboxBpmInput,
+              engineState.currentBeatIndex,
+              beat,
+              vizBeats,
+              0,
+            );
             context.cowbellOverlay.handleBeatEnter(
               engineState.currentBeatIndex,
               beat,
               vizBeats?.[engineState.currentBeatIndex + 1],
             );
-            context.metronomeOverlay.handleBeatEnter(
+            const jukeboxTicks = resolveBpmBarBeatTicks(
+              jukeboxBpmInput,
               engineState.currentBeatIndex,
               beat,
-              isBpmBarDownbeat(
-                buildBpmBarTimeSignatureInputFromStore(),
+              vizBeats,
+              context.player.getPlaybackRate?.() ?? 1,
+            );
+            if (
+              typeof context.metronomeOverlay.handleBeatTicks === "function"
+            ) {
+              context.metronomeOverlay.handleBeatTicks(jukeboxTicks);
+            } else {
+              context.metronomeOverlay.handleBeatEnter(
                 engineState.currentBeatIndex,
                 beat,
-                vizBeats,
-              ),
-            );
+                isBpmBarDownbeat(
+                  jukeboxBpmInput,
+                  engineState.currentBeatIndex,
+                  beat,
+                  vizBeats,
+                ),
+              );
+            }
           }
         }
         const lastBeatIndex = useAppStore.getState().lastBeatIndex;

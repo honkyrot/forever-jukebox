@@ -25,6 +25,7 @@ import { isStoredCopy } from "@forever-jukebox/shared/audio/renderedTrackCache";
 import {
   isCustomAnchorEdge,
   type JukeboxEngine,
+  type MeterSection,
   type TrackAnalysis,
 } from "@forever-jukebox/shared";
 import type { CanonizerRenderPlan } from "@forever-jukebox/shared/autocanonizer/canonizerRenderPlan";
@@ -63,6 +64,9 @@ export function useAudioExport({
   metronomeVolumePct,
   metronomeBeatsPerBar,
   metronomeBeatOffset,
+  metronomeSubdivisionsPerBeat,
+  metronomeGrouping,
+  metronomeMeterSections,
   multiTrackEnabled = false,
   mixTrackGainsPct,
   postMixNormalizeVolumeEnabled = false,
@@ -88,6 +92,9 @@ export function useAudioExport({
   metronomeVolumePct?: number;
   metronomeBeatsPerBar?: number | null;
   metronomeBeatOffset?: number;
+  metronomeSubdivisionsPerBeat?: number;
+  metronomeGrouping?: readonly number[] | null;
+  metronomeMeterSections?: readonly MeterSection[] | null;
   multiTrackEnabled?: boolean;
   mixTrackGainsPct?: readonly number[];
   postMixNormalizeVolumeEnabled?: boolean;
@@ -368,6 +375,9 @@ export function useAudioExport({
         metronomeVolumePct,
         metronomeBeatsPerBar,
         metronomeBeatOffset,
+        metronomeSubdivisionsPerBeat,
+        metronomeGrouping,
+        metronomeMeterSections,
         sectionStartBeatIndices: engine.getSectionStartBeatIndices(),
         trackGains: multiTrackEnabled
           ? mixTrackGainsPct?.map((pct) => pct / 100)

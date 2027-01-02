@@ -49,6 +49,7 @@ import {
   resolveStoredBpmBarDenominator,
   resolveStoredBpmBarNumerator,
   resolveStoredTimeSignatureSimilarityRestrictForTrack,
+  resolveTrackMeterMapState,
 } from "../bpmBarTimeSignature";
 import { resolveTrackBaseTempoBpm } from "../liveBpm";
 import { getCurrentTrackId, useAppStore } from "../store";
@@ -67,6 +68,7 @@ import {
   closeInfo,
   closeTuning,
   resetLiveBpm,
+  resetLiveMeter,
   syncVolumeUI,
   updateListenTimeDisplay,
   updateTrackInfo,
@@ -74,9 +76,11 @@ import {
 } from "./status-ui";
 import { maybePrepareInstrumentalMode } from "./instrumental";
 import {
+  DEFAULT_BAR_ALIGNMENT_MODE,
   DEFAULT_TIME_SIGNATURE_BRANCH_MODE,
   DEFAULT_TIME_SIGNATURE_DENOMINATOR,
   DEFAULT_TIME_SIGNATURE_NUMERATOR,
+  normalizeBarAlignmentMode,
   type JukeboxConfig,
 } from "@forever-jukebox/shared";
 import {
@@ -99,6 +103,7 @@ import {
   resolveStoredLyricsOffsetForTrack,
 } from "../lyrics";
 import {
+  buildBpmBarTimeSignatureInputFromStore,
   clearCachedMultiTrackSources,
   syncMetronomeOverlayFromStore,
 } from "./multi-track-mix";
@@ -206,7 +211,12 @@ export function resetForNewTrack(
   useAppStore.setState({
     metronomeEnabled: false,
     metronomeDetectedBeatsPerBar: DEFAULT_BEATS_PER_BAR,
+    meterMapSections: [],
+    meterMapSource: "none",
+    meterMapCuratedEntry: null,
+    meterMapCuratedDisabled: false,
   });
+  resetLiveMeter(null);
   cancelInstrumentalRender();
   useAppStore.setState({
     audioModeRenderToken: useAppStore.getState().audioModeRenderToken + (1),
@@ -301,11 +311,13 @@ export function resetForNewTrack(
     timeSignatureSimilarityRestrict: false,
     timeSignatureSimilarityNumerator: DEFAULT_TIME_SIGNATURE_NUMERATOR,
     timeSignatureSimilarityDenominator: DEFAULT_TIME_SIGNATURE_DENOMINATOR,
+    barAlignmentMode: DEFAULT_BAR_ALIGNMENT_MODE,
   });
   useAppStore.setState({
     timeSignatureSimilarityRestrictEnabled: false,
     timeSignatureSimilarityNumerator: DEFAULT_TIME_SIGNATURE_NUMERATOR,
     timeSignatureSimilarityDenominator: DEFAULT_TIME_SIGNATURE_DENOMINATOR,
+    barAlignmentMode: DEFAULT_BAR_ALIGNMENT_MODE,
     timeSignatureTrackOffsets: [],
     bpmBarBeatOffset: 0,
     vizStatsPulseId: 0,
@@ -477,6 +489,11 @@ export function applyAnalysisResult(
   // The store holds the loading track's tuning; the URL may belong to another tab.
   const tuning = new URLSearchParams(useAppStore.getState().tuningParams ?? "");
   applyTuningParams(context, tuning);
+  useAppStore.setState({
+    barAlignmentMode: normalizeBarAlignmentMode(
+      engine.getConfig().barAlignmentMode,
+    ),
+  });
   const restoredConfigPatch: Partial<JukeboxConfig> = {};
   if (savedOffset !== 0) {
     restoredConfigPatch.timeSignatureTrackOffsets = restoredTrackOffsets;
@@ -536,6 +553,19 @@ export function applyAnalysisResult(
   const artist = track?.artist;
   useAppStore.setState({ trackTitle: typeof title === "string" ? title : null });
   useAppStore.setState({ trackArtist: typeof artist === "string" ? artist : null });
+  const resolvedMeterMap = resolveTrackMeterMapState({
+    trackId: songId,
+    title: typeof title === "string" ? title : null,
+    artist: typeof artist === "string" ? artist : null,
+  });
+  useAppStore.setState({
+    meterMapSections: resolvedMeterMap.sections,
+    meterMapSource: resolvedMeterMap.source,
+    meterMapCuratedEntry: resolvedMeterMap.curatedEntry,
+    meterMapCuratedDisabled: resolvedMeterMap.curatedDisabled,
+  });
+  syncMetronomeOverlayFromStore(context);
+  resetLiveMeter(buildBpmBarTimeSignatureInputFromStore());
   const resultVisualSubbeats = (
     response.result as {
       visual_subbeats?: { subdivisions?: unknown; items?: unknown };

@@ -1,17 +1,22 @@
+import type { MetronomeAccentTier } from "../engine/timeSignatureBranching";
 import type { QuantumBase } from "../engine/types";
 import { clampVolume } from "./volume";
 
 export const BASE_METRONOME_GAIN = 1;
 export const HI_TICK_GAIN = 1.0;
+export const MID_TICK_GAIN = 0.86;
 export const LO_TICK_GAIN = 0.72;
 export const HI_TICK_START_HZ = 1760;
 export const HI_TICK_END_HZ = 1500;
 export const HI_TICK_DURATION_SECONDS = 0.036;
+export const MID_TICK_START_HZ = 1440;
+export const MID_TICK_END_HZ = 1220;
+export const MID_TICK_DURATION_SECONDS = 0.033;
 export const LO_TICK_START_HZ = 1175;
 export const LO_TICK_END_HZ = 1000;
 export const LO_TICK_DURATION_SECONDS = 0.03;
 export const DEFAULT_BEATS_PER_BAR = 4;
-export const MAX_REASONABLE_BAR_BEATS = 12;
+export const MAX_REASONABLE_BAR_BEATS = 16;
 export const MAX_METRONOME_OVERRIDE_BEATS = 64;
 export const MIN_METRONOME_VOLUME_PCT = 0;
 export const MAX_METRONOME_VOLUME_PCT = 200;
@@ -36,7 +41,13 @@ export type MetronomeDownbeatOptions = {
 
 export type MetronomeTickBuffers = {
   hi: AudioBuffer;
+  mid: AudioBuffer;
   lo: AudioBuffer;
+};
+
+export type MetronomeScheduledTick = {
+  offsetSeconds: number;
+  accent: MetronomeAccentTier;
 };
 
 export type MetronomeOverlayOptions = {
@@ -271,8 +282,8 @@ export function synthesizeMetronomeTickBuffer(
 }
 
 /**
- * Generates both high (downbeat) and low (subsequent beat) metronome click
- * buffers on the provided audio context.
+ * Generates high (downbeat), mid (secondary additive group accent), and low
+ * (subsequent beat) metronome click buffers on the provided audio context.
  */
 export function createMetronomeTickBuffers(
   context: BaseAudioContext,
@@ -282,15 +293,20 @@ export function createMetronomeTickBuffers(
     endHz: HI_TICK_END_HZ,
     durationSeconds: HI_TICK_DURATION_SECONDS,
   });
+  const mid = synthesizeMetronomeTickBuffer(context, {
+    startHz: MID_TICK_START_HZ,
+    endHz: MID_TICK_END_HZ,
+    durationSeconds: MID_TICK_DURATION_SECONDS,
+  });
   const lo = synthesizeMetronomeTickBuffer(context, {
     startHz: LO_TICK_START_HZ,
     endHz: LO_TICK_END_HZ,
     durationSeconds: LO_TICK_DURATION_SECONDS,
   });
-  if (!hi || !lo) {
+  if (!hi || !mid || !lo) {
     return null;
   }
-  return { hi, lo };
+  return { hi, mid, lo };
 }
 
 /**
@@ -308,7 +324,7 @@ export class MetronomeOverlayService {
   private beatsPerBar = DEFAULT_BEATS_PER_BAR;
   private beatsPerBarOverride: number | null = null;
   private beatOffset = DEFAULT_METRONOME_BEAT_OFFSET;
-  private readonly activeSources = new Set<AudioBufferSourceNode>();
+  private readonly activeSources = new Map<AudioBufferSourceNode, number>();
 
   /**
    * Initializes the metronome master gain stage and connects it to the output.
@@ -410,13 +426,14 @@ export class MetronomeOverlayService {
   }
 
   /**
-   * Triggers a high tick on bar downbeats and a lower tick on other beats.
-   * When `downbeatOverride` is provided, it overrides the internal downbeat check.
+   * Triggers a 3-tier tick (high downbeat, mid group accent, or low regular beat).
+   * When `accentOverride` is a boolean or `MetronomeAccentTier`, it overrides the
+   * internal downbeat check.
    */
   handleBeatEnter(
     beatIndex: number,
     beat?: Pick<QuantumBase, "indexInParent" | "parent" | "localWhich">,
-    downbeatOverride?: boolean,
+    accentOverride?: boolean | MetronomeAccentTier,
   ): void {
     if (!this.enabled || this.disposed) {
       return;
@@ -426,35 +443,53 @@ export class MetronomeOverlayService {
       return;
     }
 
-    const downbeat =
-      typeof downbeatOverride === "boolean"
-        ? downbeatOverride
-        : isMetronomeDownbeat(beatIndex, beat, {
-            beatsPerBar: this.beatsPerBar,
-            beatsPerBarOverride: this.beatsPerBarOverride,
-            beatOffset: this.beatOffset,
-          });
-    const buffer = downbeat ? buffers.hi : buffers.lo;
-    const gainValue = downbeat ? HI_TICK_GAIN : LO_TICK_GAIN;
-    this.triggerTick(buffer, gainValue);
+    let accent: MetronomeAccentTier;
+    if (typeof accentOverride === "string") {
+      accent = accentOverride;
+    } else if (typeof accentOverride === "boolean") {
+      accent = accentOverride ? "downbeat" : "beat";
+    } else {
+      const downbeat = isMetronomeDownbeat(beatIndex, beat, {
+        beatsPerBar: this.beatsPerBar,
+        beatsPerBarOverride: this.beatsPerBarOverride,
+        beatOffset: this.beatOffset,
+      });
+      accent = downbeat ? "downbeat" : "beat";
+    }
+    this.cancelFutureScheduledHits();
+    this.triggerTickForAccent(buffers, accent, this.context.currentTime);
   }
 
   /**
-   * Stops and disconnects any currently playing metronome tick sources.
+   * Schedules one or more sample-accurate ticks across a single beat (e.g. two
+   * eighth-note ticks for /8 meters or four sixteenth-note ticks for /16 meters),
+   * cancelling any unstarted future ticks from an interrupted prior beat.
+   */
+  handleBeatTicks(ticks: ReadonlyArray<MetronomeScheduledTick>): void {
+    if (!this.enabled || this.disposed || ticks.length === 0) {
+      return;
+    }
+    const buffers = this.ensureBuffers();
+    if (!buffers) {
+      return;
+    }
+    this.cancelFutureScheduledHits();
+    const baseTime = this.context.currentTime;
+    for (const tick of ticks) {
+      const safeOffset =
+        Number.isFinite(tick.offsetSeconds) && tick.offsetSeconds > 0
+          ? tick.offsetSeconds
+          : 0;
+      this.triggerTickForAccent(buffers, tick.accent, baseTime + safeOffset);
+    }
+  }
+
+  /**
+   * Stops and disconnects any currently playing or future scheduled tick sources.
    */
   cancelScheduledHits(): void {
-    for (const source of this.activeSources) {
-      source.onended = null;
-      try {
-        source.stop(0);
-      } catch {
-        // Ignore sources that already completed before cancellation.
-      }
-      try {
-        source.disconnect();
-      } catch {
-        // Ignore disconnect errors on torn-down audio nodes.
-      }
+    for (const source of this.activeSources.keys()) {
+      this.stopAndDisconnectSource(source);
     }
     this.activeSources.clear();
   }
@@ -484,7 +519,55 @@ export class MetronomeOverlayService {
     return this.buffers;
   }
 
-  private triggerTick(buffer: AudioBuffer, gainValue: number): void {
+  /**
+   * Cancels only unstarted future subdivision ticks so an already-ringing beat
+   * click decays naturally while seeks or mid-beat jumps leave no orphan ticks.
+   */
+  private cancelFutureScheduledHits(): void {
+    const cutoff = this.context.currentTime + 0.004;
+    for (const [source, startTime] of this.activeSources.entries()) {
+      if (startTime > cutoff) {
+        this.stopAndDisconnectSource(source);
+        this.activeSources.delete(source);
+      }
+    }
+  }
+
+  private stopAndDisconnectSource(source: AudioBufferSourceNode): void {
+    source.onended = null;
+    try {
+      source.stop(0);
+    } catch {
+      // Ignore sources that already completed before cancellation.
+    }
+    try {
+      source.disconnect();
+    } catch {
+      // Ignore disconnect errors on torn-down audio nodes.
+    }
+  }
+
+  private triggerTickForAccent(
+    buffers: MetronomeTickBuffers,
+    accent: MetronomeAccentTier,
+    startTime: number,
+  ): void {
+    if (accent === "downbeat") {
+      this.triggerTick(buffers.hi, HI_TICK_GAIN, startTime);
+      return;
+    }
+    if (accent === "group") {
+      this.triggerTick(buffers.mid, MID_TICK_GAIN, startTime);
+      return;
+    }
+    this.triggerTick(buffers.lo, LO_TICK_GAIN, startTime);
+  }
+
+  private triggerTick(
+    buffer: AudioBuffer,
+    gainValue: number,
+    startTime: number,
+  ): void {
     const source = this.context.createBufferSource();
     const hitGain = this.context.createGain();
     source.buffer = buffer;
@@ -501,9 +584,9 @@ export class MetronomeOverlayService {
       }
     };
 
-    this.activeSources.add(source);
+    this.activeSources.set(source, startTime);
     try {
-      source.start(this.context.currentTime);
+      source.start(startTime);
     } catch {
       this.removeActiveSource(source);
     }

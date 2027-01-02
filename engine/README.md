@@ -40,4 +40,9 @@ python -m app.main /path/to/audio.m4a -o /path/to/output.json
 ## Notes
 
 - `ffmpeg` must be installed and available in `PATH` for audio decoding.
-- Beat/downbeat extraction is provided by `madmom-beats-lite` (installed from GitHub release wheels).
+- Beat/downbeat extraction defaults to **Beat This!** (ONNX Runtime, MIT License) paired with DBN tempo-consistent beat tracking and a shifting-meter Viterbi bar decoder (`3/4`, `4/4`, `5/4`, `7/4`), with automatic fallback to `madmom-beats-lite`.
+- Configure the tracker via `BEAT_TRACKER=auto|beat_this|madmom`, `BEAT_THIS_MODEL=final0|small0`, `BEAT_THIS_POSTPROCESSOR=dbn|minimal`, and `BEAT_THIS_MODEL_DIR`. Pre-download models locally with:
+
+```bash
+python scripts/install_beat_this_models.py --model final0
+```

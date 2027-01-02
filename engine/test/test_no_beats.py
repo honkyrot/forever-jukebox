@@ -46,7 +46,20 @@ class NoBeatsTests(unittest.TestCase):
         audio = np.zeros(100, dtype=np.float32)
 
         with patch.object(beats_module, "extract_beats_lite", return_value=EmptyBeatResult()):
-            self.assertEqual(beats_module.extract_beats(audio, 100), ([], [], []))
+            self.assertEqual(
+                beats_module.extract_beats(audio, 100, tracker="madmom"),
+                ([], [], []),
+            )
+
+        with patch.object(
+            beats_module,
+            "extract_beats_beat_this",
+            return_value=([], [], []),
+        ):
+            self.assertEqual(
+                beats_module.extract_beats(audio, 100, tracker="beat_this"),
+                ([], [], []),
+            )
 
     def test_analyze_audio_raises_specific_error_when_no_beats_are_detected(self) -> None:
         audio = np.zeros(100, dtype=np.float32)

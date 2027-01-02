@@ -543,4 +543,131 @@ describe("VizContainer", () => {
     ).toBe(true);
     expect(h.jukebox.resizeActive).toHaveBeenCalled();
   });
+
+  it("renders accent-grouped 7/8 BPM bar segments, boundary ticks, and scheduled eighth-note pulses", () => {
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        useAppStore.setState({
+          bpmBarEnabled: true,
+          bpmBarStyle: "pulse",
+          bpmBarTimeSignatureMode: "custom",
+          bpmBarNumerator: 7,
+          bpmBarDenominator: 8,
+          bpmBarGrouping: "",
+          bpmBarBeatOffset: 0,
+          vizStatsPulseId: 1,
+          vizStatsPulseBeatIndex: 0,
+          vizStatsPulseBeat: { which: 0, start: 0, duration: 0.5 },
+        });
+      });
+
+      render(<VizContainer />);
+      const bar = document.getElementById("bpm-bar-segments");
+      expect(bar?.classList.contains("has-groups")).toBe(true);
+
+      const groups = document.querySelectorAll("#bpm-bar-segments .bpm-bar-group");
+      expect(groups).toHaveLength(3);
+      expect((groups[0] as HTMLElement).style.flex).toContain("2");
+      expect((groups[1] as HTMLElement).style.flex).toContain("2");
+      expect((groups[2] as HTMLElement).style.flex).toContain("3");
+
+      const segments = document.querySelectorAll(
+        "#bpm-bar-segments .bpm-bar-segment",
+      );
+      expect(segments).toHaveLength(7);
+      expect(segments[0].classList.contains("is-downbeat")).toBe(true);
+      expect(segments[2].classList.contains("is-group-accent")).toBe(true);
+      expect(segments[4].classList.contains("is-group-accent")).toBe(true);
+      expect(segments[0].classList.contains("is-pulsing")).toBe(true);
+      expect(segments[1].classList.contains("is-pulsing")).toBe(false);
+
+      // Advancing 250ms fires the scheduled second eighth-note pulse on segment 2.
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(segments[1].classList.contains("is-pulsing")).toBe(true);
+
+      // Smooth mode marks group boundaries (ticks 2 and 4) with is-group-boundary.
+      act(() => {
+        useAppStore.setState({ bpmBarStyle: "smooth" });
+      });
+      const ticks = document.querySelectorAll(
+        "#bpm-bar-smooth-ticks .bpm-bar-smooth-tick",
+      );
+      expect(ticks).toHaveLength(6);
+      expect(ticks[1].classList.contains("is-group-boundary")).toBe(true);
+      expect(ticks[3].classList.contains("is-group-boundary")).toBe(true);
+      expect(ticks[0].classList.contains("is-group-boundary")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("morphs BPM bar segments mid-song across meter sections and shows the HUD meter shift badge", () => {
+    const beats = Array.from({ length: 160 }, (_, idx) => ({
+      which: idx,
+      localWhich: idx,
+      start: idx * 0.5,
+      duration: 0.5,
+      prev: null,
+      next: null,
+      overlappingSegments: [],
+      neighbors: [],
+      allNeighbors: [],
+    }));
+    act(() => {
+      useAppStore.setState({
+        bpmBarEnabled: true,
+        bpmBarStyle: "pulse",
+        bpmBarTimeSignatureMode: "auto",
+        vizData: {
+          beats,
+          beatVisits: beats.map(() => 0),
+          beatColors: beats.map(() => "#4ac7ff"),
+          edges: [],
+          lastBranchPoint: -1,
+          anchorEdgeId: null,
+          userAnchorEdgeId: null,
+          putBackAnchorEdgeId: null,
+        },
+        meterMapSections: [
+          { startTimeSec: 0, numerator: 9, denominator: 8, grouping: [2, 3, 4], label: "Intro" },
+          { startTimeSec: 67, numerator: 5, denominator: 8, grouping: [2, 3], label: "Bridge" },
+        ],
+        liveMeterText: "9/8",
+        liveMeterGroupingText: "2+3+4",
+        liveMeterSectionLabel: "Intro",
+        liveMeterChanged: false,
+        vizStatsPulseId: 1,
+        vizStatsPulseBeatIndex: 0,
+        vizStatsPulseBeat: beats[0],
+      });
+    });
+
+    render(<VizContainer />);
+    expect(document.querySelectorAll("#bpm-bar-segments .bpm-bar-segment")).toHaveLength(9);
+    const meterBadge = document.getElementById("viz-meter");
+    expect(meterBadge?.classList.contains("is-hidden")).toBe(false);
+    expect(document.getElementById("viz-meter-value")?.textContent).toBe("9/8");
+    expect(meterBadge?.classList.contains("is-meter-changed")).toBe(false);
+
+    // Jumping into beat 134 (67s) morphs the bar from 9 segments (2+3+4) to 5 segments (2+3).
+    act(() => {
+      useAppStore.setState({
+        vizStatsPulseId: 2,
+        vizStatsPulseBeatIndex: 134,
+        vizStatsPulseBeat: beats[134],
+        liveMeterText: "5/8",
+        liveMeterGroupingText: "2+3",
+        liveMeterSectionLabel: "Bridge",
+        liveMeterChanged: true,
+      });
+    });
+    expect(document.querySelectorAll("#bpm-bar-segments .bpm-bar-segment")).toHaveLength(5);
+    expect(document.querySelectorAll("#bpm-bar-segments .bpm-bar-group")).toHaveLength(2);
+    expect(document.getElementById("viz-meter-value")?.textContent).toBe("5/8");
+    expect(meterBadge?.classList.contains("is-meter-changed")).toBe(true);
+    expect(meterBadge?.title).toContain("Bridge");
+  });
 });

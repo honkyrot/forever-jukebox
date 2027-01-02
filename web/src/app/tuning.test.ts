@@ -604,6 +604,20 @@ describe("canonical tuning params", () => {
 		expect(canon("thresh=0")).toBeNull();
 		expect(canon("am=off")).toBeNull();
 		expect(canon("sq=1")).toBeNull();
+		expect(canon("ba=strict")).toBeNull();
+		expect(canon("ba=unknown")).toBeNull();
+	});
+
+	it("round-trips non-default barAlignmentMode values via ba param", () => {
+		expect(canon("ba=context")).toBe("ba=context");
+		expect(canon("ba=custom")).toBe("ba=custom");
+		expect(canon("thresh=40&ba=context")).toBe("ba=context&thresh=40");
+
+		const context = createContext();
+		applyTuningParamsToEngine(context, new URLSearchParams("ba=context"));
+		expect(context.engine.getConfig().barAlignmentMode).toBe("context");
+		expect(useAppStore.getState().barAlignmentMode).toBe("context");
+		expect(getTuningParamsFromEngine(context).get("ba")).toBe("context");
 	});
 
 	it("drops a default audio intensity", () => {

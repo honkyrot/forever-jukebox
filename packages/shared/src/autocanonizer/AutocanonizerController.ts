@@ -4,6 +4,7 @@ import type {
   TrackAnalysis,
   VisualSubbeats,
 } from "../engine/types";
+import type { WaveformMeterGridConfig } from "../engine/meterMap";
 import type { VisualPreferences } from "../viz/JukeboxViz";
 import { normalizeAnalysis } from "../engine/analysis";
 import { AutocanonizerViz, type CanonizerBeat } from "./AutocanonizerViz";
@@ -1509,6 +1510,14 @@ export class AutocanonizerController {
    */
   setVisualPreferences(prefs: Partial<VisualPreferences>): void {
     this.viz.setVisualPreferences?.(prefs);
+  }
+
+  /**
+   * Forwards the active BPM bar / meter-map beatgrid configuration to
+   * Autocanonizer Waveform strips.
+   */
+  setMeterGrid(config: WaveformMeterGridConfig | null): void {
+    this.viz.setMeterGrid?.(config);
   }
 
   /**

@@ -1,3 +1,4 @@
+import type { WaveformMeterGridConfig } from "../engine/meterMap";
 import type { Edge, PredictedJump } from "../engine/types";
 import {
   JukeboxViz,
@@ -48,6 +49,13 @@ export class JukeboxController {
    */
   setAudioBuffer(buffer: AudioBuffer | null) {
     this.viz.setAudioBuffer(buffer);
+  }
+
+  /**
+   * Forwards the active BPM bar / meter-map beatgrid configuration to Waveform.
+   */
+  setMeterGrid(config: WaveformMeterGridConfig | null) {
+    this.viz.setMeterGrid(config);
   }
 
   setAnchorHighlightEnabled(enabled: boolean) {

@@ -43,6 +43,42 @@ function syncBpmDom(
 }
 
 /**
+ * Synchronizes the live meter badge (e.g. "7/8", "9/8") and transient shift
+ * flash directly onto DOM nodes without triggering a React render.
+ */
+function syncMeterDom(
+  dividerEl: HTMLSpanElement | null,
+  groupEl: HTMLSpanElement | null,
+  valueEl: HTMLSpanElement | null,
+  meterText: string | null,
+  groupingText: string,
+  sectionLabel: string | null,
+  meterChanged: boolean,
+  hideMeter: boolean,
+) {
+  const visible = !hideMeter && Boolean(meterText);
+  if (dividerEl) {
+    dividerEl.classList.toggle("is-hidden", !visible);
+  }
+  if (groupEl) {
+    groupEl.classList.toggle("is-hidden", !visible);
+    groupEl.classList.toggle("is-meter-changed", visible && meterChanged);
+    if (visible && meterText) {
+      const details = [
+        sectionLabel,
+        groupingText ? `${meterText} (${groupingText})` : meterText,
+      ].filter(Boolean);
+      groupEl.title = details.join(" · ");
+    } else if (groupEl.title) {
+      groupEl.removeAttribute("title");
+    }
+  }
+  if (valueEl) {
+    valueEl.textContent = visible && meterText ? meterText : "";
+  }
+}
+
+/**
  * Writes an optional Autocanonizer voice readout directly to its DOM node:
  * dimmed "×" with tooltip when the voice never appears in the active canon,
  * "—" when temporarily silent on the current beat, or the formatted timestamp.
@@ -122,6 +158,9 @@ export function VizInfo() {
   const bpmGroupRef = useRef<HTMLSpanElement | null>(null);
   const bpmValueRef = useRef<HTMLSpanElement | null>(null);
   const bpmArrowRef = useRef<HTMLSpanElement | null>(null);
+  const meterDividerRef = useRef<HTMLSpanElement | null>(null);
+  const meterGroupRef = useRef<HTMLSpanElement | null>(null);
+  const meterValueRef = useRef<HTMLSpanElement | null>(null);
   const jukeboxCursorTimeRef = useRef<HTMLSpanElement | null>(null);
   const mainCursorTimeRef = useRef<HTMLSpanElement | null>(null);
   const otherCursorTimeRef = useRef<HTMLSpanElement | null>(null);
@@ -172,6 +211,16 @@ export function VizInfo() {
       bpmArrowRef.current,
       seed.bpmText,
       seed.bpmTrend,
+    );
+    syncMeterDom(
+      meterDividerRef.current,
+      meterGroupRef.current,
+      meterValueRef.current,
+      seed.liveMeterText,
+      seed.liveMeterGroupingText,
+      seed.liveMeterSectionLabel,
+      seed.liveMeterChanged,
+      hideBpm,
     );
     if (jukeboxCursorTimeRef.current) {
       jukeboxCursorTimeRef.current.textContent = formatCursorTime(
@@ -266,6 +315,23 @@ export function VizInfo() {
           bpmArrowRef.current,
           state.bpmText,
           state.bpmTrend,
+        );
+      }
+      if (
+        state.liveMeterText !== prev.liveMeterText ||
+        state.liveMeterGroupingText !== prev.liveMeterGroupingText ||
+        state.liveMeterSectionLabel !== prev.liveMeterSectionLabel ||
+        state.liveMeterChanged !== prev.liveMeterChanged
+      ) {
+        syncMeterDom(
+          meterDividerRef.current,
+          meterGroupRef.current,
+          meterValueRef.current,
+          state.liveMeterText,
+          state.liveMeterGroupingText,
+          state.liveMeterSectionLabel,
+          state.liveMeterChanged,
+          hideBpm,
         );
       }
       if (
@@ -679,6 +745,20 @@ export function VizInfo() {
               ref={bpmArrowRef}
               aria-hidden="true"
             ></span>
+          </span>
+          <span
+            id="viz-meter-divider"
+            className="viz-divider is-hidden"
+            ref={meterDividerRef}
+          >
+            ·
+          </span>
+          <span
+            id="viz-meter"
+            className="viz-meter is-hidden"
+            ref={meterGroupRef}
+          >
+            <span id="viz-meter-value" ref={meterValueRef}></span>
           </span>
         </span>
         <span

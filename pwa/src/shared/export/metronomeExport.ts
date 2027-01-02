@@ -1,7 +1,11 @@
 import type { AnalysisOutput } from "@/shared/analysis-schema/schema";
 import {
+  buildGroupStartIndices,
   clampTimeSignatureTrackOffset,
   normalizeAnalysis,
+  resolveMeterAtBeat,
+  resolveTimeSignatureAccentTier,
+  type MeterSection,
 } from "@forever-jukebox/shared";
 import {
   BASE_METRONOME_GAIN,
@@ -9,6 +13,7 @@ import {
   DEFAULT_METRONOME_VOLUME_PCT,
   HI_TICK_GAIN,
   LO_TICK_GAIN,
+  MID_TICK_GAIN,
   clampMetronomeVolumePct,
   createMetronomeTickBuffers,
   detectTrackBeatsPerBar,
@@ -25,11 +30,22 @@ export type PlanMetronomeExportEventsOptions = {
   metronomeVolumePct?: number;
   metronomeBeatsPerBar?: number | null;
   metronomeBeatOffset?: number;
+  metronomeSubdivisionsPerBeat?: number;
+  metronomeGrouping?: readonly number[] | null;
+  metronomeMeterSections?: readonly MeterSection[] | null;
 };
 
 /**
- * Plans centered hi/lo metronome click render events across all scheduled
- * jukebox export segments using the track's normalized bar structure.
+ * Computes a non-negative remainder modulo `modulus`.
+ */
+function positiveMod(value: number, modulus: number): number {
+  return ((value % modulus) + modulus) % modulus;
+}
+
+/**
+ * Plans centered 3-tier (hi/mid/lo) metronome click render events across all
+ * scheduled jukebox export segments, supporting /8 and /16 subdivision stepping
+ * and additive accent groupings when configured.
  */
 export function planMetronomeExportEvents(
   options: PlanMetronomeExportEventsOptions,
@@ -50,6 +66,13 @@ export function planMetronomeExportEvents(
   const beatOffset = clampTimeSignatureTrackOffset(
     options.metronomeBeatOffset ?? DEFAULT_METRONOME_BEAT_OFFSET,
   );
+  const subdivisionsPerBeat =
+    typeof options.metronomeSubdivisionsPerBeat === "number" &&
+    Number.isInteger(options.metronomeSubdivisionsPerBeat) &&
+    options.metronomeSubdivisionsPerBeat > 1
+      ? options.metronomeSubdivisionsPerBeat
+      : 1;
+  const groupStartIndices = buildGroupStartIndices(options.metronomeGrouping);
   const metronomeGainScale =
     clampMetronomeVolumePct(
       options.metronomeVolumePct ?? DEFAULT_METRONOME_VOLUME_PCT,
@@ -59,6 +82,113 @@ export function planMetronomeExportEvents(
 
   for (const segment of options.segments) {
     const beat = normalized.beats[segment.beatIndex];
+    const localIndex =
+      typeof beat?.localWhich === "number" && Number.isInteger(beat.localWhich)
+        ? beat.localWhich
+        : segment.beatIndex;
+    const cycle = beatsPerBarOverride ?? beatsPerBar;
+
+    // Follow dynamic per-section meter timelines when provided and active on this beat.
+    if (options.metronomeMeterSections && options.metronomeMeterSections.length > 0 && beat) {
+      const firstMeter = resolveMeterAtBeat(
+        options.metronomeMeterSections,
+        segment.beatIndex,
+        beat,
+        normalized.beats,
+        beatOffset,
+        0,
+      );
+      if (firstMeter) {
+        const subs = firstMeter.sectionSubdivisionsPerBeat;
+        const segDur = Math.max(0, segment.duration);
+        const tatumChildren =
+          beat.children && beat.children.length === subs ? beat.children : null;
+        for (let sub = 0; sub < subs; sub += 1) {
+          const resolved =
+            sub === 0
+              ? firstMeter
+              : resolveMeterAtBeat(
+                  options.metronomeMeterSections,
+                  segment.beatIndex,
+                  beat,
+                  normalized.beats,
+                  beatOffset,
+                  sub,
+                );
+          if (!resolved || !resolved.firesTick) {
+            continue;
+          }
+          let subOffset = (segDur * sub) / subs;
+          if (tatumChildren && beat.duration > 0) {
+            const rawDelta = tatumChildren[sub].start - beat.start;
+            if (rawDelta >= 0 && rawDelta < beat.duration) {
+              subOffset = (rawDelta / beat.duration) * segDur;
+            }
+          }
+          const buffer =
+            resolved.accentTier === "downbeat"
+              ? buffers.hi
+              : resolved.accentTier === "group"
+                ? buffers.mid
+                : buffers.lo;
+          const tickGain =
+            resolved.accentTier === "downbeat"
+              ? HI_TICK_GAIN
+              : resolved.accentTier === "group"
+                ? MID_TICK_GAIN
+                : LO_TICK_GAIN;
+          events.push({
+            outputStart: segment.outputStart + subOffset,
+            buffer,
+            gain: tickGain * BASE_METRONOME_GAIN * volume * metronomeGainScale,
+            pan: 0,
+          });
+        }
+        continue;
+      }
+    }
+
+    if (subdivisionsPerBeat > 1 || groupStartIndices.size > 0) {
+      const segDur = Math.max(0, segment.duration);
+      const tatumChildren =
+        beat?.children && beat.children.length === subdivisionsPerBeat
+          ? beat.children
+          : null;
+      for (let sub = 0; sub < subdivisionsPerBeat; sub += 1) {
+        let subOffset = (segDur * sub) / subdivisionsPerBeat;
+        if (tatumChildren && beat && beat.duration > 0) {
+          const rawDelta = tatumChildren[sub].start - beat.start;
+          if (rawDelta >= 0 && rawDelta < beat.duration) {
+            subOffset = (rawDelta / beat.duration) * segDur;
+          }
+        }
+        const pos = positiveMod(
+          (localIndex - beatOffset) * subdivisionsPerBeat + sub,
+          Math.max(1, cycle),
+        );
+        const accent = resolveTimeSignatureAccentTier(pos, groupStartIndices);
+        const buffer =
+          accent === "downbeat"
+            ? buffers.hi
+            : accent === "group"
+              ? buffers.mid
+              : buffers.lo;
+        const tickGain =
+          accent === "downbeat"
+            ? HI_TICK_GAIN
+            : accent === "group"
+              ? MID_TICK_GAIN
+              : LO_TICK_GAIN;
+        events.push({
+          outputStart: segment.outputStart + subOffset,
+          buffer,
+          gain: tickGain * BASE_METRONOME_GAIN * volume * metronomeGainScale,
+          pan: 0,
+        });
+      }
+      continue;
+    }
+
     const downbeat = isMetronomeDownbeat(segment.beatIndex, beat, {
       beatsPerBar,
       beatsPerBarOverride,

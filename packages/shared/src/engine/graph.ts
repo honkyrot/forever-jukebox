@@ -5,9 +5,11 @@ import {
   clampTimeSignatureTrackOffset,
   DEFAULT_TIME_SIGNATURE_BRANCH_MODE,
   normalizeTimeSignatureBranchMode,
+  resolveTimeSignatureBeatPosition,
   resolveTimeSignatureBranchStepBeats,
 } from "./timeSignatureBranching";
 import {
+  BarAlignmentMode,
   Edge,
   JukeboxConfig,
   JukeboxGraphState,
@@ -25,6 +27,27 @@ const DURATION_WEIGHT = 100;
 const CONFIDENCE_WEIGHT = 1;
 
 export const DEFAULT_MIN_LONG_BRANCH_PERCENT = 20;
+export const DEFAULT_BAR_ALIGNMENT_MODE: BarAlignmentMode = "strict";
+
+// Asymmetric diagonal phrase-context window: weighted slightly forward so what
+// plays immediately after a jump dominates perceived smoothness, while -1
+// guards harmonic entry into the jump point.
+export const CONTEXT_WINDOW_OFFSETS = [-1, 0, 1, 2] as const;
+export const CONTEXT_WINDOW_WEIGHTS = [0.2, 0.35, 0.25, 0.2] as const;
+const CONTEXT_DURATION_MISMATCH_TOLERANCE = 0.2;
+const CONTEXT_DURATION_MISMATCH_SCALE = 100;
+const CONTEXT_DURATION_MISMATCH_MAX_PENALTY = 40;
+const CONTEXT_MATRIX_MAX_BEATS = 2000;
+
+/**
+ * Normalizes a bar alignment mode string, defaulting unknown values to "strict".
+ */
+export function normalizeBarAlignmentMode(mode?: string): BarAlignmentMode {
+  if (mode === "custom" || mode === "context") {
+    return mode;
+  }
+  return DEFAULT_BAR_ALIGNMENT_MODE;
+}
 
 // Floor and ceiling for a threshold a user or a stored param can pin. The floor
 // is unrelated to the sweep floor of 10 in computeDefaultThreshold: a computed
@@ -186,6 +209,140 @@ export function beatPairDistance(
   return sum / q1.overlappingSegments.length + pdistance;
 }
 
+/**
+ * Penalizes large same-track beat-duration mismatches in phrase-context mode so
+ * short additive subdivisions do not jump onto longer dotted beats.
+ */
+function sameTrackBeatDurationPenalty(q1: QuantumBase, q2: QuantumBase): number {
+  if (isCrossTrackPair(q1, q2)) {
+    return 0;
+  }
+  if (q1.duration <= 0 || q2.duration <= 0) {
+    return 0;
+  }
+  const maxDuration = Math.max(q1.duration, q2.duration);
+  const ratioDelta = Math.abs(q1.duration - q2.duration) / maxDuration;
+  if (ratioDelta <= CONTEXT_DURATION_MISMATCH_TOLERANCE) {
+    return 0;
+  }
+  return Math.min(
+    CONTEXT_DURATION_MISMATCH_MAX_PENALTY,
+    (ratioDelta - CONTEXT_DURATION_MISMATCH_TOLERANCE) *
+      CONTEXT_DURATION_MISMATCH_SCALE,
+  );
+}
+
+/**
+ * Creates a lazily cached bar-agnostic beat distance lookup for phrase-context
+ * diagonal scoring so overlapping window queries avoid redundant work.
+ */
+function createRawDistanceLookup(
+  quanta: readonly QuantumBase[],
+): (i: number, j: number) => number {
+  const n = quanta.length;
+  if (n > CONTEXT_MATRIX_MAX_BEATS) {
+    return (i: number, j: number) =>
+      beatPairDistance(quanta[i], quanta[j], true);
+  }
+  // Sentinel -1 marks uncomputed entries; valid distances are always >= 0 or Infinity.
+  const cache = new Float64Array(n * n).fill(-1);
+  return (i: number, j: number): number => {
+    const idx = i * n + j;
+    const cached = cache[idx];
+    if (cached !== -1) {
+      return cached;
+    }
+    const dist = beatPairDistance(quanta[i], quanta[j], true);
+    cache[idx] = dist;
+    return dist;
+  };
+}
+
+/**
+ * Computes bar-agnostic similarity between two beats using a weighted diagonal
+ * window of surrounding beats so odd, shifting, or polyrhythmic meters align by
+ * musical phrase context without relying on analyzed bar positions.
+ */
+export function contextBeatPairDistance(
+  quanta: readonly QuantumBase[],
+  indexA: number,
+  indexB: number,
+  rawDistanceAt?: (i: number, j: number) => number,
+): number {
+  const n = quanta.length;
+  if (
+    indexA < 0 ||
+    indexA >= n ||
+    indexB < 0 ||
+    indexB >= n ||
+    indexA === indexB
+  ) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const qA = quanta[indexA];
+  const qB = quanta[indexB];
+  if (qA.overlappingSegments.length === 0) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const lookup =
+    rawDistanceAt ??
+    ((i: number, j: number) => beatPairDistance(quanta[i], quanta[j], true));
+  const centerDist = lookup(indexA, indexB);
+  if (!Number.isFinite(centerDist)) {
+    return Number.POSITIVE_INFINITY;
+  }
+
+  let weightedSum = 0;
+  let weightTotal = 0;
+  for (let w = 0; w < CONTEXT_WINDOW_OFFSETS.length; w += 1) {
+    const offset = CONTEXT_WINDOW_OFFSETS[w];
+    const ii = indexA + offset;
+    const jj = indexB + offset;
+    if (ii < 0 || ii >= n || jj < 0 || jj >= n) {
+      continue;
+    }
+    const qi = quanta[ii];
+    const qj = quanta[jj];
+    // Keep phrase context strictly inside each endpoint's own track slice.
+    if (qi.trackIndex !== qA.trackIndex || qj.trackIndex !== qB.trackIndex) {
+      continue;
+    }
+    const baseDist = offset === 0 ? centerDist : lookup(ii, jj);
+    if (!Number.isFinite(baseDist)) {
+      continue;
+    }
+    const weight = CONTEXT_WINDOW_WEIGHTS[w];
+    weightedSum += weight * (baseDist + sameTrackBeatDurationPenalty(qi, qj));
+    weightTotal += weight;
+  }
+
+  return weightTotal > 0 ? weightedSum / weightTotal : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * Precomputes each beat's 0-based position within a custom time-signature bar
+ * so every beat in an odd meter (e.g. beats 1..7 of 7/4) can branch to its
+ * matching bar position without restricting branches to downbeats only.
+ */
+function buildCustomBarPositions(
+  quanta: readonly QuantumBase[],
+  numerator?: number,
+  denominator?: number,
+  trackOffsets?: readonly number[],
+  useCoverSync = false,
+): Int32Array {
+  const positions = new Int32Array(quanta.length);
+  for (let i = 0; i < quanta.length; i += 1) {
+    positions[i] = resolveTimeSignatureBeatPosition(quanta, quanta[i], {
+      numerator,
+      denominator,
+      trackOffsets,
+      useCoverSync,
+    });
+  }
+  return positions;
+}
+
 export type BeatPairMatch = {
   distance: number;
   // Branch-stats scale: 100 at distance 0, 0 at MAX_THRESHOLD or beyond.
@@ -230,6 +387,9 @@ function calculateNearestNeighborsForQuantum(
   isMultiTrack = false,
   sameTrackOnly = false,
   allowedBeatIndices?: ReadonlySet<number>,
+  barAlignmentMode: BarAlignmentMode = DEFAULT_BAR_ALIGNMENT_MODE,
+  customBarPositions?: Int32Array,
+  rawDistanceAt?: (i: number, j: number) => number,
 ) {
   if (
     q1.overlappingSegments.length === 0 ||
@@ -265,7 +425,28 @@ function calculateNearestNeighborsForQuantum(
     if (sameTrackOnly && isCrossTrack) {
       continue;
     }
-    const totalDistance = beatPairDistance(q1, q2, ignoreBarPositionPenalty);
+    let totalDistance: number;
+    if (barAlignmentMode === "context") {
+      totalDistance = contextBeatPairDistance(
+        quanta,
+        q1.which,
+        q2.which,
+        rawDistanceAt,
+      );
+    } else if (
+      !ignoreBarPositionPenalty &&
+      barAlignmentMode === "custom" &&
+      customBarPositions
+    ) {
+      const barPenalty =
+        customBarPositions[q1.which] === customBarPositions[q2.which] ? 0 : 100;
+      if (barPenalty >= maxThreshold) {
+        continue;
+      }
+      totalDistance = beatPairDistance(q1, q2, true) + barPenalty;
+    } else {
+      totalDistance = beatPairDistance(q1, q2, ignoreBarPositionPenalty);
+    }
     if (totalDistance < maxThreshold) {
       const edge: Edge = {
         id: -1,
@@ -317,6 +498,8 @@ const cachedNeighborParams = new WeakMap<
     timeSignatureSimilarityRestrict: boolean;
     timeSignatureSimilarityStepBeats: number;
     timeSignatureOffsetsKey: string;
+    barAlignmentMode: BarAlignmentMode;
+    customBarStepBeats: number;
     eligibleBeatCount?: number;
   }
 >();
@@ -337,6 +520,7 @@ function precalculateNearestNeighbors(
   timeSignatureSimilarityRestrict = false,
   timeSignatureSimilarityNumerator?: number,
   timeSignatureSimilarityDenominator?: number,
+  barAlignmentMode: BarAlignmentMode = DEFAULT_BAR_ALIGNMENT_MODE,
 ): number | undefined {
   if (quanta.length === 0) {
     return undefined;
@@ -344,6 +528,7 @@ function precalculateNearestNeighbors(
   const normalizedMode = normalizeTimeSignatureBranchMode(
     timeSignatureBranchMode,
   );
+  const normalizedBarAlignmentMode = normalizeBarAlignmentMode(barAlignmentMode);
   const timeSignatureStepBeats = timeSignatureBranching
     ? resolveTimeSignatureBranchStepBeats(
         timeSignatureNumerator,
@@ -356,8 +541,17 @@ function precalculateNearestNeighbors(
         timeSignatureSimilarityDenominator,
       )
     : 0;
+  const customBarStepBeats =
+    normalizedBarAlignmentMode === "custom"
+      ? resolveTimeSignatureBranchStepBeats(
+          timeSignatureSimilarityNumerator,
+          timeSignatureSimilarityDenominator,
+        )
+      : 0;
   const timeSignatureOffsetsKey =
-    timeSignatureBranching || timeSignatureSimilarityRestrict
+    timeSignatureBranching ||
+    timeSignatureSimilarityRestrict ||
+    normalizedBarAlignmentMode === "custom"
       ? (timeSignatureTrackOffsets ?? [])
           .map((offset) => clampTimeSignatureTrackOffset(offset))
           .join(",")
@@ -378,7 +572,9 @@ function precalculateNearestNeighbors(
     cached.timeSignatureSimilarityRestrict === timeSignatureSimilarityRestrict &&
     cached.timeSignatureSimilarityStepBeats ===
       timeSignatureSimilarityStepBeats &&
-    cached.timeSignatureOffsetsKey === timeSignatureOffsetsKey;
+    cached.timeSignatureOffsetsKey === timeSignatureOffsetsKey &&
+    cached.barAlignmentMode === normalizedBarAlignmentMode &&
+    cached.customBarStepBeats === customBarStepBeats;
   const canReuseCached =
     paramsMatch || (!cached && quanta[0].allNeighbors.length > 0);
   if (canReuseCached) {
@@ -392,6 +588,20 @@ function precalculateNearestNeighbors(
   }
   allEdges.length = 0;
   let eligibleBeatCount: number | undefined;
+  const rawDistanceAt =
+    normalizedBarAlignmentMode === "context"
+      ? createRawDistanceLookup(quanta)
+      : undefined;
+  const customBarPositions =
+    normalizedBarAlignmentMode === "custom" && !timeSignatureSimilarityRestrict
+      ? buildCustomBarPositions(
+          quanta,
+          timeSignatureSimilarityNumerator,
+          timeSignatureSimilarityDenominator,
+          timeSignatureTrackOffsets,
+          isMultiTrack && coverSync,
+        )
+      : undefined;
   if (
     isMultiTrack &&
     timeSignatureBranching &&
@@ -419,6 +629,10 @@ function precalculateNearestNeighbors(
           false,
           true,
           true,
+          undefined,
+          normalizedBarAlignmentMode,
+          customBarPositions,
+          rawDistanceAt,
         );
       }
       const edges = timeSigEdgesByBeat.get(q.which) ?? [];
@@ -459,6 +673,9 @@ function precalculateNearestNeighbors(
             true,
             true,
             allowedBeatIndices,
+            normalizedBarAlignmentMode,
+            customBarPositions,
+            rawDistanceAt,
           );
         }
         if (allowedBeatIndices && !allowedBeatIndices.has(q.which)) {
@@ -486,6 +703,9 @@ function precalculateNearestNeighbors(
           isMultiTrack,
           false,
           allowedBeatIndices,
+          normalizedBarAlignmentMode,
+          customBarPositions,
+          rawDistanceAt,
         );
       }
     }
@@ -534,6 +754,8 @@ function precalculateNearestNeighbors(
     timeSignatureSimilarityRestrict,
     timeSignatureSimilarityStepBeats,
     timeSignatureOffsetsKey,
+    barAlignmentMode: normalizedBarAlignmentMode,
+    customBarStepBeats,
     eligibleBeatCount,
   });
   return eligibleBeatCount;
@@ -1569,6 +1791,7 @@ export function buildJumpGraph(
     Boolean(config.timeSignatureSimilarityRestrict),
     config.timeSignatureSimilarityNumerator,
     config.timeSignatureSimilarityDenominator,
+    normalizeBarAlignmentMode(config.barAlignmentMode),
   );
 
   if (!isMultiTrack) {

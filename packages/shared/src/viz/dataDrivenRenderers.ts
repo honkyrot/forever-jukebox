@@ -2,6 +2,10 @@ import {
   ANCHOR_HIGHLIGHT_COLOR,
   MAX_EDGES_BASE,
 } from "../constants/visualization";
+import {
+  resolveWaveformBeatGridLines,
+  type WaveformMeterGridConfig,
+} from "../engine/meterMap";
 import type { Edge, PredictedJump, QuantumBase, TrackSliceMeta } from "../engine/types";
 import { parseCssColorToRgba } from "./viz3dWebGL";
 import {
@@ -96,6 +100,8 @@ export interface CustomVizRenderHelpers {
   recentWaveformJumps?: readonly WaveformJumpEvent[];
   jumpLine?: { from: number; to: number; at: number } | null;
   audioBuffer?: AudioBuffer | null;
+  rawBeats?: readonly QuantumBase[] | null;
+  meterGrid?: WaveformMeterGridConfig | null;
   now?: number;
   resolveModeBeatColor: (
     beatIndex: number,
@@ -1231,7 +1237,9 @@ export function drawWaveformOverlay(
       ctx.clip();
     }
 
-    // 2a. Scrolling beat grid & downbeat bar lines for this segment's audio range.
+    // 2a. Scrolling 3-tier beat grid (downbeats, additive group accents, beats/subdivisions)
+    //     aligned with the active BPM bar time signature and shifting meter maps.
+    const rawBeats = helpers.rawBeats ?? beats;
     const rawFirstBeat = Math.max(
       0,
       findWaveformBeatAtTime(beats, seg.audioStartSec) - beatStride,
@@ -1248,27 +1256,121 @@ export function drawWaveformOverlay(
       const bx =
         bounds.deckCenterX +
         (seg.deckStartOffset + (b.start - seg.audioStartSec)) * pxPerSec;
+      const rawIdx = Math.floor(i / beatStride);
+      const rawBeat = rawBeats[rawIdx] ?? b;
+      const gridLines = resolveWaveformBeatGridLines(
+        rawBeat,
+        rawIdx,
+        rawBeats,
+        helpers.meterGrid,
+      );
+
+      for (const line of gridLines) {
+        const lx =
+          bounds.deckCenterX +
+          (seg.deckStartOffset + (line.timeSec - seg.audioStartSec)) * pxPerSec;
+        if (lx < segX0 - 10 || lx > segX1 + 10) {
+          continue;
+        }
+        const isPast = lx < bounds.deckCenterX;
+        const isDownbeat = line.accentTier === "downbeat";
+        const isGroupAccent = line.accentTier === "group";
+        const lineAlpha = isDownbeat
+          ? isPast
+            ? 0.26
+            : 0.44
+          : isGroupAccent
+            ? isPast
+              ? 0.14
+              : 0.26
+            : line.isSubdivision
+              ? isPast
+                ? 0.035
+                : 0.075
+              : isPast
+                ? 0.06
+                : 0.12;
+        ctx.strokeStyle = themeHighlightRgba(
+          theme,
+          lineAlpha,
+          `rgba(255, 255, 255, ${lineAlpha.toFixed(3)})`,
+        );
+        ctx.lineWidth = isDownbeat
+          ? 1.45
+          : isGroupAccent
+            ? 1.15
+            : line.isSubdivision
+              ? 0.75
+              : 1;
+        ctx.beginPath();
+        ctx.moveTo(lx, bounds.deckTop + 16);
+        ctx.lineTo(lx, bounds.deckBottom - 16);
+        ctx.stroke();
+
+        // Crisp rail cap ticks distinguish bar 1 downbeats and additive group starts.
+        if (isDownbeat || isGroupAccent) {
+          const capLen = isDownbeat ? 5 : 4;
+          const capAlpha = isDownbeat
+            ? isPast
+              ? 0.42
+              : 0.78
+            : isPast
+              ? 0.28
+              : 0.52;
+          ctx.strokeStyle = themeHighlightRgba(
+            theme,
+            capAlpha,
+            `rgba(255, 255, 255, ${capAlpha.toFixed(3)})`,
+          );
+          ctx.lineWidth = isDownbeat ? 2 : 1.5;
+          ctx.beginPath();
+          ctx.moveTo(lx, bounds.deckTop + 16);
+          ctx.lineTo(lx, bounds.deckTop + 16 + capLen);
+          ctx.moveTo(lx, bounds.deckBottom - 16 - capLen);
+          ctx.lineTo(lx, bounds.deckBottom - 16);
+          ctx.stroke();
+        }
+
+        // Shifting meter-section pill at section downbeats (skip near center playhead badge).
+        if (
+          line.meterTransitionLabel &&
+          typeof ctx.fillText === "function" &&
+          Math.abs(lx - bounds.deckCenterX) >= 54
+        ) {
+          const label = line.meterTransitionLabel;
+          ctx.font = "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+          const tw =
+            typeof ctx.measureText === "function"
+              ? ctx.measureText(label).width
+              : label.length * 5.8;
+          const pillW = tw + 8;
+          const pillH = 14;
+          const pillX = Math.min(bounds.left + bounds.width - pillW - 4, lx + 4);
+          const pillY = bounds.deckTop + 22;
+          ctx.fillStyle = `rgba(10, 14, 24, ${(isPast ? 0.52 : 0.8).toFixed(2)})`;
+          ctx.fillRect(pillX, pillY, pillW, pillH);
+          ctx.strokeStyle = themeHighlightRgba(
+            theme,
+            isPast ? 0.35 : 0.7,
+            `rgba(255, 255, 255, ${(isPast ? 0.35 : 0.7).toFixed(2)})`,
+          );
+          ctx.lineWidth = 1;
+          ctx.strokeRect(pillX, pillY, pillW, pillH);
+          ctx.fillStyle = themeHighlightRgba(
+            theme,
+            isPast ? 0.65 : 0.96,
+            `rgba(255, 255, 255, ${(isPast ? 0.65 : 0.96).toFixed(2)})`,
+          );
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(label, pillX + 4, pillY + pillH * 0.5);
+        }
+      }
+
       if (bx < segX0 - 10 || bx > segX1 + 10) {
         continue;
       }
-      const isDownbeat = b.indexInParent === 0;
       const isPast = bx < bounds.deckCenterX;
-      ctx.strokeStyle = isDownbeat
-        ? themeHighlightRgba(
-            theme,
-            isPast ? 0.22 : 0.36,
-            `rgba(255, 255, 255, ${(isPast ? 0.22 : 0.36).toFixed(3)})`,
-          )
-        : themeHighlightRgba(
-            theme,
-            isPast ? 0.06 : 0.12,
-            `rgba(255, 255, 255, ${(isPast ? 0.06 : 0.12).toFixed(3)})`,
-          );
-      ctx.lineWidth = isDownbeat ? 1.3 : 1;
-      ctx.beginPath();
-      ctx.moveTo(bx, bounds.deckTop + 16);
-      ctx.lineTo(bx, bounds.deckBottom - 16);
-      ctx.stroke();
 
       // Subtle branch availability pip along deck rails for beats with active branches.
       const neighbors = b.neighbors;

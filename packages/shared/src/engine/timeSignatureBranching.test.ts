@@ -4,12 +4,19 @@ import { DEFAULT_JUKEBOX_CONFIG } from "./JukeboxEngine";
 import { mergeTrackAnalyses } from "./multiTrack";
 import type { QuantumBase } from "./types";
 import {
+  buildGroupStartIndices,
   clampTimeSignatureDenominator,
   clampTimeSignatureNumerator,
   clampTimeSignatureTrackOffset,
+  formatTimeSignatureGrouping,
   normalizeTimeSignatureBranchMode,
+  parseTimeSignatureGrouping,
+  resolveDefaultTimeSignatureGrouping,
+  resolveTimeSignatureAccentTier,
   resolveTimeSignatureBeatPosition,
   resolveTimeSignatureBranchStepBeats,
+  resolveTimeSignaturePulseSpec,
+  resolveTimeSignatureSubdivisionsPerBeat,
 } from "./timeSignatureBranching";
 
 const CHORDS = {
@@ -1051,5 +1058,63 @@ describe("timeSignatureBranching", () => {
     expect(graph84.computedThreshold).toBeLessThan(80);
     expect(beats84[0].neighbors.length).toBeGreaterThan(0);
     expect(beats84[4].neighbors).toHaveLength(0);
+  });
+
+  it("resolves exact /8 and /16 pulse specs, default additive groupings, and 3-tier accents", () => {
+    expect(resolveTimeSignatureSubdivisionsPerBeat(4)).toBe(1);
+    expect(resolveTimeSignatureSubdivisionsPerBeat(8)).toBe(2);
+    expect(resolveTimeSignatureSubdivisionsPerBeat(16)).toBe(4);
+
+    // Standard 4/4 and 3/4 stay uniform with 1 subdivision per beat.
+    expect(resolveDefaultTimeSignatureGrouping(4, 4)).toBeNull();
+    expect(resolveDefaultTimeSignatureGrouping(3, 4)).toBeNull();
+    expect(resolveTimeSignaturePulseSpec(4, 4)).toEqual({
+      subdivisionsPerBar: 4,
+      subdivisionsPerBeat: 1,
+      groups: null,
+      groupStartIndices: new Set(),
+    });
+
+    // Odd /8 and compound meters keep exact eighth-note counts and musical defaults.
+    const spec78 = resolveTimeSignaturePulseSpec(7, 8);
+    expect(spec78.subdivisionsPerBar).toBe(7);
+    expect(spec78.subdivisionsPerBeat).toBe(2);
+    expect(spec78.groups).toEqual([2, 2, 3]);
+    expect([...spec78.groupStartIndices]).toEqual([2, 4]);
+    expect(
+      [0, 1, 2, 3, 4, 5, 6].map((pos) =>
+        resolveTimeSignatureAccentTier(pos, spec78.groupStartIndices),
+      ),
+    ).toEqual(["downbeat", "beat", "group", "beat", "group", "beat", "beat"]);
+
+    expect(resolveTimeSignaturePulseSpec(5, 8).groups).toEqual([2, 3]);
+    expect(resolveTimeSignaturePulseSpec(9, 8).groups).toEqual([3, 3, 3]);
+    expect(resolveTimeSignaturePulseSpec(12, 8).groups).toEqual([3, 3, 3, 3]);
+    expect(resolveTimeSignaturePulseSpec(11, 8).groups).toEqual([3, 3, 3, 2]);
+    expect(resolveTimeSignaturePulseSpec(7, 4).groups).toEqual([4, 3]);
+    expect(resolveTimeSignaturePulseSpec(5, 4).groups).toEqual([3, 2]);
+
+    // Custom grouping overrides parse "+" / spaces / commas and reject mismatched sums.
+    expect(parseTimeSignatureGrouping("3+2+2", 7)).toEqual([3, 2, 2]);
+    expect(parseTimeSignatureGrouping("3, 2, 2", 7)).toEqual([3, 2, 2]);
+    expect(parseTimeSignatureGrouping("3+3", 7)).toBeNull();
+    expect(parseTimeSignatureGrouping("0+7", 7)).toBeNull();
+    expect(formatTimeSignatureGrouping([3, 2, 2])).toBe("3+2+2");
+    expect([...buildGroupStartIndices([3, 2, 2])]).toEqual([3, 5]);
+
+    const custom78 = resolveTimeSignaturePulseSpec(7, 8, "3+2+2");
+    expect(custom78.groups).toEqual([3, 2, 2]);
+    expect([...custom78.groupStartIndices]).toEqual([3, 5]);
+
+    // Explicit single-group string disables secondary accents.
+    const flat74 = resolveTimeSignaturePulseSpec(7, 4, "7");
+    expect(flat74.groups).toBeNull();
+    expect(flat74.groupStartIndices.size).toBe(0);
+
+    // /16 meters subdivide beats by 4 without quarter-note rounding.
+    const spec716 = resolveTimeSignaturePulseSpec(7, 16);
+    expect(spec716.subdivisionsPerBar).toBe(7);
+    expect(spec716.subdivisionsPerBeat).toBe(4);
+    expect(spec716.groups).toEqual([2, 2, 3]);
   });
 });

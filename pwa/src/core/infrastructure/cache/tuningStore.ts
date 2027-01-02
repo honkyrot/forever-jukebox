@@ -6,6 +6,7 @@ import {
   DEFAULT_JUKEBOX_CONFIG,
   DEFAULT_MIN_LONG_BRANCH_PERCENT,
   formatAnchorParam,
+  normalizeBarAlignmentMode,
   parseAnchorParam,
   parsePinnedThreshold,
   type AnchorParam,
@@ -38,6 +39,7 @@ type SavedTuningConfig = Pick<
       | "timeSignatureSimilarityNumerator"
       | "timeSignatureSimilarityDenominator"
       | "timeSignatureTrackOffsets"
+      | "barAlignmentMode"
     >
   >;
 
@@ -167,6 +169,11 @@ function normalizeConfig(raw: Record<string, unknown>): SavedTuningConfig {
     normalized.timeSignatureTrackOffsets = raw.timeSignatureTrackOffsets
       .filter((n): n is number => typeof n === "number" && Number.isFinite(n))
       .map((n) => clampTimeSignatureTrackOffset(n));
+  }
+  if (typeof raw.barAlignmentMode === "string") {
+    normalized.barAlignmentMode = normalizeBarAlignmentMode(
+      raw.barAlignmentMode,
+    );
   }
   return normalized;
 }

@@ -3,8 +3,10 @@ import { isInstrumentalModeAvailable } from "@forever-jukebox/shared/audio/instr
 import { replaceActivePlaylistTrack, savePlaylist } from "./playlist";
 import { useAppStore } from "./store";
 import {
+  DEFAULT_BAR_ALIGNMENT_MODE,
   DEFAULT_MIN_LONG_BRANCH_PERCENT,
   formatAnchorParam,
+  normalizeBarAlignmentMode,
   parseAnchorParam,
   parsePinnedThreshold,
   type AnchorParam,
@@ -24,6 +26,7 @@ const TUNING_PARAM_KEYS = [
   "lg",
   "bl",
   "sq",
+  "ba",
   "thresh",
   "bp",
   "d",
@@ -154,6 +157,11 @@ function parseTuningParams(
   if (params.get("sq") === "0") {
     config.removeSequentialBranches = true;
   }
+  if (params.has("ba")) {
+    config.barAlignmentMode = normalizeBarAlignmentMode(
+      params.get("ba") ?? undefined,
+    );
+  }
   if (params.has("thresh")) {
     config.currentThreshold = parsePinnedThreshold(params.get("thresh")) ?? 0;
   }
@@ -201,6 +209,9 @@ export function applyTuningParamsToEngine(
   }
   const parsed = parseTuningParams(params, context.defaultConfig);
   context.engine.updateConfig(parsed.config);
+  useAppStore.setState({
+    barAlignmentMode: normalizeBarAlignmentMode(parsed.config.barAlignmentMode),
+  });
   const { audioMode, audioIntensity } = parsed;
   if (audioMode) {
     // Only jukebox mode plays through this player and overlay, so arming them
@@ -256,6 +267,13 @@ function buildTuningParams(state: {
   }
   if (config.removeSequentialBranches) {
     params.set("sq", "0");
+  }
+  const barAlignmentMode = normalizeBarAlignmentMode(config.barAlignmentMode);
+  const defaultBarAlignmentMode = normalizeBarAlignmentMode(
+    defaults.barAlignmentMode ?? DEFAULT_BAR_ALIGNMENT_MODE,
+  );
+  if (barAlignmentMode !== defaultBarAlignmentMode) {
+    params.set("ba", barAlignmentMode);
   }
   if (config.currentThreshold !== 0) {
     params.set("thresh", `${Math.round(config.currentThreshold)}`);

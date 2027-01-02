@@ -66,6 +66,8 @@ export interface VisualSubbeats {
 
 export type TimeSignatureBranchMode = "overwrite" | "combine";
 
+export type BarAlignmentMode = "strict" | "custom" | "context";
+
 export interface Edge {
   id: number;
   src: QuantumBase;
@@ -129,6 +131,11 @@ export interface JukeboxConfig {
   timeSignatureSimilarityNumerator?: number;
   // Time signature denominator (default 4) for similarity bar-boundary restriction.
   timeSignatureSimilarityDenominator?: number;
+  // Controls how bar position constrains beat-to-beat similarity matching:
+  // "strict" uses analyzed indexInParent, "custom" matches virtual bar position
+  // modulo the custom time signature across all beats, and "context" ignores
+  // bar positions in favor of a diagonal multi-beat phrase window.
+  barAlignmentMode?: BarAlignmentMode;
 }
 
 export interface JukeboxGraphState {

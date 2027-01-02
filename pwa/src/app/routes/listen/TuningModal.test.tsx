@@ -578,4 +578,159 @@ describe("TuningModal", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it("exposes bar alignment modes and shows custom time-signature inputs in custom mode", () => {
+    const onTuneFormChange = vi.fn();
+    const { container, rerender } = render(
+      <TuningModal
+        open={true}
+        playMode="jukebox"
+        tuneForm={{ ...baseTuneForm, barAlignmentMode: "strict" }}
+        onTuneFormChange={onTuneFormChange}
+        extrasForm={baseExtrasForm}
+        onExtrasFormChange={() => {}}
+        multi={createMulti()}
+        visuals={createVisuals()}
+        detectedBeatsPerBar={4}
+        onClose={() => {}}
+        showReset={false}
+        onReset={() => {}}
+      />,
+    );
+
+    const select = container.querySelector<HTMLSelectElement>(
+      "#bar-alignment-mode",
+    );
+    expect(select).not.toBeNull();
+    expect(select!.value).toBe("strict");
+    expect(
+      container.querySelector("#multi-time-sig-restrict-controls"),
+    ).toBeNull();
+
+    fireEvent.change(select!, { target: { value: "context" } });
+    expect(onTuneFormChange).toHaveBeenCalledWith(
+      expect.objectContaining({ barAlignmentMode: "context" }),
+    );
+
+    rerender(
+      <TuningModal
+        open={true}
+        playMode="jukebox"
+        tuneForm={{ ...baseTuneForm, barAlignmentMode: "custom" }}
+        onTuneFormChange={onTuneFormChange}
+        extrasForm={baseExtrasForm}
+        onExtrasFormChange={() => {}}
+        multi={createMulti({ timeSignatureSimilarityNumerator: 7 })}
+        visuals={createVisuals()}
+        detectedBeatsPerBar={4}
+        onClose={() => {}}
+        showReset={false}
+        onReset={() => {}}
+      />,
+    );
+
+    expect(
+      container.querySelector("#multi-time-sig-restrict-controls"),
+    ).not.toBeNull();
+    expect(
+      container.querySelector<HTMLInputElement>(
+        "#time-signature-similarity-numerator",
+      )?.value,
+    ).toBe("7");
+  });
+
+  it("renders the MeterMapEditor with curated badge, Phrase context shortcut, pin button, and JSON import", () => {
+    const onTuneFormChange = vi.fn();
+    const onMeterMapSectionsChange = vi.fn();
+    const onMeterMapCuratedDisabledChange = vi.fn();
+    const onMeterMapReset = vi.fn();
+
+    const { container } = render(
+      <TuningModal
+        open={true}
+        playMode="jukebox"
+        tuneForm={{ ...baseTuneForm, barAlignmentMode: "strict" }}
+        onTuneFormChange={onTuneFormChange}
+        extrasForm={baseExtrasForm}
+        onExtrasFormChange={() => {}}
+        multi={createMulti()}
+        visuals={createVisuals({
+          bpmBarEnabled: true,
+          bpmBarTimeSignatureMode: "auto",
+          bpmBarNumerator: 7,
+          bpmBarDenominator: 8,
+          meterMapSections: [
+            { startTimeSec: 0, numerator: 9, denominator: 8, grouping: [2, 3, 4], label: "Intro" },
+          ],
+          meterMapSource: "curated",
+          meterMapCuratedEntry: {
+            id: "the-second-sanctuary-toby-fox",
+            title: "The Second Sanctuary",
+            artist: "Toby Fox",
+            recommendedAlignment: "context",
+            note: "Shifting 9/8, 12/8, and 5/8 sections",
+            sections: [
+              { startTimeSec: 0, numerator: 9, denominator: 8, grouping: [2, 3, 4], label: "Intro" },
+            ],
+          },
+          meterMapCuratedDisabled: false,
+          meterMapCurrentTimeSec: 67,
+          onMeterMapSectionsChange,
+          onMeterMapCuratedDisabledChange,
+          onMeterMapReset,
+        })}
+        detectedBeatsPerBar={4}
+        onClose={() => {}}
+        showReset={false}
+        onReset={() => {}}
+      />,
+    );
+
+    expect(container.querySelector("#meter-map-status-badge")?.textContent).toContain(
+      "The Second Sanctuary",
+    );
+
+    // One-click "Use Phrase context" switches bar alignment to context.
+    fireEvent.click(container.querySelector("#meter-map-use-context")!);
+    expect(onTuneFormChange).toHaveBeenCalledWith(
+      expect.objectContaining({ barAlignmentMode: "context" }),
+    );
+
+    // Pinning at current time (1:07) appends a section at 67s.
+    fireEvent.click(container.querySelector("#meter-map-pin-current")!);
+    expect(onMeterMapSectionsChange).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ startTimeSec: 67, numerator: 7, denominator: 8 }),
+      ]),
+    );
+
+    // JSON panel validates invalid syntax and imports valid meter sections.
+    fireEvent.click(container.querySelector("#meter-map-json-toggle")!);
+    const textarea = container.querySelector<HTMLTextAreaElement>("#meter-map-json-input")!;
+    fireEvent.change(textarea, { target: { value: "{not valid" } });
+    fireEvent.click(container.querySelector("#meter-map-json-apply")!);
+    expect(container.querySelector("#meter-map-json-error")).not.toBeNull();
+
+    fireEvent.change(textarea, {
+      target: {
+        value: JSON.stringify([{ startTimeSec: 25, numerator: 12, denominator: 8 }]),
+      },
+    });
+    fireEvent.click(container.querySelector("#meter-map-json-apply")!);
+    expect(container.querySelector("#meter-map-json-error")).toBeNull();
+    expect(onMeterMapSectionsChange).toHaveBeenLastCalledWith([
+      { startTimeSec: 25, numerator: 12, denominator: 8 },
+    ]);
+
+    // Per-section beat nudge and half-beat phase toggle work on /8 rows.
+    fireEvent.click(container.querySelector("#meter-map-half-beat-0")!);
+    expect(onMeterMapSectionsChange).toHaveBeenLastCalledWith([
+      expect.objectContaining({
+        startTimeSec: 0,
+        startSubdivision: 1,
+        numerator: 9,
+        denominator: 8,
+      }),
+    ]);
+  });
 });

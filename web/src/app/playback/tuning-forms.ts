@@ -3,7 +3,12 @@ import type { JukeboxAudioMode } from "@forever-jukebox/shared/audio/BufferedAud
 import { storeAnchorHighlight } from "../anchorHighlight";
 import { storeBranchStatsEnabled, storeCustomAnchorEnabled } from "../extrasMode";
 import { discardCustomAnchorEdit, exitCustomAnchorEdit } from "./custom-anchor";
-import { storeTimeSignatureSimilarityRestrictForTrack } from "../bpmBarTimeSignature";
+import {
+  storeBpmBarDenominator,
+  storeBpmBarNumerator,
+  storeTimeSignatureSimilarityRestrictForTrack,
+} from "../bpmBarTimeSignature";
+import { syncMetronomeOverlayFromStore } from "./multi-track-mix";
 import { getCurrentTrackId, useAppStore } from "../store";
 import {
   commitTuning,
@@ -14,12 +19,18 @@ import {
 } from "../tuning";
 import { clearModeLoadingStep, showToast } from "../ui";
 import {
+  DEFAULT_BAR_ALIGNMENT_MODE,
   DEFAULT_MIN_LONG_BRANCH_PERCENT,
   DEFAULT_TIME_SIGNATURE_BRANCH_MODE,
   DEFAULT_TIME_SIGNATURE_DENOMINATOR,
   DEFAULT_TIME_SIGNATURE_NUMERATOR,
   clampMaxBranches,
+  clampTimeSignatureDenominator,
+  clampTimeSignatureNumerator,
+  clampTimeSignatureTrackOffset,
   hasNonDefaultTuning as engineHasNonDefaultTuning,
+  normalizeBarAlignmentMode,
+  type BarAlignmentMode,
 } from "@forever-jukebox/shared";
 import {
   audioModeChangeAffectsPlayback,
@@ -298,6 +309,7 @@ export type TuningFormValues = {
   minLongBranchPercent: number;
   maxLongBranchPercent?: number;
   removeSequentialBranches: boolean;
+  barAlignmentMode?: BarAlignmentMode;
   highlightAnchorBranch: boolean;
 };
 
@@ -344,6 +356,7 @@ export function getTuningFormValues(context: AppContext): TuningFormValues {
         ? config.maxLongBranchPercent
         : 100,
     removeSequentialBranches: config.removeSequentialBranches,
+    barAlignmentMode: normalizeBarAlignmentMode(config.barAlignmentMode),
     highlightAnchorBranch: useAppStore.getState().highlightAnchorBranch,
   };
 }
@@ -385,6 +398,12 @@ export function changedTuningControls(
   }
   if (previous.removeSequentialBranches !== next.removeSequentialBranches) {
     controls.push("sequential");
+  }
+  if (
+    normalizeBarAlignmentMode(previous.barAlignmentMode) !==
+    normalizeBarAlignmentMode(next.barAlignmentMode)
+  ) {
+    controls.push("bar_alignment");
   }
   if (previous.highlightAnchorBranch !== next.highlightAnchorBranch) {
     controls.push("anchor_highlight");
@@ -431,6 +450,33 @@ export function applyTuningChanges(
       ? Math.max(1, Math.round(rawMaxPct))
       : 100;
   const maxLongBranchPercent = sliderMaxPct >= 100 ? 0 : sliderMaxPct;
+  const barAlignmentMode = normalizeBarAlignmentMode(form.barAlignmentMode);
+  const storeState = useAppStore.getState();
+  let nextOffsets = storeState.timeSignatureTrackOffsets;
+  let nextNum = storeState.timeSignatureSimilarityNumerator;
+  let nextDen = storeState.timeSignatureSimilarityDenominator;
+  if (
+    barAlignmentMode === "custom" &&
+    storeState.barAlignmentMode !== "custom"
+  ) {
+    const clampedBpmOffset = clampTimeSignatureTrackOffset(
+      storeState.bpmBarBeatOffset,
+    );
+    if (!storeState.multiTrackEnabled) {
+      if (nextOffsets.length === 0 && clampedBpmOffset !== 0) {
+        nextOffsets = [clampedBpmOffset];
+      }
+      if (storeState.bpmBarTimeSignatureMode === "custom") {
+        nextNum = clampTimeSignatureNumerator(storeState.bpmBarNumerator);
+        nextDen = clampTimeSignatureDenominator(storeState.bpmBarDenominator);
+      } else {
+        storeBpmBarNumerator(nextNum);
+        storeBpmBarDenominator(nextDen);
+      }
+    } else if (nextOffsets.length === 0 && clampedBpmOffset !== 0) {
+      nextOffsets = [clampedBpmOffset];
+    }
+  }
   engine.updateConfig({
     maxBranches,
     currentThreshold: useAutoThreshold ? 0 : threshold,
@@ -446,8 +492,30 @@ export function applyTuningChanges(
         : DEFAULT_MIN_LONG_BRANCH_PERCENT,
     maxLongBranchPercent,
     removeSequentialBranches: form.removeSequentialBranches,
+    barAlignmentMode,
+    ...(barAlignmentMode === "custom"
+      ? {
+          timeSignatureSimilarityNumerator: nextNum,
+          timeSignatureSimilarityDenominator: nextDen,
+          timeSignatureTrackOffsets: nextOffsets,
+        }
+      : {}),
   });
-  useAppStore.setState({ highlightAnchorBranch: form.highlightAnchorBranch });
+  useAppStore.setState({
+    highlightAnchorBranch: form.highlightAnchorBranch,
+    barAlignmentMode,
+    ...(barAlignmentMode === "custom"
+      ? {
+          timeSignatureSimilarityNumerator: nextNum,
+          timeSignatureSimilarityDenominator: nextDen,
+          timeSignatureTrackOffsets: nextOffsets,
+          ...(!storeState.multiTrackEnabled
+            ? { bpmBarNumerator: nextNum, bpmBarDenominator: nextDen }
+            : {}),
+        }
+      : {}),
+  });
+  syncMetronomeOverlayFromStore(context);
   storeAnchorHighlight(useAppStore.getState().highlightAnchorBranch);
   jukebox?.setAnchorHighlightEnabled(useAppStore.getState().highlightAnchorBranch);
   engine.rebuildGraph();
@@ -492,6 +560,7 @@ export function applyTuningChanges(
   commitTuning(context);
   return {
     ...form,
+    barAlignmentMode,
     maxBranches,
     maxLongBranchPercent: sliderMaxPct,
     threshold: nextThreshold,
@@ -557,16 +626,24 @@ export function resetTuningDefaults(context: AppContext) {
     timeSignatureSimilarityDenominator: multiTrackEnabled
       ? timeSignatureSimilarityDenominator
       : DEFAULT_TIME_SIGNATURE_DENOMINATOR,
+    barAlignmentMode: DEFAULT_BAR_ALIGNMENT_MODE,
+  });
+  useAppStore.setState({
+    barAlignmentMode: DEFAULT_BAR_ALIGNMENT_MODE,
+    ...(!multiTrackEnabled
+      ? {
+          timeSignatureSimilarityRestrictEnabled: false,
+          timeSignatureSimilarityNumerator: DEFAULT_TIME_SIGNATURE_NUMERATOR,
+          timeSignatureSimilarityDenominator:
+            DEFAULT_TIME_SIGNATURE_DENOMINATOR,
+          timeSignatureTrackOffsets: [],
+        }
+      : {}),
   });
   if (!multiTrackEnabled) {
     storeTimeSignatureSimilarityRestrictForTrack(getCurrentTrackId(), null);
-    useAppStore.setState({
-      timeSignatureSimilarityRestrictEnabled: false,
-      timeSignatureSimilarityNumerator: DEFAULT_TIME_SIGNATURE_NUMERATOR,
-      timeSignatureSimilarityDenominator: DEFAULT_TIME_SIGNATURE_DENOMINATOR,
-      timeSignatureTrackOffsets: [],
-    });
   }
+  syncMetronomeOverlayFromStore(context);
   engine.rebuildGraph();
   useAppStore.setState({ vizData: engine.getVisualizationData() });
   const data = useAppStore.getState().vizData;

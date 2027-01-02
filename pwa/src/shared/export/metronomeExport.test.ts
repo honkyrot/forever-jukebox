@@ -6,6 +6,8 @@ import {
   HI_TICK_GAIN,
   LO_TICK_DURATION_SECONDS,
   LO_TICK_GAIN,
+  MID_TICK_DURATION_SECONDS,
+  MID_TICK_GAIN,
 } from "@forever-jukebox/shared/audio/MetronomeOverlayService";
 import { planMetronomeExportEvents } from "./metronomeExport";
 
@@ -247,6 +249,93 @@ describe("planMetronomeExportEvents", () => {
       loGain,
       hiGain,
       loGain,
+    ]);
+  });
+
+  it("plans 3-tier hi/mid/lo eighth-note ticks for 7/8 (2+2+3) export", () => {
+    vi.stubGlobal("OfflineAudioContext", MockOfflineAudioContext);
+    const analysis = makeAnalysis(4, 4, 4);
+    const segments = [0, 1, 2, 3].map((beatIndex, idx) => ({
+      outputStart: idx * 0.5,
+      sourceStart: beatIndex * 0.5,
+      duration: 0.5,
+      beatIndex,
+      jumped: false,
+      jumpFromIndex: null,
+    }));
+
+    const events = planMetronomeExportEvents({
+      analysis,
+      segments,
+      sampleRate: 48_000,
+      volume: 1,
+      metronomeBeatsPerBar: 7,
+      metronomeSubdivisionsPerBeat: 2,
+      metronomeGrouping: [2, 2, 3],
+    });
+
+    const hi = HI_TICK_GAIN * BASE_METRONOME_GAIN;
+    const mid = MID_TICK_GAIN * BASE_METRONOME_GAIN;
+    const lo = LO_TICK_GAIN * BASE_METRONOME_GAIN;
+    expect(events.map((e) => e.outputStart)).toEqual([
+      0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75,
+    ]);
+    expect(events.map((e) => e.gain)).toEqual([
+      hi,
+      lo,
+      mid,
+      lo,
+      mid,
+      lo,
+      lo,
+      hi,
+    ]);
+    expect(events[2]?.buffer.duration).toBeCloseTo(
+      MID_TICK_DURATION_SECONDS,
+      4,
+    );
+  });
+
+  it("plans shifting 3-tier metronome clicks across dynamic meterSections in export", () => {
+    vi.stubGlobal("OfflineAudioContext", MockOfflineAudioContext);
+    const analysis = makeAnalysis(8, 4, 4);
+    // 6 beats (3.0s) cycling a 5/8 + 7/8 pattern (12 eighth-note subdivisions).
+    const segments = [0, 1, 2, 3, 4, 5].map((beatIndex, idx) => ({
+      outputStart: idx * 0.5,
+      sourceStart: beatIndex * 0.5,
+      duration: 0.5,
+      beatIndex,
+      jumped: false,
+      jumpFromIndex: null,
+    }));
+
+    const events = planMetronomeExportEvents({
+      analysis,
+      segments,
+      sampleRate: 48_000,
+      volume: 1,
+      metronomeMeterSections: [
+        {
+          startTimeSec: 0,
+          numerator: 5,
+          denominator: 8,
+          pattern: [
+            { numerator: 5, denominator: 8, grouping: [2, 3] },
+            { numerator: 7, denominator: 8, grouping: [2, 2, 3] },
+          ],
+        },
+      ],
+    });
+
+    const hi = HI_TICK_GAIN * BASE_METRONOME_GAIN;
+    const mid = MID_TICK_GAIN * BASE_METRONOME_GAIN;
+    const lo = LO_TICK_GAIN * BASE_METRONOME_GAIN;
+    expect(events).toHaveLength(12);
+    // Bar 1 (5/8: 2+3): hi, lo, mid, lo, lo
+    // Bar 2 (7/8: 2+2+3): hi, lo, mid, lo, mid, lo, lo
+    expect(events.map((e) => e.gain)).toEqual([
+      hi, lo, mid, lo, lo,
+      hi, lo, mid, lo, mid, lo, lo,
     ]);
   });
 });

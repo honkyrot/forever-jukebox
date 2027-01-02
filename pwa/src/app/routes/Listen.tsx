@@ -40,6 +40,7 @@ import {
   renderInstrumentalBuffer,
 } from "@forever-jukebox/shared/audio/instrumentalRenderer";
 import {
+  DEFAULT_BAR_ALIGNMENT_MODE,
   DEFAULT_JUKEBOX_CONFIG,
   DEFAULT_MIN_LONG_BRANCH_PERCENT,
   DEFAULT_TIME_SIGNATURE_BRANCH_MODE,
@@ -47,16 +48,24 @@ import {
   DEFAULT_TIME_SIGNATURE_NUMERATOR,
   Edge,
   JukeboxEngine,
+  METER_CHANGE_CLEAR_TIMEOUT_MS,
   clampMaxBranches,
   clampTimeSignatureDenominator,
   clampTimeSignatureNumerator,
   clampTimeSignatureTrackOffset,
+  clearMeterShiftFlag,
   countTuningBranches,
+  createMeterShiftTrackerState,
   findBackwardTwin,
   hasNonDefaultExtras,
   hasNonDefaultTuning,
   isCustomAnchorEdge,
   normalizeAnalysis,
+  normalizeMeterSections,
+  stepMeterShiftTracker,
+  type MeterSection,
+  type MeterShiftTrackerState,
+  normalizeBarAlignmentMode,
   normalizeTimeSignatureBranchMode,
   type QuantumBase,
   type TimeSignatureBranchMode,
@@ -188,23 +197,31 @@ import {
   isSmoothBpmBarStyle,
   normalizeBpmBarStyle,
   normalizeBpmBarTimeSignatureMode,
-  resolveBpmBarActiveSegment,
+  resolveBpmBarBeatTicks,
+  resolveBpmBarPulseLayout,
   resolveBpmBarSmoothAnimation,
   resolveEffectiveMetronomeConfig,
+  resolveHudMeterReadout,
   resolveStoredBpmBarBeatOffsetForTrack,
   resolveStoredBpmBarDenominator,
+  resolveStoredBpmBarGrouping,
   resolveStoredBpmBarNumerator,
   resolveStoredBpmBarStyle,
   resolveStoredBpmBarTimeSignatureMode,
+  resolveTrackMeterMapState,
+  resolveWaveformMeterGridConfig,
   storeBpmBarBeatOffsetForTrack,
   storeBpmBarDenominator,
+  storeBpmBarGrouping,
   storeBpmBarNumerator,
   storeBpmBarStyle,
   storeBpmBarTimeSignatureMode,
+  storeTrackMeterMapOverride,
   type BpmBarPulseBeat,
   type BpmBarStyle,
   type BpmBarTimeSignatureInput,
   type BpmBarTimeSignatureMode,
+  type ResolvedTrackMeterMapState,
 } from "./listen/bpmBarTimeSignature";
 import {
   clampBranchLookaheadCount,
@@ -269,6 +286,7 @@ function createDefaultTuneForm(
     minLongBranchPercent: 0,
     maxLongBranchPercent: 100,
     removeSequentialBranches: DEFAULT_JUKEBOX_CONFIG.removeSequentialBranches,
+    barAlignmentMode: DEFAULT_BAR_ALIGNMENT_MODE,
   };
 }
 
@@ -435,7 +453,32 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
   const [bpmBarDenominator, setBpmBarDenominator] = React.useState<number>(() =>
     resolveStoredBpmBarDenominator(),
   );
+  const [bpmBarGrouping, setBpmBarGrouping] = React.useState<string>(() =>
+    resolveStoredBpmBarGrouping(),
+  );
   const [bpmBarBeatOffset, setBpmBarBeatOffset] = React.useState<number>(0);
+  const [meterMapState, setMeterMapState] =
+    React.useState<ResolvedTrackMeterMapState>({
+      source: "none",
+      sections: [],
+      curatedEntry: null,
+      curatedDisabled: false,
+    });
+  const [dynamicBpmBarLayout, setDynamicBpmBarLayout] = React.useState<{
+    segmentCount: number | null;
+    groups: number[] | null;
+    groupStartIndices: number[];
+  } | null>(null);
+  const bpmBarSegmentsContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const currentBarShapeKeyRef = React.useRef<string>("");
+  const prevBarShapeKeyRef = React.useRef<string | null>(null);
+  const pendingMorphPulseRef = React.useRef<{
+    segIndex: number | null;
+    beatIndex: number | null;
+    beat: BpmBarPulseBeat | null;
+    subdivisionIndex: number;
+    subdivisionsPerBeat: number;
+  } | null>(null);
   const [branchLookaheadEnabled, setBranchLookaheadEnabled] =
     React.useState<boolean>(() => resolveStoredBranchLookaheadEnabled());
   const branchLookaheadEnabledRef = React.useRef(branchLookaheadEnabled);
@@ -549,7 +592,19 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     isSmoothStyle: false,
     playMode: "jukebox",
   });
+  const bpmBarSubdivisionTimersRef = React.useRef<number[]>([]);
+  const clearBpmBarSubdivisionTimers = React.useCallback(() => {
+    for (const id of bpmBarSubdivisionTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    bpmBarSubdivisionTimersRef.current = [];
+  }, []);
+  React.useEffect(
+    () => clearBpmBarSubdivisionTimers,
+    [clearBpmBarSubdivisionTimers],
+  );
   const clearBpmBarPulse = React.useCallback(() => {
+    clearBpmBarSubdivisionTimers();
     const el = vizStatsRef.current;
     if (el) {
       el.classList.remove("pulse");
@@ -564,7 +619,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       fillEl.style.removeProperty("--bpm-bar-to");
       fillEl.style.removeProperty("--bpm-bar-duration");
     }
-  }, []);
+  }, [clearBpmBarSubdivisionTimers]);
   const vizControllerRef = React.useRef<JukeboxController | null>(null);
   const autocanonizerRef = React.useRef<AutocanonizerController | null>(null);
   const songsyncRef = React.useRef<SongSyncController | null>(null);
@@ -698,11 +753,98 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     [applyLiveBpmSample],
   );
 
+  const meterTrackerRef = React.useRef<MeterShiftTrackerState>(
+    createMeterShiftTrackerState(),
+  );
+  const meterShiftClearTimerRef = React.useRef<number | null>(null);
+
+  const clearMeterShiftTimer = React.useCallback(() => {
+    if (meterShiftClearTimerRef.current !== null) {
+      window.clearTimeout(meterShiftClearTimerRef.current);
+      meterShiftClearTimerRef.current = null;
+    }
+  }, []);
+
+  const commitMeterToCounters = React.useCallback(() => {
+    counters.set({
+      liveMeterText: meterTrackerRef.current.meterLabel,
+      liveMeterGroupingText: meterTrackerRef.current.groupingLabel,
+      liveMeterSectionLabel: meterTrackerRef.current.sectionLabel,
+      liveMeterChanged: meterTrackerRef.current.changed,
+    });
+  }, [counters]);
+
+  const scheduleMeterShiftClear = React.useCallback(() => {
+    clearMeterShiftTimer();
+    meterShiftClearTimerRef.current = window.setTimeout(() => {
+      meterShiftClearTimerRef.current = null;
+      meterTrackerRef.current = clearMeterShiftFlag(meterTrackerRef.current);
+      commitMeterToCounters();
+    }, METER_CHANGE_CLEAR_TIMEOUT_MS);
+  }, [clearMeterShiftTimer, commitMeterToCounters]);
+
+  const resetLiveMeter = React.useCallback(
+    (input?: BpmBarTimeSignatureInput | null) => {
+      clearMeterShiftTimer();
+      const readout = input
+        ? resolveHudMeterReadout(input, null, null, null, 0)
+        : { label: null, groupingLabel: "", sectionLabel: null };
+      meterTrackerRef.current = createMeterShiftTrackerState(
+        readout.label,
+        readout.groupingLabel,
+        readout.sectionLabel,
+      );
+      commitMeterToCounters();
+    },
+    [clearMeterShiftTimer, commitMeterToCounters],
+  );
+
+  const updateLiveMeterForBeat = React.useCallback(
+    (
+      input: BpmBarTimeSignatureInput | null,
+      beatIndex: number | null,
+      beat: BpmBarPulseBeat | null,
+      vizBeats?: readonly QuantumBase[] | null,
+      subdivisionIndex = 0,
+    ) => {
+      if (!input) {
+        return;
+      }
+      const readout = resolveHudMeterReadout(
+        input,
+        beatIndex,
+        beat,
+        vizBeats,
+        subdivisionIndex,
+      );
+      const prev = meterTrackerRef.current;
+      const next = stepMeterShiftTracker(
+        prev,
+        readout.label,
+        readout.groupingLabel,
+        readout.sectionLabel,
+      );
+      meterTrackerRef.current = next;
+      if (!next.changed) {
+        clearMeterShiftTimer();
+      } else if (
+        !prev.changed ||
+        next.meterLabel !== prev.meterLabel ||
+        next.groupingLabel !== prev.groupingLabel
+      ) {
+        scheduleMeterShiftClear();
+      }
+      commitMeterToCounters();
+    },
+    [clearMeterShiftTimer, commitMeterToCounters, scheduleMeterShiftClear],
+  );
+
   React.useEffect(() => {
     return () => {
       clearBpmTrendTimer();
+      clearMeterShiftTimer();
     };
-  }, [clearBpmTrendTimer]);
+  }, [clearBpmTrendTimer, clearMeterShiftTimer]);
 
   const syncPredictedJumps = React.useCallback(() => {
     const controller = vizControllerRef.current;
@@ -791,6 +933,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       bpmBarTimeSignatureMode,
       bpmBarNumerator,
       bpmBarDenominator,
+      bpmBarGrouping,
       bpmBarBeatOffset,
       multiTrackEnabled,
       coverSyncEnabled,
@@ -802,6 +945,8 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       timeSignatureSimilarityRestrictEnabled,
       timeSignatureSimilarityNumerator,
       timeSignatureSimilarityDenominator,
+      barAlignmentMode: tuneForm.barAlignmentMode,
+      meterSections: multiTrackEnabled ? null : meterMapState.sections,
       metronomeEnabled,
       metronomeDetectedBeatsPerBar: detectedBeatsPerBar,
     }),
@@ -809,6 +954,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       bpmBarTimeSignatureMode,
       bpmBarNumerator,
       bpmBarDenominator,
+      bpmBarGrouping,
       bpmBarBeatOffset,
       multiTrackEnabled,
       coverSyncEnabled,
@@ -820,12 +966,25 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       timeSignatureSimilarityRestrictEnabled,
       timeSignatureSimilarityNumerator,
       timeSignatureSimilarityDenominator,
+      tuneForm.barAlignmentMode,
+      meterMapState.sections,
       metronomeEnabled,
       detectedBeatsPerBar,
     ],
   );
+  React.useEffect(() => {
+    setDynamicBpmBarLayout(null);
+    resetLiveMeter(bpmBarConfig);
+    const grid = resolveWaveformMeterGridConfig(bpmBarConfig);
+    vizControllerRef.current?.setMeterGrid?.(grid);
+    autocanonizerRef.current?.setMeterGrid?.(grid);
+  }, [bpmBarConfig, resetLiveMeter, analysis]);
   const effectiveMetronomeConfig = React.useMemo(
     () => resolveEffectiveMetronomeConfig(bpmBarConfig),
+    [bpmBarConfig],
+  );
+  const bpmBarExportLayout = React.useMemo(
+    () => resolveBpmBarPulseLayout(bpmBarConfig, null, null, null, 0),
     [bpmBarConfig],
   );
 
@@ -854,6 +1013,12 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     metronomeVolumePct,
     metronomeBeatsPerBar: effectiveMetronomeConfig.beatsPerBarOverride,
     metronomeBeatOffset: effectiveMetronomeConfig.beatOffset,
+    metronomeSubdivisionsPerBeat: bpmBarExportLayout.subdivisionsPerBeat,
+    metronomeGrouping: bpmBarExportLayout.groups,
+    metronomeMeterSections:
+      multiTrackEnabled || bpmBarTimeSignatureMode !== "auto"
+        ? null
+        : meterMapState.sections,
     multiTrackEnabled,
     mixTrackGainsPct,
     postMixNormalizeVolumeEnabled,
@@ -1155,13 +1320,23 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       });
       updateLiveBpmForBeat(beat);
       const runtimeConfig = bpmBarRuntimeRef.current.bpmBarConfig;
-      metronomeOverlayRef.current?.handleBeatEnter(
-        index,
-        beat ?? undefined,
-        runtimeConfig
-          ? isBpmBarDownbeat(runtimeConfig, index, beat ?? null, null)
-          : undefined,
-      );
+      updateLiveMeterForBeat(runtimeConfig, index, beat ?? null, null, 0);
+      if (
+        runtimeConfig &&
+        typeof metronomeOverlayRef.current?.handleBeatTicks === "function"
+      ) {
+        metronomeOverlayRef.current.handleBeatTicks(
+          resolveBpmBarBeatTicks(runtimeConfig, index, beat ?? null, null, 1),
+        );
+      } else {
+        metronomeOverlayRef.current?.handleBeatEnter(
+          index,
+          beat ?? undefined,
+          runtimeConfig
+            ? isBpmBarDownbeat(runtimeConfig, index, beat ?? null, null)
+            : undefined,
+        );
+      }
       triggerBpmBarPulse(index, beat);
     });
     autocanonizer.setOnEnded(() => {
@@ -1216,18 +1391,40 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       const beat = snapshot.masterBeat as QuantumBase | null;
       updateLiveBpmForBeat(beat);
       const runtimeConfig = bpmBarRuntimeRef.current.bpmBarConfig;
-      metronomeOverlayRef.current?.handleBeatEnter(
+      updateLiveMeterForBeat(
+        runtimeConfig,
         snapshot.masterBeatIndex,
-        beat ?? undefined,
-        runtimeConfig
-          ? isBpmBarDownbeat(
-              runtimeConfig,
-              snapshot.masterBeatIndex,
-              beat ?? null,
-              null,
-            )
-          : undefined,
+        beat ?? null,
+        null,
+        0,
       );
+      if (
+        runtimeConfig &&
+        typeof metronomeOverlayRef.current?.handleBeatTicks === "function"
+      ) {
+        metronomeOverlayRef.current.handleBeatTicks(
+          resolveBpmBarBeatTicks(
+            runtimeConfig,
+            snapshot.masterBeatIndex,
+            beat ?? null,
+            null,
+            1,
+          ),
+        );
+      } else {
+        metronomeOverlayRef.current?.handleBeatEnter(
+          snapshot.masterBeatIndex,
+          beat ?? undefined,
+          runtimeConfig
+            ? isBpmBarDownbeat(
+                runtimeConfig,
+                snapshot.masterBeatIndex,
+                beat ?? null,
+                null,
+              )
+            : undefined,
+        );
+      }
       triggerBpmBarPulse(snapshot.masterBeatIndex, beat);
     });
     songsync.setOnEnded(() => {
@@ -1457,6 +1654,15 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
         );
         setBpmBarBeatOffset(storedOffset);
         setTimeSignatureTrackOffsets([storedOffset]);
+        setMeterMapState(
+          resolveTrackMeterMapState({
+            trackId: result.fingerprint,
+            title: result.analysis.track?.title,
+            artist: result.analysis.track?.artist,
+            filename: file.name,
+          }),
+        );
+        setDynamicBpmBarLayout(null);
         trimRenderedTracks(result.fingerprint).catch((err: unknown) => {
           console.warn(`Rendered track trim failed: ${String(err)}`);
         });
@@ -1647,18 +1853,40 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
             );
           }
           const runtimeConfig = bpmBarRuntimeRef.current.bpmBarConfig;
-          metronomeOverlayRef.current?.handleBeatEnter(
+          updateLiveMeterForBeat(
+            runtimeConfig,
             state.currentBeatIndex,
-            beat,
-            runtimeConfig
-              ? isBpmBarDownbeat(
-                  runtimeConfig,
-                  state.currentBeatIndex,
-                  beat ?? null,
-                  beatsSource,
-                )
-              : undefined,
+            beat ?? null,
+            beatsSource,
+            0,
           );
+          if (
+            runtimeConfig &&
+            typeof metronomeOverlayRef.current?.handleBeatTicks === "function"
+          ) {
+            metronomeOverlayRef.current.handleBeatTicks(
+              resolveBpmBarBeatTicks(
+                runtimeConfig,
+                state.currentBeatIndex,
+                beat ?? null,
+                beatsSource,
+                playerRef.current?.getPlaybackRate?.() ?? 1,
+              ),
+            );
+          } else {
+            metronomeOverlayRef.current?.handleBeatEnter(
+              state.currentBeatIndex,
+              beat,
+              runtimeConfig
+                ? isBpmBarDownbeat(
+                    runtimeConfig,
+                    state.currentBeatIndex,
+                    beat ?? null,
+                    beatsSource,
+                  )
+                : undefined,
+            );
+          }
           updateLiveBpmForBeat(beat, {
             beats: beatsSource,
             beatIndex: state.currentBeatIndex,
@@ -1811,6 +2039,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
           ? config.maxLongBranchPercent
           : 100,
       removeSequentialBranches: config.removeSequentialBranches,
+      barAlignmentMode: normalizeBarAlignmentMode(config.barAlignmentMode),
     };
     setTuneForm(nextForm);
     return nextForm;
@@ -1853,6 +2082,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
           config.timeSignatureSimilarityDenominator ??
           DEFAULT_TIME_SIGNATURE_DENOMINATOR,
         timeSignatureTrackOffsets: config.timeSignatureTrackOffsets ?? [],
+        barAlignmentMode: normalizeBarAlignmentMode(config.barAlignmentMode),
       },
       deletedEdgeIds,
       anchor: engine.getAnchorParam(),
@@ -2608,6 +2838,40 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
         ? Math.max(1, Math.round(nextForm.maxLongBranchPercent))
         : 100;
     const maxLongBranchPercent = sliderMaxPct >= 100 ? 0 : sliderMaxPct;
+    const nextBarAlignmentMode = normalizeBarAlignmentMode(
+      nextForm.barAlignmentMode,
+    );
+    const prevBarAlignmentMode = normalizeBarAlignmentMode(
+      engine.getConfig().barAlignmentMode,
+    );
+    let nextOffsets = timeSignatureTrackOffsets;
+    let nextNum = timeSignatureSimilarityNumerator;
+    let nextDen = timeSignatureSimilarityDenominator;
+    if (
+      nextBarAlignmentMode === "custom" &&
+      prevBarAlignmentMode !== "custom"
+    ) {
+      const clampedBpmOffset = clampTimeSignatureTrackOffset(bpmBarBeatOffset);
+      if (!multiTrackEnabledRef.current) {
+        if (nextOffsets.length === 0 && clampedBpmOffset !== 0) {
+          nextOffsets = [clampedBpmOffset];
+        }
+        if (bpmBarTimeSignatureMode === "custom") {
+          nextNum = clampTimeSignatureNumerator(bpmBarNumerator);
+          nextDen = clampTimeSignatureDenominator(bpmBarDenominator);
+        } else {
+          storeBpmBarNumerator(nextNum);
+          storeBpmBarDenominator(nextDen);
+        }
+        setBpmBarNumerator(nextNum);
+        setBpmBarDenominator(nextDen);
+      } else if (nextOffsets.length === 0 && clampedBpmOffset !== 0) {
+        nextOffsets = [clampedBpmOffset];
+      }
+      setTimeSignatureTrackOffsets(nextOffsets);
+      setTimeSignatureSimilarityNumerator(nextNum);
+      setTimeSignatureSimilarityDenominator(nextDen);
+    }
 
     engine.updateConfig({
       maxBranches,
@@ -2624,6 +2888,14 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
           : DEFAULT_MIN_LONG_BRANCH_PERCENT,
       maxLongBranchPercent,
       removeSequentialBranches: nextForm.removeSequentialBranches,
+      barAlignmentMode: nextBarAlignmentMode,
+      ...(nextBarAlignmentMode === "custom"
+        ? {
+            timeSignatureSimilarityNumerator: nextNum,
+            timeSignatureSimilarityDenominator: nextDen,
+            timeSignatureTrackOffsets: nextOffsets,
+          }
+        : {}),
     });
     setHighlightAnchorBranch(nextForm.highlightAnchorBranch);
     storeAnchorHighlight(nextForm.highlightAnchorBranch);
@@ -2757,6 +3029,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       timeSignatureSimilarityDenominator: isMulti
         ? timeSignatureSimilarityDenominator
         : DEFAULT_TIME_SIGNATURE_DENOMINATOR,
+      barAlignmentMode: DEFAULT_BAR_ALIGNMENT_MODE,
     });
     if (!isMulti) {
       setTimeSignatureSimilarityRestrictEnabled(false);
@@ -2878,6 +3151,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       timeSignatureSimilarityRestrict: timeSignatureSimilarityRestrictEnabled,
       timeSignatureSimilarityNumerator,
       timeSignatureSimilarityDenominator,
+      barAlignmentMode: tuneForm.barAlignmentMode,
     });
     rebuildGraphAndSyncViz();
     syncTuneFormFromEngine();
@@ -3698,16 +3972,34 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     customAnchor,
   });
 
-  const segmentCount = React.useMemo(
+  const baseBpmBarLayout = React.useMemo(
     () =>
-      resolveBpmBarActiveSegment(
+      resolveBpmBarPulseLayout(
         bpmBarConfig,
         null,
         null,
         vizDataRef.current?.beats,
-      ).segmentCount,
+        0,
+      ),
     [bpmBarConfig],
   );
+  const segmentCount = dynamicBpmBarLayout
+    ? dynamicBpmBarLayout.segmentCount
+    : baseBpmBarLayout.segmentCount;
+  const bpmBarGroups = dynamicBpmBarLayout
+    ? dynamicBpmBarLayout.groups
+    : baseBpmBarLayout.groups;
+  const bpmBarGroupStartSet = React.useMemo(
+    () =>
+      new Set(
+        dynamicBpmBarLayout
+          ? dynamicBpmBarLayout.groupStartIndices
+          : baseBpmBarLayout.groupStartIndices,
+      ),
+    [dynamicBpmBarLayout, baseBpmBarLayout.groupStartIndices],
+  );
+  const barShapeKey = `${segmentCount ?? "solid"}|${bpmBarGroups?.join("+") ?? ""}`;
+  currentBarShapeKeyRef.current = barShapeKey;
 
   const isSmoothStyle = isSmoothBpmBarStyle(bpmBarStyle);
   const showSegmentOverlay =
@@ -3722,13 +4014,106 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
   };
 
   /**
+   * Applies a pulse or smooth fill sweep for a single beat or subdivision directly
+   * onto the BPM bar DOM elements.
+   */
+  const applyBpmBarSubdivisionVisual = React.useCallback(
+    (
+      activeSegCount: number | null,
+      segIndex: number | null,
+      beatIndex: number | null,
+      beat: BpmBarPulseBeat | null,
+      subdivisionIndex: number,
+      subdivisionsPerBeat: number,
+      useCurrentTimeCompensation: boolean,
+    ) => {
+      const runtime = bpmBarRuntimeRef.current;
+      const el = vizStatsRef.current;
+      if (!el) {
+        return;
+      }
+      const fillEl = smoothFillRef.current;
+      const player = playerRef.current;
+      const playbackRate =
+        runtime.playMode === "jukebox" ? (player?.getPlaybackRate?.() ?? 1) : 1;
+
+      if (runtime.isSmoothStyle) {
+        if (!fillEl) {
+          return;
+        }
+        const currentTimeSec =
+          useCurrentTimeCompensation &&
+          runtime.playMode === "jukebox" &&
+          player?.isPlaying?.()
+            ? player.getCurrentTime()
+            : null;
+        const anim = resolveBpmBarSmoothAnimation({
+          segmentCount: activeSegCount,
+          activeSegmentIndex: segIndex,
+          beatIndex,
+          beat,
+          playbackRate,
+          currentTimeSec,
+          subdivisionsPerBeat,
+          subdivisionIndex,
+        });
+        fillEl.classList.remove("is-animating", "is-downbeat");
+        if (!anim) {
+          for (const segEl of segmentRefs.current) {
+            segEl?.classList.remove("is-pulsing");
+          }
+          return;
+        }
+        fillEl.style.setProperty("--bpm-bar-from", String(anim.fromFraction));
+        fillEl.style.setProperty("--bpm-bar-to", String(anim.toFraction));
+        fillEl.style.setProperty("--bpm-bar-duration", `${anim.durationMs}ms`);
+        void fillEl.offsetWidth;
+        if (anim.isDownbeat) {
+          fillEl.classList.add("is-downbeat");
+        }
+        fillEl.classList.add("is-animating");
+        if (runtime.bpmBarStyle === "smooth-pulse") {
+          if (activeSegCount !== null && segIndex !== null) {
+            const segEl = segmentRefs.current[segIndex];
+            if (segEl) {
+              segEl.classList.remove("is-pulsing");
+              void segEl.offsetWidth;
+              segEl.classList.add("is-pulsing");
+            }
+          } else if (activeSegCount === null) {
+            void el.offsetWidth;
+            el.classList.add("pulse");
+          }
+        }
+        return;
+      }
+      if (activeSegCount !== null) {
+        if (segIndex !== null) {
+          const segEl = segmentRefs.current[segIndex];
+          if (segEl) {
+            segEl.classList.remove("is-pulsing");
+            void segEl.offsetWidth;
+            segEl.classList.add("is-pulsing");
+          }
+        }
+        return;
+      }
+      void el.offsetWidth;
+      el.classList.add("pulse");
+    },
+    [],
+  );
+
+  /**
    * Drives BPM bar pulse classes and smooth-fill CSS properties directly on the DOM
-   * so high-frequency beat callbacks never force React component commits.
+   * so high-frequency beat callbacks never force React component commits, morphing
+   * the bar layout only when a shifting meter section changes segment shape.
    */
   function triggerBpmBarPulse(
     beatIndex: number | null,
     beat: BpmBarPulseBeat | null,
   ) {
+    clearBpmBarSubdivisionTimers();
     const runtime = bpmBarRuntimeRef.current;
     const el = vizStatsRef.current;
     if (!el || !runtime.bpmBarConfig) {
@@ -3739,106 +4124,214 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       return;
     }
     el.classList.remove("pulse");
-    const { segmentCount: activeSegCount, activeSegmentIndex } =
-      resolveBpmBarActiveSegment(
+    const layout = resolveBpmBarPulseLayout(
+      runtime.bpmBarConfig,
+      beatIndex,
+      beat,
+      vizDataRef.current?.beats,
+      0,
+    );
+    const nextShapeKey = `${layout.segmentCount ?? "solid"}|${layout.groups?.join("+") ?? ""}`;
+    if (nextShapeKey !== currentBarShapeKeyRef.current) {
+      pendingMorphPulseRef.current = {
+        segIndex: layout.activeSegmentIndex,
+        beatIndex,
+        beat,
+        subdivisionIndex: 0,
+        subdivisionsPerBeat: layout.subdivisionsPerBeat,
+      };
+      setDynamicBpmBarLayout({
+        segmentCount: layout.segmentCount,
+        groups: layout.groups,
+        groupStartIndices: layout.groupStartIndices,
+      });
+    } else {
+      applyBpmBarSubdivisionVisual(
+        layout.segmentCount,
+        layout.activeSegmentIndex,
+        beatIndex,
+        beat,
+        0,
+        layout.subdivisionsPerBeat,
+        true,
+      );
+    }
+
+    const player = playerRef.current;
+    const playbackRate =
+      runtime.playMode === "jukebox" ? (player?.getPlaybackRate?.() ?? 1) : 1;
+
+    if (layout.subdivisionsPerBeat > 1 && beatIndex !== null && beat !== null) {
+      const ticks = resolveBpmBarBeatTicks(
         runtime.bpmBarConfig,
         beatIndex,
         beat,
         vizDataRef.current?.beats,
-      );
-    const fillEl = smoothFillRef.current;
-    if (runtime.isSmoothStyle) {
-      if (!fillEl) {
-        return;
-      }
-      const player = playerRef.current;
-      const playbackRate =
-        runtime.playMode === "jukebox" ? (player?.getPlaybackRate?.() ?? 1) : 1;
-      const currentTimeSec =
-        runtime.playMode === "jukebox" && player?.isPlaying?.()
-          ? player.getCurrentTime()
-          : null;
-      const anim = resolveBpmBarSmoothAnimation({
-        segmentCount: activeSegCount,
-        activeSegmentIndex,
-        beatIndex,
-        beat,
         playbackRate,
-        currentTimeSec,
-      });
-      fillEl.classList.remove("is-animating", "is-downbeat");
-      if (!anim) {
-        for (const segEl of segmentRefs.current) {
-          segEl?.classList.remove("is-pulsing");
+      );
+      for (const tick of ticks) {
+        if (tick.subdivisionIndex <= 0 || tick.offsetSeconds <= 0) {
+          continue;
         }
-        return;
+        const delayMs = Math.max(10, Math.round(tick.offsetSeconds * 1000));
+        bpmBarSubdivisionTimersRef.current.push(
+          window.setTimeout(() => {
+            const subLayout = resolveBpmBarPulseLayout(
+              runtime.bpmBarConfig!,
+              beatIndex,
+              beat,
+              vizDataRef.current?.beats,
+              tick.subdivisionIndex,
+            );
+            const subShapeKey = `${subLayout.segmentCount ?? "solid"}|${subLayout.groups?.join("+") ?? ""}`;
+            if (
+              subShapeKey !== currentBarShapeKeyRef.current ||
+              subLayout.meterLabel !== layout.meterLabel
+            ) {
+              updateLiveMeterForBeat(
+                runtime.bpmBarConfig,
+                beatIndex,
+                beat,
+                vizDataRef.current?.beats,
+                tick.subdivisionIndex,
+              );
+            }
+            if (subShapeKey !== currentBarShapeKeyRef.current) {
+              pendingMorphPulseRef.current = {
+                segIndex: subLayout.activeSegmentIndex,
+                beatIndex,
+                beat,
+                subdivisionIndex: tick.subdivisionIndex,
+                subdivisionsPerBeat: subLayout.subdivisionsPerBeat,
+              };
+              setDynamicBpmBarLayout({
+                segmentCount: subLayout.segmentCount,
+                groups: subLayout.groups,
+                groupStartIndices: subLayout.groupStartIndices,
+              });
+              return;
+            }
+            applyBpmBarSubdivisionVisual(
+              subLayout.segmentCount,
+              tick.segmentIndex,
+              beatIndex,
+              beat,
+              tick.subdivisionIndex,
+              subLayout.subdivisionsPerBeat,
+              false,
+            );
+          }, delayMs),
+        );
       }
-      fillEl.style.setProperty("--bpm-bar-from", String(anim.fromFraction));
-      fillEl.style.setProperty("--bpm-bar-to", String(anim.toFraction));
-      fillEl.style.setProperty("--bpm-bar-duration", `${anim.durationMs}ms`);
-      void fillEl.offsetWidth;
-      if (anim.isDownbeat) {
-        fillEl.classList.add("is-downbeat");
-      }
-      fillEl.classList.add("is-animating");
-      if (runtime.bpmBarStyle === "smooth-pulse") {
-        if (activeSegCount !== null && activeSegmentIndex !== null) {
-          const segEl = segmentRefs.current[activeSegmentIndex];
-          if (segEl) {
-            segEl.classList.remove("is-pulsing");
-            void segEl.offsetWidth;
-            segEl.classList.add("is-pulsing");
-          }
-        } else if (activeSegCount === null) {
-          void el.offsetWidth;
-          el.classList.add("pulse");
-        }
-      }
-      return;
     }
-    if (activeSegCount !== null) {
-      if (activeSegmentIndex !== null) {
-        const segEl = segmentRefs.current[activeSegmentIndex];
-        if (segEl) {
-          segEl.classList.remove("is-pulsing");
-          void segEl.offsetWidth;
-          segEl.classList.add("is-pulsing");
-        }
-      }
-      return;
-    }
-    void el.offsetWidth;
-    el.classList.add("pulse");
   }
 
   React.useLayoutEffect(() => {
+    const prevKey = prevBarShapeKeyRef.current;
+    prevBarShapeKeyRef.current = barShapeKey;
+    const pending = pendingMorphPulseRef.current;
+    if (pending) {
+      pendingMorphPulseRef.current = null;
+      applyBpmBarSubdivisionVisual(
+        segmentCount,
+        pending.segIndex,
+        pending.beatIndex,
+        pending.beat,
+        pending.subdivisionIndex,
+        pending.subdivisionsPerBeat,
+        pending.subdivisionIndex === 0,
+      );
+      const container = bpmBarSegmentsContainerRef.current;
+      if (container && prevKey !== null && prevKey !== barShapeKey) {
+        container.classList.remove("is-meter-shift");
+        void container.offsetWidth;
+        container.classList.add("is-meter-shift");
+      }
+      return;
+    }
     clearBpmBarPulse();
-  }, [bpmBarEnabled, bpmBarStyle, segmentCount, clearBpmBarPulse]);
+  }, [
+    bpmBarEnabled,
+    bpmBarStyle,
+    segmentCount,
+    barShapeKey,
+    bpmBarGrouping,
+    clearBpmBarPulse,
+    applyBpmBarSubdivisionVisual,
+  ]);
 
   const renderBpmBarSegments = (overlay: boolean) => {
     if (segmentCount === null) {
       return null;
     }
-    const baseClass =
-      segmentCount > 8 ? "bpm-bar-segments is-dense" : "bpm-bar-segments";
+    const hasGroups = !overlay && bpmBarGroups !== null && bpmBarGroups.length >= 2;
+    const classes = ["bpm-bar-segments"];
+    if (segmentCount > 8) {
+      classes.push("is-dense");
+    }
+    if (overlay) {
+      classes.push("is-overlay");
+    }
+    if (hasGroups) {
+      classes.push("has-groups");
+    }
+
+    const renderSegmentSpan = (idx: number) => {
+      const segClass =
+        idx === 0
+          ? "bpm-bar-segment is-downbeat"
+          : bpmBarGroupStartSet.has(idx)
+            ? "bpm-bar-segment is-group-accent"
+            : "bpm-bar-segment";
+      return (
+        <span
+          key={idx}
+          ref={(node) => {
+            segmentRefs.current[idx] = node;
+          }}
+          data-bpm-segment={idx + 1}
+          className={segClass}
+        />
+      );
+    };
+
+    if (hasGroups && bpmBarGroups) {
+      let cursor = 0;
+      return (
+        <div
+          id="bpm-bar-segments"
+          ref={bpmBarSegmentsContainerRef}
+          className={classes.join(" ")}
+          aria-hidden="true"
+        >
+          {bpmBarGroups.map((groupSize, groupIdx) => {
+            const start = cursor;
+            cursor += groupSize;
+            return (
+              <span
+                key={groupIdx}
+                className="bpm-bar-group"
+                data-bpm-group={groupIdx + 1}
+                style={{ flex: groupSize }}
+              >
+                {Array.from({ length: groupSize }, (_, offset) =>
+                  renderSegmentSpan(start + offset),
+                )}
+              </span>
+            );
+          })}
+        </div>
+      );
+    }
+
     return (
       <div
         id="bpm-bar-segments"
-        className={overlay ? `${baseClass} is-overlay` : baseClass}
+        ref={bpmBarSegmentsContainerRef}
+        className={classes.join(" ")}
         aria-hidden="true"
       >
-        {Array.from({ length: segmentCount }, (_, idx) => (
-          <span
-            key={idx}
-            ref={(node) => {
-              segmentRefs.current[idx] = node;
-            }}
-            data-bpm-segment={idx + 1}
-            className={
-              idx === 0 ? "bpm-bar-segment is-downbeat" : "bpm-bar-segment"
-            }
-          />
-        ))}
+        {Array.from({ length: segmentCount }, (_, idx) => renderSegmentSpan(idx))}
       </div>
     );
   };
@@ -4133,6 +4626,7 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       engineRef.current?.updateConfig({ timeSignatureTrackOffsets: next });
       if (
         timeSignatureSimilarityRestrictEnabled ||
+        tuneForm.barAlignmentMode === "custom" ||
         (multiTrackEnabledRef.current && timeSignatureBranchingEnabled)
       ) {
         rebuildGraphAndSyncViz();
@@ -4206,7 +4700,11 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
         multiTrackEnabledRef.current &&
         timeSignatureBranchingEnabled &&
         timeSignatureBranchMode === "overwrite";
-      if (timeSignatureSimilarityRestrictEnabled && !isOverwrite) {
+      if (
+        (timeSignatureSimilarityRestrictEnabled ||
+          tuneForm.barAlignmentMode === "custom") &&
+        !isOverwrite
+      ) {
         rebuildGraphAndSyncViz();
         syncTuneFormFromEngine();
       }
@@ -4227,7 +4725,11 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
         multiTrackEnabledRef.current &&
         timeSignatureBranchingEnabled &&
         timeSignatureBranchMode === "overwrite";
-      if (timeSignatureSimilarityRestrictEnabled && !isOverwrite) {
+      if (
+        (timeSignatureSimilarityRestrictEnabled ||
+          tuneForm.barAlignmentMode === "custom") &&
+        !isOverwrite
+      ) {
         rebuildGraphAndSyncViz();
         syncTuneFormFromEngine();
       }
@@ -4304,13 +4806,18 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     onBpmBarNumeratorChange: (numerator: number) => {
       const clamped = clampTimeSignatureNumerator(numerator);
       storeBpmBarNumerator(clamped);
+      storeBpmBarGrouping("");
       setBpmBarNumerator(clamped);
+      setBpmBarGrouping("");
       if (!multiTrackEnabledRef.current) {
         setTimeSignatureSimilarityNumerator(clamped);
         engineRef.current?.updateConfig({
           timeSignatureSimilarityNumerator: clamped,
         });
-        if (timeSignatureSimilarityRestrictEnabled) {
+        if (
+          timeSignatureSimilarityRestrictEnabled ||
+          tuneForm.barAlignmentMode === "custom"
+        ) {
           rebuildGraphAndSyncViz();
           syncTuneFormFromEngine();
         }
@@ -4321,22 +4828,81 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     onBpmBarDenominatorChange: (denominator: number) => {
       const clamped = clampTimeSignatureDenominator(denominator);
       storeBpmBarDenominator(clamped);
+      storeBpmBarGrouping("");
       setBpmBarDenominator(clamped);
+      setBpmBarGrouping("");
       if (!multiTrackEnabledRef.current) {
         setTimeSignatureSimilarityDenominator(clamped);
         engineRef.current?.updateConfig({
           timeSignatureSimilarityDenominator: clamped,
         });
-        if (timeSignatureSimilarityRestrictEnabled) {
+        if (
+          timeSignatureSimilarityRestrictEnabled ||
+          tuneForm.barAlignmentMode === "custom"
+        ) {
           rebuildGraphAndSyncViz();
           syncTuneFormFromEngine();
         }
         persistCurrentTuning();
       }
     },
+    bpmBarGrouping,
+    onBpmBarGroupingChange: (grouping: string) => {
+      const trimmed = grouping.trim();
+      storeBpmBarGrouping(trimmed);
+      setBpmBarGrouping(trimmed);
+    },
     bpmBarBeatOffset,
     onBpmBarBeatOffsetChange: (offset: number) => {
       multiTuningProps.onTimeSignatureTrackOffsetChange(0, offset);
+    },
+    meterMapSections: meterMapState.sections,
+    meterMapSource: meterMapState.source,
+    meterMapCuratedEntry: meterMapState.curatedEntry,
+    meterMapCuratedDisabled: meterMapState.curatedDisabled,
+    meterMapCurrentTimeSec: counters.get().jukeboxCurrentSeconds,
+    meterMapCurrentBeatIndex: lastBeatRef.current,
+    meterMapBeats: vizBeats,
+    onMeterMapSectionsChange: (nextSections: MeterSection[]) => {
+      const clean = normalizeMeterSections(nextSections);
+      const trackId = fingerprintRef.current;
+      if (clean.length === 0) {
+        storeTrackMeterMapOverride(trackId, null);
+      } else {
+        storeTrackMeterMapOverride(trackId, { sections: clean });
+      }
+      setMeterMapState(
+        resolveTrackMeterMapState({
+          trackId,
+          title: analysis?.track?.title,
+          artist: analysis?.track?.artist,
+          filename: file?.name,
+        }),
+      );
+    },
+    onMeterMapCuratedDisabledChange: (disabled: boolean) => {
+      const trackId = fingerprintRef.current;
+      storeTrackMeterMapOverride(trackId, disabled ? null : { useCurated: true });
+      setMeterMapState(
+        resolveTrackMeterMapState({
+          trackId,
+          title: analysis?.track?.title,
+          artist: analysis?.track?.artist,
+          filename: file?.name,
+        }),
+      );
+    },
+    onMeterMapReset: () => {
+      const trackId = fingerprintRef.current;
+      storeTrackMeterMapOverride(trackId, null);
+      setMeterMapState(
+        resolveTrackMeterMapState({
+          trackId,
+          title: analysis?.track?.title,
+          artist: analysis?.track?.artist,
+          filename: file?.name,
+        }),
+      );
     },
     branchLookaheadEnabled,
     onBranchLookaheadEnabledChange: (enabled: boolean) => {
@@ -4591,7 +5157,11 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
                       <span
                         key={idx}
                         data-bpm-tick={idx + 1}
-                        className="bpm-bar-smooth-tick"
+                        className={
+                          bpmBarGroupStartSet.has(idx + 1)
+                            ? "bpm-bar-smooth-tick is-group-boundary"
+                            : "bpm-bar-smooth-tick"
+                        }
                         style={{
                           left: `${((idx + 1) / segmentCount) * 100}%`,
                         }}

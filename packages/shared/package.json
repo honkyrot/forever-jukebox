@@ -17,6 +17,7 @@
     "./ui/toastQueue": "./src/ui/toastQueue.ts",
     "./ui/Toast.css": "./src/ui/Toast.css",
     "./ui/CustomAnchorEditor": "./src/ui/CustomAnchorEditor.tsx",
+    "./ui/MeterMapEditor": "./src/ui/MeterMapEditor.tsx",
     "./ui/SpectrumStrip": "./src/ui/SpectrumStrip.tsx",
     "./ui/SocialLinks": "./src/ui/SocialLinks.tsx",
     "./ui/LoadingProgress": "./src/ui/LoadingProgress.tsx",

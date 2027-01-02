@@ -1,5 +1,7 @@
 import { useLayoutEffect, useState } from "react";
 import {
+  DEFAULT_BAR_ALIGNMENT_MODE,
+  formatTimeSignatureGrouping,
   hasNonDefaultExtras,
   MAX_MAX_BRANCHES,
   MAX_TIME_SIGNATURE_NUMERATOR,
@@ -7,8 +9,11 @@ import {
   MIN_MAX_BRANCHES,
   MIN_TIME_SIGNATURE_NUMERATOR,
   MIN_TIME_SIGNATURE_TRACK_OFFSET,
-  TIME_SIGNATURE_DENOMINATOR_OPTIONS,
+  normalizeBarAlignmentMode,
+  resolveDefaultTimeSignatureGrouping,
   resolveTimeSignatureBranchStepBeats,
+  resolveTimeSignaturePulseSpec,
+  TIME_SIGNATURE_DENOMINATOR_OPTIONS,
   type TimeSignatureBranchMode,
 } from "@forever-jukebox/shared";
 import type { JukeboxAudioMode } from "@forever-jukebox/shared/audio/BufferedAudioPlayer";
@@ -55,6 +60,7 @@ import {
   getTuningFormValues,
   hasNonDefaultTuning,
   resetExtrasDefaults,
+  resetTrackMeterMap,
   resetTuningDefaults,
   setAutocanonizerBarLockBeatsPerBar,
   setAutocanonizerBarLockEnabled,
@@ -67,12 +73,14 @@ import {
   setBpmBarBeatOffset,
   setBpmBarDenominator,
   setBpmBarEnabled,
+  setBpmBarGrouping,
   setBpmBarMetronomeEnabled,
   setBpmBarMetronomeVolumePct,
   setBpmBarNumerator,
   setBpmBarTimeSignatureMode,
   setCoverSyncEnabled,
   setCrossTrackOnly,
+  setCuratedMeterMapDisabled,
   setMixTrackGainPct,
   setNormalizeVolumeEnabled,
   setPostMixNormalizeVolumeEnabled,
@@ -93,6 +101,7 @@ import {
   setTimeSignatureSimilarityNumerator,
   setTimeSignatureSimilarityRestrictEnabled,
   setTimeSignatureTrackOffset,
+  setTrackMeterMapSections,
   type ExtrasFormValues,
   type TuningFormValues,
 } from "../../playback";
@@ -117,6 +126,7 @@ import { isInstrumentalModeAvailable } from "@forever-jukebox/shared/audio/instr
 import { getAppContext } from "../../runtime";
 import { useAppStore } from "../../store";
 import { AudioVisualizerPanel } from "./AudioVisualizerPanel";
+import { MeterMapEditor } from "@forever-jukebox/shared/ui/MeterMapEditor";
 import { Modal } from "@forever-jukebox/shared/ui/Modal";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -259,15 +269,31 @@ export function TuningModal() {
   const bpmBarTimeSignatureMode = useAppStore((s) => s.bpmBarTimeSignatureMode);
   const bpmBarNumerator = useAppStore((s) => s.bpmBarNumerator);
   const bpmBarDenominator = useAppStore((s) => s.bpmBarDenominator);
+  const bpmBarGrouping = useAppStore((s) => s.bpmBarGrouping);
   const bpmBarBeatOffset = useAppStore((s) => s.bpmBarBeatOffset);
+  const meterMapSections = useAppStore((s) => s.meterMapSections);
+  const meterMapSource = useAppStore((s) => s.meterMapSource);
+  const meterMapCuratedEntry = useAppStore((s) => s.meterMapCuratedEntry);
+  const meterMapCuratedDisabled = useAppStore((s) => s.meterMapCuratedDisabled);
+  const jukeboxCurrentSeconds = useAppStore((s) => s.jukeboxCurrentSeconds);
+  const lastBeatIndex = useAppStore((s) => s.lastBeatIndex);
+  const vizBeats = useAppStore((s) => s.vizData?.beats);
   const metronomeEnabled = useAppStore((s) => s.metronomeEnabled);
   const metronomeVolumePct = useAppStore((s) => s.metronomeVolumePct);
+  const bpmBarPulseSpec = resolveTimeSignaturePulseSpec(
+    bpmBarNumerator,
+    bpmBarDenominator,
+    bpmBarGrouping,
+  );
   const bpmBarSegmentCount = Math.min(
     MAX_BPM_BAR_SEGMENTS,
-    Math.max(
-      1,
-      resolveTimeSignatureBranchStepBeats(bpmBarNumerator, bpmBarDenominator),
-    ),
+    Math.max(1, bpmBarPulseSpec.subdivisionsPerBar),
+  );
+  const bpmBarDefaultGroupingText = formatTimeSignatureGrouping(
+    resolveDefaultTimeSignatureGrouping(bpmBarNumerator, bpmBarDenominator),
+  );
+  const bpmBarActiveGroupingText = formatTimeSignatureGrouping(
+    bpmBarPulseSpec.groups,
   );
   const visualPreferences = useAppStore((s) => s.visualPreferences);
   const audioNormalizationEnabled = useAppStore(
@@ -536,8 +562,11 @@ export function TuningModal() {
     refreshTuningForm();
   };
 
+  const activeBarAlignmentMode =
+    form?.barAlignmentMode ?? DEFAULT_BAR_ALIGNMENT_MODE;
   const requiresTimeSignature =
     timeSignatureSimilarityRestrictEnabled ||
+    activeBarAlignmentMode === "custom" ||
     (multiTrackEnabled && timeSignatureBranchingEnabled);
   const showBpmBarPanel = bpmBarEnabled || requiresTimeSignature;
   const showTimeSignatureFraction =
@@ -583,8 +612,43 @@ export function TuningModal() {
     </label>
   );
 
+  const barAlignmentHintKey =
+    activeBarAlignmentMode === "context"
+      ? "tuning.barAlignmentContextHint"
+      : activeBarAlignmentMode === "custom"
+        ? "tuning.barAlignmentCustomHint"
+        : "tuning.barAlignmentStrictHint";
+
+  const renderBarAlignmentGroup = () => (
+    <div className="multi-time-sig-group">
+      <div className="multi-time-sig-mode">
+        <label htmlFor="bar-alignment-mode">
+          {t("tuning.barAlignmentLabel")}
+        </label>
+        <select
+          id="bar-alignment-mode"
+          value={activeBarAlignmentMode}
+          onChange={(event) =>
+            setFormField(
+              "barAlignmentMode",
+              normalizeBarAlignmentMode(event.target.value),
+            )
+          }
+        >
+          <option value="strict">{t("tuning.barAlignmentStrict")}</option>
+          <option value="context">{t("tuning.barAlignmentContext")}</option>
+          <option value="custom">{t("tuning.barAlignmentCustom")}</option>
+        </select>
+      </div>
+      <div className="hint">{t(barAlignmentHintKey)}</div>
+    </div>
+  );
+
   const renderSimilarityRestrictGroup = (includeSingleTrackOffset: boolean) => {
     const singleTrackOffset = timeSignatureTrackOffsets[0] ?? 0;
+    const showCustomSignatureControls =
+      timeSignatureSimilarityRestrictEnabled ||
+      activeBarAlignmentMode === "custom";
     return (
       <div className="multi-time-sig-group">
         <label>
@@ -602,7 +666,7 @@ export function TuningModal() {
           />{" "}
           {t("tuning.timeSignatureSimilarityRestrict")}
         </label>
-        {timeSignatureSimilarityRestrictEnabled ? (
+        {showCustomSignatureControls ? (
           <div
             id="multi-time-sig-restrict-controls"
             className="multi-time-sig-controls"
@@ -719,7 +783,9 @@ export function TuningModal() {
             <div className="hint">
               {isTimeSignatureOverwrite
                 ? t("tuning.timeSignatureOverriddenHint")
-                : t("tuning.timeSignatureSimilarityRestrictHint")}
+                : timeSignatureSimilarityRestrictEnabled
+                  ? t("tuning.timeSignatureSimilarityRestrictHint")
+                  : t("tuning.timeSignatureCustomAllBeatsHint")}
             </div>
           </div>
         ) : null}
@@ -920,6 +986,7 @@ export function TuningModal() {
                 {t("tuning.highlightAnchor")}
               </label>
             </div>
+            {playMode === "jukebox" ? renderBarAlignmentGroup() : null}
             {!multiTrackEnabled && playMode === "jukebox"
               ? renderSimilarityRestrictGroup(true)
               : null}
@@ -1152,7 +1219,8 @@ export function TuningModal() {
                     </div>
                   ) : null}
                   {timeSignatureBranchingEnabled ||
-                  timeSignatureSimilarityRestrictEnabled ? (
+                  timeSignatureSimilarityRestrictEnabled ||
+                  activeBarAlignmentMode === "custom" ? (
                     <div
                       id="multi-time-sig-offsets-panel"
                       className="multi-time-sig-controls"
@@ -2290,7 +2358,33 @@ export function TuningModal() {
                         count: bpmBarSegmentCount,
                       },
                     )}
+                    {bpmBarActiveGroupingText
+                      ? ` · ${bpmBarActiveGroupingText}`
+                      : ""}
                   </span>
+                </div>
+              ) : null}
+              {showTimeSignatureFraction &&
+              bpmBarPulseSpec.subdivisionsPerBar >= 5 &&
+              bpmBarPulseSpec.subdivisionsPerBar <= MAX_BPM_BAR_SEGMENTS ? (
+                <div className="multi-time-sig-mode bpm-bar-grouping-row">
+                  <label htmlFor="bpm-bar-grouping">
+                    {t("tuning.bpmBarGroupingLabel")}
+                  </label>
+                  <input
+                    id="bpm-bar-grouping"
+                    type="text"
+                    inputMode="numeric"
+                    aria-label={t("tuning.bpmBarGroupingLabel")}
+                    placeholder={
+                      bpmBarDefaultGroupingText ||
+                      String(bpmBarPulseSpec.subdivisionsPerBar)
+                    }
+                    value={bpmBarGrouping}
+                    onChange={(event) =>
+                      setBpmBarGrouping(getAppContext(), event.target.value)
+                    }
+                  />
                 </div>
               ) : null}
               {showBeatOffsetStepper ? (
@@ -2346,6 +2440,61 @@ export function TuningModal() {
                     </button>
                   </div>
                 </div>
+              ) : null}
+              {bpmBarEnabled && !multiTrackEnabled ? (
+                <MeterMapEditor
+                  sections={meterMapSections}
+                  source={meterMapSource}
+                  curatedEntry={meterMapCuratedEntry}
+                  curatedDisabled={meterMapCuratedDisabled}
+                  bpmBarTimeSignatureMode={bpmBarTimeSignatureMode}
+                  currentTimeSec={jukeboxCurrentSeconds}
+                  currentBeatIndex={lastBeatIndex}
+                  beats={vizBeats}
+                  defaultNumerator={bpmBarNumerator}
+                  defaultDenominator={bpmBarDenominator}
+                  barAlignmentMode={activeBarAlignmentMode}
+                  labels={{
+                    title: t("tuning.meterMapTitle"),
+                    builtInBadge: (name) =>
+                      t("tuning.meterMapBuiltInBadge", { name }),
+                    customBadge: (count) =>
+                      t("tuning.meterMapCustomBadge", { count }),
+                    disabledBadge: t("tuning.meterMapDisabledBadge"),
+                    hintAutoRequired: t("tuning.meterMapAutoHint"),
+                    pinAtCurrent: (time) =>
+                      t("tuning.meterMapPinAtCurrent", { time }),
+                    usePhraseContext: t("tuning.meterMapUsePhraseContext"),
+                    disableBuiltIn: t("tuning.meterMapDisableBuiltIn"),
+                    enableBuiltIn: t("tuning.meterMapEnableBuiltIn"),
+                    resetToDefault: t("tuning.meterMapResetToDefault"),
+                    clearAll: t("tuning.meterMapClearAll"),
+                    jsonToggle: t("tuning.meterMapJsonToggle"),
+                    jsonApply: t("tuning.meterMapJsonApply"),
+                    jsonCopy: t("tuning.meterMapJsonCopy"),
+                    jsonCopied: t("tuning.meterMapJsonCopied"),
+                    timeAria: t("tuning.meterMapTimeAria"),
+                    numeratorAria: t("tuning.timeSignatureNumeratorAria"),
+                    denominatorAria: t("tuning.timeSignatureDenominatorAria"),
+                    groupingPlaceholder: t("tuning.meterMapGroupingPlaceholder"),
+                    groupingAria: t("tuning.bpmBarGroupingLabel"),
+                    removeAria: t("tuning.meterMapRemoveAria"),
+                    patternBadge: (count) =>
+                      t("tuning.meterMapPatternBadge", { count }),
+                  }}
+                  onSectionsChange={(nextSections) =>
+                    setTrackMeterMapSections(getAppContext(), nextSections)
+                  }
+                  onCuratedDisabledChange={(disabled) =>
+                    setCuratedMeterMapDisabled(getAppContext(), disabled)
+                  }
+                  onReset={() => resetTrackMeterMap(getAppContext())}
+                  onSwitchToPhraseContext={
+                    isJukeboxMode
+                      ? () => setFormField("barAlignmentMode", "context")
+                      : undefined
+                  }
+                />
               ) : null}
               </div>
             ) : null}

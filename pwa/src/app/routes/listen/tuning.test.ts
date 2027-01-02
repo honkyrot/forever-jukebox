@@ -43,6 +43,8 @@ describe("tuneFormChanged", () => {
     expect(tuneFormChanged(FORM, { ...FORM, minLongBranchPercent: 10 })).toBe(true);
     expect(tuneFormChanged(FORM, { ...FORM, maxLongBranchPercent: 80 })).toBe(true);
     expect(tuneFormChanged(FORM, { ...FORM, justBackwards: true })).toBe(true);
+    expect(tuneFormChanged(FORM, { ...FORM, barAlignmentMode: "context" })).toBe(true);
+    expect(tuneFormChanged(FORM, { ...FORM, barAlignmentMode: "custom" })).toBe(true);
   });
 
   it("formats max jump distance checkpoints", () => {

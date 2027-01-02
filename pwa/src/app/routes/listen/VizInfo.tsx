@@ -39,6 +39,40 @@ function syncBpmDom(
 }
 
 /**
+ * Writes the live meter badge and shift flash directly to DOM nodes without
+ * causing React commits during playback.
+ */
+function syncMeterDom(
+  dividerEl: HTMLSpanElement | null,
+  groupEl: HTMLSpanElement | null,
+  valueEl: HTMLSpanElement | null,
+  meterText: string | null,
+  groupingText: string,
+  sectionLabel: string | null,
+  meterChanged: boolean,
+  hideMeter: boolean,
+) {
+  const visible = !hideMeter && Boolean(meterText);
+  if (dividerEl) {
+    dividerEl.classList.toggle("is-hidden", !visible);
+  }
+  if (groupEl) {
+    groupEl.classList.toggle("is-hidden", !visible);
+    groupEl.classList.toggle("is-meter-changed", visible && meterChanged);
+    if (visible && meterText) {
+      const details = [
+        sectionLabel,
+        groupingText ? `${meterText} (${groupingText})` : meterText,
+      ].filter(Boolean);
+      groupEl.title = details.join(" · ");
+    } else if (groupEl.title) {
+      groupEl.removeAttribute("title");
+    }
+  }
+  setText(valueEl, visible && meterText ? meterText : "");
+}
+
+/**
  * Writes an optional Autocanonizer voice readout directly to its DOM node:
  * dimmed "×" with tooltip when the voice never appears in the active canon,
  * "—" when temporarily silent on the current beat, or the formatted timestamp.
@@ -121,6 +155,9 @@ export function VizInfo({
   const bpmGroupRef = React.useRef<HTMLSpanElement | null>(null);
   const bpmValueRef = React.useRef<HTMLSpanElement | null>(null);
   const bpmArrowRef = React.useRef<HTMLSpanElement | null>(null);
+  const meterDividerRef = React.useRef<HTMLSpanElement | null>(null);
+  const meterGroupRef = React.useRef<HTMLSpanElement | null>(null);
+  const meterValueRef = React.useRef<HTMLSpanElement | null>(null);
 
   // Counters change several times a second; they reach the DOM directly,
   // so playback causes no React commit.
@@ -158,6 +195,16 @@ export function VizInfo({
         values.bpmText,
         values.bpmTrend,
       );
+      syncMeterDom(
+        meterDividerRef.current,
+        meterGroupRef.current,
+        meterValueRef.current,
+        values.liveMeterText,
+        values.liveMeterGroupingText,
+        values.liveMeterSectionLabel,
+        values.liveMeterChanged,
+        playMode === "wubmachine",
+      );
     };
     write(counters.get());
     return counters.subscribe(write);
@@ -165,6 +212,7 @@ export function VizInfo({
     counters,
     forceBranchActive,
     isQuadMix,
+    playMode,
     singleMultiActive,
     singleQuadActive,
     songSyncTrackTimes.length,
@@ -339,6 +387,20 @@ export function VizInfo({
               ref={bpmArrowRef}
               aria-hidden="true"
             ></span>
+          </span>
+          <span
+            id="viz-meter-divider"
+            className="viz-divider is-hidden"
+            ref={meterDividerRef}
+          >
+            ·
+          </span>
+          <span
+            id="viz-meter"
+            className="viz-meter is-hidden"
+            ref={meterGroupRef}
+          >
+            <span id="viz-meter-value" ref={meterValueRef}></span>
           </span>
         </span>
         {playMode === "jukebox" && bringItHomeMode ? (

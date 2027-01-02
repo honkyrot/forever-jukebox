@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from .audio import decode_audio
-from .beats import extract_beats
+from .beats import extract_beats, get_last_beat_tracker
 from .config import AnalysisConfig
 from .features import compute_frame_features
 from .segmentation import compute_novelty, segment_from_novelty
@@ -201,14 +201,14 @@ def _resolve_beats_per_bar(beat_numbers: List[int], default: int = 4) -> int:
     if current_bar_max > 0:
         bar_lengths.append(current_bar_max)
 
-    valid_lengths = [length for length in bar_lengths if 2 <= length <= 12]
+    valid_lengths = [length for length in bar_lengths if 2 <= length <= 16]
     if not valid_lengths:
         return default
     counts: Dict[int, int] = {}
     for length in valid_lengths:
         counts[length] = counts.get(length, 0) + 1
-    # Prefer the most frequent bar length; break ties toward larger/default meters cleanly.
-    return max(counts.items(), key=lambda item: (item[1], item[0]))[0]
+    # Prefer the most frequent bar length; break ties toward default meter, then larger meters.
+    return max(counts.items(), key=lambda item: (item[1], item[0] == default, item[0]))[0]
 
 
 def _resolve_steady_beats_per_bar(
@@ -234,7 +234,7 @@ def _resolve_steady_beats_per_bar(
         bars.append((current_bar_max, current_bar_in_tempo))
 
     steady_lengths = [
-        length for length, all_in_tempo in bars if all_in_tempo and 2 <= length <= 12
+        length for length, all_in_tempo in bars if all_in_tempo and 2 <= length <= 16
     ]
     if len(steady_lengths) >= 2:
         counts: Dict[int, int] = {}
@@ -291,6 +291,64 @@ def _normalize_beats_to_target_harmonic(
             default_beats_per_bar=default_beats_per_bar,
         )
     return list(beat_times), list(beat_numbers), list(beat_confidences)
+
+
+def _expand_local_halftime_runs(
+    beat_times: List[float],
+    beat_numbers: List[int],
+    beat_confidences: List[float],
+    target_period: float,
+    default_beats_per_bar: int = 4,
+    tol: float = 0.08,
+    min_run_intervals: int = 4,
+) -> Tuple[List[float], List[int], List[float]]:
+    """Subdivide local half-time (2x period) sections in place so real beats remain anchors."""
+    n = len(beat_times)
+    if n < min_run_intervals + 1 or target_period <= 0.0:
+        return list(beat_times), list(beat_numbers), list(beat_confidences)
+
+    half_period = 2.0 * target_period
+    half_runs: List[Tuple[int, int]] = []
+    run_start: Optional[int] = None
+    for i in range(n - 1):
+        dt = beat_times[i + 1] - beat_times[i]
+        if dt > 0.0 and abs(dt - half_period) / half_period <= tol:
+            if run_start is None:
+                run_start = i
+        elif run_start is not None:
+            if (i - run_start) >= min_run_intervals:
+                half_runs.append((run_start, i))
+            run_start = None
+    if run_start is not None and ((n - 1) - run_start) >= min_run_intervals:
+        half_runs.append((run_start, n - 1))
+
+    if not half_runs:
+        return list(beat_times), list(beat_numbers), list(beat_confidences)
+
+    subdivide_indices = set()
+    for start_idx, end_idx in half_runs:
+        for idx in range(start_idx, end_idx):
+            subdivide_indices.add(idx)
+
+    bar_len = _resolve_beats_per_bar(beat_numbers, default=default_beats_per_bar)
+    out_times: List[float] = []
+    out_numbers: List[int] = []
+    out_confidences: List[float] = []
+    for i in range(n):
+        t = float(beat_times[i])
+        num = int(beat_numbers[i]) if i < len(beat_numbers) else ((i % bar_len) + 1)
+        conf = float(beat_confidences[i]) if i < len(beat_confidences) else 1.0
+        out_times.append(t)
+        out_numbers.append(num)
+        out_confidences.append(conf)
+        if i in subdivide_indices and i + 1 < n:
+            mid = 0.5 * (t + float(beat_times[i + 1]))
+            out_times.append(mid)
+            # Mark inserted subdivision midpoint as a non-downbeat beat to preserve bar anchors.
+            out_numbers.append(2 if num == 1 else ((num % bar_len) + 1))
+            out_confidences.append(conf * 0.8)
+
+    return out_times, out_numbers, out_confidences
 
 
 def _extract_in_tempo_runs(
@@ -496,12 +554,20 @@ def force_steady_beat_grid(
         grid_confidences = [0.5] * len(grid_times)
         return grid_times, grid_numbers, grid_confidences
 
-    # Normalize half-time or double-time extractions to 1x relative to target_period.
+    # Normalize half-time or double-time extractions to 1x relative to target_period,
+    # then subdivide any remaining local half-time sections so they stay anchored.
     work_times, work_numbers, work_confidences = _normalize_beats_to_target_harmonic(
         beat_times,
         beat_numbers,
         beat_confidences,
         duration,
+        target_period,
+        default_beats_per_bar=default_beats_per_bar,
+    )
+    work_times, work_numbers, work_confidences = _expand_local_halftime_runs(
+        work_times,
+        work_numbers,
+        work_confidences,
         target_period,
         default_beats_per_bar=default_beats_per_bar,
     )
@@ -515,7 +581,8 @@ def force_steady_beat_grid(
             default_beats_per_bar=default_beats_per_bar,
         )
 
-    # Pass 1: fit the audio's actual period near target_period to eliminate cumulative drift.
+    # Pass 1: fit the audio's actual period near target_period using mean of inlier
+    # intervals to avoid discrete 50 fps (20 ms) frame-quantization bias.
     coarse_dts = [
         work_times[i + 1] - work_times[i]
         for i in range(len(work_times) - 1)
@@ -531,7 +598,7 @@ def force_steady_beat_grid(
             target_period,
             default_beats_per_bar=default_beats_per_bar,
         )
-    fitted_period = float(np.median(coarse_dts))
+    fitted_period = float(np.mean(coarse_dts))
 
     # Pass 2: isolate contiguous trusted anchor runs around fitted_period.
     tol_sec = min(0.10 * fitted_period, max(0.06 * fitted_period, 0.025))
@@ -553,14 +620,14 @@ def force_steady_beat_grid(
             default_beats_per_bar=default_beats_per_bar,
         )
 
-    # Refine fitted_period solely from intervals inside trusted anchor runs.
-    anchor_dts = [
-        work_times[i + 1] - work_times[i]
+    # Refine fitted_period from exact total run spans (sub-millisecond accurate even at 50 fps).
+    total_span = sum(
+        float(work_times[end_idx]) - float(work_times[start_idx])
         for start_idx, end_idx in runs
-        for i in range(start_idx, end_idx)
-    ]
-    if anchor_dts:
-        fitted_period = float(np.median(anchor_dts))
+    )
+    total_steps = sum(end_idx - start_idx for start_idx, end_idx in runs)
+    if total_steps > 0 and total_span > 0.0:
+        fitted_period = total_span / total_steps
 
     anchor_mask = [False] * len(work_times)
     for start_idx, end_idx in runs:
@@ -908,10 +975,15 @@ def analyze_audio(
         stage_name = f"beats.{stage}" if stage else "beats"
         report(mapped, stage_name)
 
+    extract_kwargs: Dict[str, Any] = {
+        "progress_cb": beat_progress if progress_cb else None,
+    }
+    if steady_bpm is not None:
+        extract_kwargs["forced_bpm"] = steady_bpm
     beat_times, beat_numbers, beat_confidences = extract_beats(
         audio,
         sample_rate,
-        progress_cb=beat_progress if progress_cb else None,
+        **extract_kwargs,
     )
     report(85, "beats")
     if not beat_times and steady_bpm is None:
@@ -1071,23 +1143,34 @@ def analyze_audio(
 
     sections = _sections_from_bars(bars, segments, duration)
 
-    tempos = []
-    for i in range(len(beat_times) - 1):
-        dt = beat_times[i + 1] - beat_times[i]
-        if dt > 0:
-            tempos.append(60.0 / dt)
-    if tempos:
-        tempo = float(np.median(tempos))
+    positive_dts = [
+        beat_times[i + 1] - beat_times[i]
+        for i in range(len(beat_times) - 1)
+        if beat_times[i + 1] > beat_times[i]
+    ]
+    if positive_dts:
+        median_dt = float(np.median(positive_dts))
+        # Average inlier intervals around the median to eliminate 50 fps (20 ms) frame-quantization bias.
+        inlier_dts = [
+            dt for dt in positive_dts if abs(dt - median_dt) <= 0.15 * median_dt
+        ]
+        effective_dt = float(np.mean(inlier_dts)) if inlier_dts else median_dt
+        tempo = 60.0 / effective_dt if effective_dt > 0.0 else 0.0
     elif steady_bpm is not None:
         tempo = float(steady_bpm)
     else:
         tempo = 0.0
 
+    detected_time_signature = _resolve_beats_per_bar(
+        beat_numbers,
+        default=config.time_signature,
+    )
     track_meta: Dict[str, Any] = {
         "duration": float(duration),
         "tempo": float(tempo),
-        "time_signature": float(config.time_signature),
+        "time_signature": float(detected_time_signature),
         "bpm_multiplier": float(multiplier),
+        "beat_tracker": get_last_beat_tracker(),
     }
     if steady_bpm is not None:
         track_meta["forced_bpm"] = float(steady_bpm)

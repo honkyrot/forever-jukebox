@@ -4,23 +4,38 @@ import {
   clampTimeSignatureTrackOffset,
   DEFAULT_TIME_SIGNATURE_DENOMINATOR,
   DEFAULT_TIME_SIGNATURE_NUMERATOR,
+  findCuratedMeterMap,
+  formatMeterLabel,
+  formatTimeSignatureGrouping,
+  normalizeMeterSections,
+  resolveMeterAtBeat,
+  resolveTimeSignatureAccentTier,
   resolveTimeSignatureBeatPosition,
   resolveTimeSignatureBranchStepBeats,
+  resolveTimeSignaturePulseSpec,
+  type BarAlignmentMode,
+  type MeterSection,
+  type MetronomeAccentTier,
   type QuantumBase,
   type TimeSignatureBranchMode,
+  type TrackMeterMap,
+  type WaveformMeterGridConfig,
 } from "@forever-jukebox/shared";
 import {
   DEFAULT_METRONOME_BEAT_OFFSET,
   MAX_REASONABLE_BAR_BEATS,
   isMetronomeDownbeat,
   resolveBeatsPerBar,
+  type MetronomeScheduledTick,
 } from "@forever-jukebox/shared/audio/MetronomeOverlayService";
 
 const BPM_BAR_MODE_STORAGE_KEY = "fj-bpm-bar-ts-mode";
 const BPM_BAR_NUM_STORAGE_KEY = "fj-bpm-bar-ts-num";
 const BPM_BAR_DEN_STORAGE_KEY = "fj-bpm-bar-ts-den";
+const BPM_BAR_GROUPING_STORAGE_KEY = "fj-bpm-bar-ts-grouping";
 const BPM_BAR_OFFSET_STORAGE_KEY = "fj-bpm-bar-ts-offset";
 const BPM_BAR_STYLE_STORAGE_KEY = "fj-bpm-bar-style";
+const METER_MAP_OVERRIDES_STORAGE_KEY = "fj-meter-map-overrides";
 
 export type BpmBarTimeSignatureMode = "auto" | "off" | "custom";
 export type BpmBarStyle = "pulse" | "smooth" | "smooth-pulse";
@@ -33,12 +48,31 @@ export const MIN_BPM_BAR_SMOOTH_DURATION_MS = 50;
 export const MAX_BPM_BAR_SMOOTH_DURATION_MS = 8000;
 export const MAX_BPM_BAR_SEGMENTS = 16;
 export const MAX_STORED_BPM_BAR_OFFSETS = 500;
+export const MAX_STORED_METER_MAP_TRACKS = 200;
+
+export type StoredTrackMeterMapOverride =
+  | { disabled: true }
+  | { useCurated: true }
+  | { disabled?: false; useCurated?: false; sections: MeterSection[] };
+
+export interface ResolvedTrackMeterMapState {
+  source: "user" | "curated" | "none";
+  sections: MeterSection[];
+  curatedEntry: TrackMeterMap | null;
+  curatedDisabled: boolean;
+}
+
+export interface HudMeterReadout {
+  label: string | null;
+  groupingLabel: string;
+  sectionLabel: string | null;
+}
 
 export type BpmBarPulseBeat = Pick<
   QuantumBase,
   "which" | "localWhich" | "trackIndex" | "indexInParent" | "parent"
 > &
-  Partial<Pick<QuantumBase, "start" | "duration">>;
+  Partial<Pick<QuantumBase, "start" | "duration" | "children">>;
 
 export interface BpmBarSmoothAnimation {
   fromFraction: number;
@@ -51,6 +85,7 @@ export interface BpmBarTimeSignatureInput {
   bpmBarTimeSignatureMode: BpmBarTimeSignatureMode;
   bpmBarNumerator: number;
   bpmBarDenominator: number;
+  bpmBarGrouping?: string;
   bpmBarBeatOffset: number;
   multiTrackEnabled: boolean;
   coverSyncEnabled: boolean;
@@ -62,6 +97,8 @@ export interface BpmBarTimeSignatureInput {
   timeSignatureSimilarityRestrictEnabled: boolean;
   timeSignatureSimilarityNumerator: number;
   timeSignatureSimilarityDenominator: number;
+  barAlignmentMode?: BarAlignmentMode;
+  meterSections?: readonly MeterSection[] | null;
   metronomeEnabled: boolean;
   metronomeDetectedBeatsPerBar: number;
 }
@@ -69,6 +106,27 @@ export interface BpmBarTimeSignatureInput {
 export interface BpmBarSegmentState {
   segmentCount: number | null;
   activeSegmentIndex: number | null;
+}
+
+export interface BpmBarPulseLayout extends BpmBarSegmentState {
+  subdivisionsPerBeat: number;
+  groups: number[] | null;
+  groupStartIndices: number[];
+  accentTier: MetronomeAccentTier | null;
+  meterLabel: string | null;
+  groupingLabel: string;
+  sectionLabel: string | null;
+  fromMeterMap: boolean;
+  firesTick: boolean;
+}
+
+export interface BpmBarScheduledBeatTick extends MetronomeScheduledTick {
+  subdivisionIndex: number;
+  segmentIndex: number | null;
+  segmentCount?: number | null;
+  meterLabel?: string | null;
+  groupingLabel?: string;
+  sectionLabel?: string | null;
 }
 
 export interface EffectiveMetronomeConfig {
@@ -221,6 +279,39 @@ export function storeBpmBarDenominator(denominator: number): void {
 }
 
 /**
+ * Reads the persisted additive accent-grouping string (e.g. "2+2+3") from localStorage.
+ */
+export function resolveStoredBpmBarGrouping(): string {
+  if (typeof localStorage === "undefined") {
+    return "";
+  }
+  try {
+    return (localStorage.getItem(BPM_BAR_GROUPING_STORAGE_KEY) ?? "").trim();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Persists or clears the additive accent-grouping override in localStorage.
+ */
+export function storeBpmBarGrouping(grouping: string): void {
+  if (typeof localStorage === "undefined") {
+    return;
+  }
+  const trimmed = grouping.trim();
+  try {
+    if (!trimmed) {
+      localStorage.removeItem(BPM_BAR_GROUPING_STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(BPM_BAR_GROUPING_STORAGE_KEY, trimmed);
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
+/**
  * Parses the per-song beat-offset map from localStorage, ignoring legacy
  * scalar values or malformed entries.
  */
@@ -307,6 +398,165 @@ export function storeBpmBarBeatOffsetForTrack(
 }
 
 /**
+ * Parses per-track custom meter-map overrides from localStorage, ignoring
+ * malformed JSON or invalid entries.
+ */
+export function readStoredTrackMeterMapOverrides(): Record<
+  string,
+  StoredTrackMeterMapOverride
+> {
+  if (typeof localStorage === "undefined") {
+    return {};
+  }
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(METER_MAP_OVERRIDES_STORAGE_KEY);
+  } catch {
+    return {};
+  }
+  if (!raw) {
+    return {};
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const result: Record<string, StoredTrackMeterMapOverride> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      const trimmedKey = key.trim();
+      if (
+        !trimmedKey ||
+        !value ||
+        typeof value !== "object" ||
+        Array.isArray(value)
+      ) {
+        continue;
+      }
+      const entry = value as Record<string, unknown>;
+      if (entry.disabled === true) {
+        result[trimmedKey] = { disabled: true };
+        continue;
+      }
+      if (entry.useCurated === true) {
+        result[trimmedKey] = { useCurated: true };
+        continue;
+      }
+      if (Array.isArray(entry.sections)) {
+        const clean = normalizeMeterSections(entry.sections as MeterSection[]);
+        if (clean.length > 0) {
+          result[trimmedKey] = { sections: clean };
+        }
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Resolves the stored meter-map override for a track ID, returning null if unset.
+ */
+export function resolveStoredTrackMeterMapOverride(
+  trackId?: string | null,
+): StoredTrackMeterMapOverride | null {
+  const id = typeof trackId === "string" ? trackId.trim() : "";
+  if (!id) {
+    return null;
+  }
+  const map = readStoredTrackMeterMapOverrides();
+  return map[id] ?? null;
+}
+
+/**
+ * Persists, disables, or clears a per-track meter-map override under
+ * `fj-meter-map-overrides` with LRU eviction past `MAX_STORED_METER_MAP_TRACKS`.
+ */
+export function storeTrackMeterMapOverride(
+  trackId: string | null | undefined,
+  override: StoredTrackMeterMapOverride | null,
+): void {
+  if (typeof localStorage === "undefined") {
+    return;
+  }
+  const id = typeof trackId === "string" ? trackId.trim() : "";
+  if (!id) {
+    return;
+  }
+  const map = readStoredTrackMeterMapOverrides();
+  delete map[id];
+  if (override !== null) {
+    if ("disabled" in override && override.disabled === true) {
+      map[id] = { disabled: true };
+    } else if ("useCurated" in override && override.useCurated === true) {
+      map[id] = { useCurated: true };
+    } else if ("sections" in override) {
+      const clean = normalizeMeterSections(override.sections);
+      if (clean.length > 0) {
+        map[id] = { sections: clean };
+      }
+    }
+  }
+  const keys = Object.keys(map);
+  if (keys.length > MAX_STORED_METER_MAP_TRACKS) {
+    for (let i = 0; i < keys.length - MAX_STORED_METER_MAP_TRACKS; i += 1) {
+      delete map[keys[i]];
+    }
+  }
+  try {
+    if (Object.keys(map).length === 0) {
+      localStorage.removeItem(METER_MAP_OVERRIDES_STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(METER_MAP_OVERRIDES_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
+/**
+ * Resolves the effective meter-map state for a loaded track.
+ * User-pinned maps and opt-in curated presets take effect only when explicitly
+ * enabled so Auto mode always honors audio-detected Beat This! bars by default.
+ */
+export function resolveTrackMeterMapState(params: {
+  trackId?: string | null;
+  title?: string | null;
+  artist?: string | null;
+  filename?: string | null;
+}): ResolvedTrackMeterMapState {
+  const curatedEntry = findCuratedMeterMap({
+    title: params.title,
+    artist: params.artist,
+    filename: params.filename,
+  });
+  const stored = resolveStoredTrackMeterMapOverride(params.trackId);
+  if (stored && "sections" in stored && stored.sections.length > 0) {
+    return {
+      source: "user",
+      sections: stored.sections,
+      curatedEntry,
+      curatedDisabled: false,
+    };
+  }
+  if (stored && "useCurated" in stored && stored.useCurated && curatedEntry) {
+    return {
+      source: "curated",
+      sections: normalizeMeterSections(curatedEntry.sections),
+      curatedEntry,
+      curatedDisabled: false,
+    };
+  }
+  return {
+    source: "none",
+    sections: [],
+    curatedEntry,
+    curatedDisabled: Boolean(curatedEntry),
+  };
+}
+
+/**
  * Resolves the active time signature when auto mode tracks similarity
  * restriction or multi-track time-signature branching.
  */
@@ -314,8 +564,11 @@ function resolveAutoTimeSignature(input: BpmBarTimeSignatureInput): {
   numerator: number;
   denominator: number;
 } | null {
+  const usesCustomSimilarityGrid =
+    input.timeSignatureSimilarityRestrictEnabled ||
+    input.barAlignmentMode === "custom";
   if (!input.multiTrackEnabled) {
-    if (!input.timeSignatureSimilarityRestrictEnabled) {
+    if (!usesCustomSimilarityGrid) {
       return null;
     }
     return {
@@ -323,10 +576,7 @@ function resolveAutoTimeSignature(input: BpmBarTimeSignatureInput): {
       denominator: input.timeSignatureSimilarityDenominator,
     };
   }
-  if (
-    !input.timeSignatureBranchingEnabled &&
-    !input.timeSignatureSimilarityRestrictEnabled
-  ) {
+  if (!input.timeSignatureBranchingEnabled && !usesCustomSimilarityGrid) {
     return null;
   }
   if (
@@ -338,7 +588,7 @@ function resolveAutoTimeSignature(input: BpmBarTimeSignatureInput): {
       denominator: input.timeSignatureDenominator,
     };
   }
-  if (input.timeSignatureSimilarityRestrictEnabled) {
+  if (usesCustomSimilarityGrid) {
     return {
       numerator: input.timeSignatureSimilarityNumerator,
       denominator: input.timeSignatureSimilarityDenominator,
@@ -442,23 +692,36 @@ export function resolveEffectiveMetronomeConfig(
 ): EffectiveMetronomeConfig {
   const beatOffset = clampTimeSignatureTrackOffset(input.bpmBarBeatOffset);
   if (input.bpmBarTimeSignatureMode === "custom") {
+    const spec = resolveTimeSignaturePulseSpec(
+      input.bpmBarNumerator,
+      input.bpmBarDenominator,
+      input.bpmBarGrouping,
+    );
     return {
-      beatsPerBarOverride: resolveTimeSignatureBranchStepBeats(
-        input.bpmBarNumerator,
-        input.bpmBarDenominator,
-      ),
+      beatsPerBarOverride: spec.subdivisionsPerBar,
       beatOffset,
     };
   }
   const activeSig = resolveAutoTimeSignature(input);
   if (activeSig) {
+    const spec = resolveTimeSignaturePulseSpec(
+      activeSig.numerator,
+      activeSig.denominator,
+      input.bpmBarGrouping,
+    );
     return {
-      beatsPerBarOverride: resolveTimeSignatureBranchStepBeats(
-        activeSig.numerator,
-        activeSig.denominator,
-      ),
+      beatsPerBarOverride: spec.subdivisionsPerBar,
       beatOffset,
     };
+  }
+  if (input.meterSections && input.meterSections.length > 0) {
+    const opening = resolveMeterAtBeat(input.meterSections, null, null, null, 0, 0);
+    if (opening) {
+      return {
+        beatsPerBarOverride: opening.pulseSpec.subdivisionsPerBar,
+        beatOffset,
+      };
+    }
   }
   return {
     beatsPerBarOverride: null,
@@ -469,8 +732,8 @@ export function resolveEffectiveMetronomeConfig(
 /**
  * Resolves how many horizontal bar segments the BPM bar should split into,
  * or null when the BPM bar should flash as a single solid bar.
- * In "auto" mode without an explicit branching/restriction override, defaults
- * to the track's detected bar length (4/4 by default).
+ * In "auto" mode without an explicit branching/restriction override, follows
+ * any active track meter map before defaulting to the detected bar length.
  */
 export function resolveBpmBarSegmentCount(
   input: BpmBarTimeSignatureInput,
@@ -479,19 +742,33 @@ export function resolveBpmBarSegmentCount(
     return null;
   }
   if (input.bpmBarTimeSignatureMode === "custom") {
-    const step = resolveTimeSignatureBranchStepBeats(
+    const spec = resolveTimeSignaturePulseSpec(
       input.bpmBarNumerator,
       input.bpmBarDenominator,
+      input.bpmBarGrouping,
     );
-    return step >= 2 ? Math.min(MAX_BPM_BAR_SEGMENTS, step) : null;
+    return spec.subdivisionsPerBar >= 2
+      ? Math.min(MAX_BPM_BAR_SEGMENTS, spec.subdivisionsPerBar)
+      : null;
   }
   const activeSig = resolveAutoTimeSignature(input);
   if (activeSig) {
-    const step = resolveTimeSignatureBranchStepBeats(
+    const spec = resolveTimeSignaturePulseSpec(
       activeSig.numerator,
       activeSig.denominator,
+      input.bpmBarGrouping,
     );
-    return step >= 2 ? Math.min(MAX_BPM_BAR_SEGMENTS, step) : null;
+    return spec.subdivisionsPerBar >= 2
+      ? Math.min(MAX_BPM_BAR_SEGMENTS, spec.subdivisionsPerBar)
+      : null;
+  }
+  if (input.meterSections && input.meterSections.length > 0) {
+    const opening = resolveMeterAtBeat(input.meterSections, null, null, null, 0, 0);
+    if (opening) {
+      return opening.pulseSpec.subdivisionsPerBar >= 2
+        ? Math.min(MAX_BPM_BAR_SEGMENTS, opening.pulseSpec.subdivisionsPerBar)
+        : null;
+    }
   }
   // Fall back to the track's detected bar length (defaulting to 4/4) so "auto"
   // renders the segmented pulse style out of the box.
@@ -500,117 +777,556 @@ export function resolveBpmBarSegmentCount(
 }
 
 /**
- * Resolves the BPM bar segment count and the 0-based segment index for the
- * currently pulsing beat.
+ * Resolves the full BPM bar pulse layout including subdivision density (/8, /16),
+ * additive accent groups (e.g. [2, 2, 3]), group boundary indices, dynamic
+ * meter-map sections, and 3-tier accent level for the active beat and subdivision.
  */
-export function resolveBpmBarActiveSegment(
+export function resolveBpmBarPulseLayout(
   input: BpmBarTimeSignatureInput,
   beatIndex: number | null,
   beat: BpmBarPulseBeat | null,
   vizBeats?: readonly QuantumBase[] | null,
-): BpmBarSegmentState {
-  const segmentCount = resolveBpmBarSegmentCount(input);
-  if (segmentCount === null) {
-    return { segmentCount: null, activeSegmentIndex: null };
-  }
-  if (beatIndex === null || !Number.isInteger(beatIndex) || beatIndex < 0) {
-    return { segmentCount, activeSegmentIndex: null };
-  }
-
-  const localIndex =
-    typeof beat?.localWhich === "number" && Number.isInteger(beat.localWhich)
-      ? beat.localWhich
-      : beatIndex;
-
-  if (input.bpmBarTimeSignatureMode === "custom") {
-    const offset = resolveBpmBarBeatTrackOffset(input, beat);
+  subdivisionIndex = 0,
+): BpmBarPulseLayout {
+  if (input.bpmBarTimeSignatureMode === "off") {
     return {
-      segmentCount,
-      activeSegmentIndex: positiveMod(localIndex - offset, segmentCount),
+      segmentCount: null,
+      activeSegmentIndex: null,
+      subdivisionsPerBeat: 1,
+      groups: null,
+      groupStartIndices: [],
+      accentTier: null,
+      meterLabel: null,
+      groupingLabel: "",
+      sectionLabel: null,
+      fromMeterMap: false,
+      firesTick: true,
     };
   }
 
-  const activeSig = resolveAutoTimeSignature(input);
-  if (activeSig) {
-    const beatPosition = resolveActiveSignatureBeatPosition(
-      input,
-      beatIndex,
-      localIndex,
-      beat,
-      activeSig,
-      vizBeats,
+  const hasValidBeat =
+    beatIndex !== null && Number.isInteger(beatIndex) && beatIndex >= 0;
+  const localIndex = hasValidBeat
+    ? typeof beat?.localWhich === "number" && Number.isInteger(beat.localWhich)
+      ? beat.localWhich
+      : beatIndex
+    : 0;
+  const subIdx =
+    Number.isInteger(subdivisionIndex) && subdivisionIndex > 0
+      ? subdivisionIndex
+      : 0;
+
+  if (input.bpmBarTimeSignatureMode === "custom") {
+    const spec = resolveTimeSignaturePulseSpec(
+      input.bpmBarNumerator,
+      input.bpmBarDenominator,
+      input.bpmBarGrouping,
     );
-    return {
-      segmentCount,
-      activeSegmentIndex: beatPosition % segmentCount,
-    };
-  }
-
-  // Align default auto segments to the track's analyzed bar structure (or 4/4
-  // modular beat count) and per-song beat offset.
-  const offset = resolveBpmBarBeatTrackOffset(input, beat);
-  const barBeatCount = beat?.parent?.children?.length;
-  const hasValidBarIndex =
-    typeof beat?.indexInParent === "number" &&
-    Number.isInteger(beat.indexInParent) &&
-    beat.indexInParent >= 0 &&
-    (barBeatCount === undefined ||
-      (barBeatCount >= 1 && barBeatCount <= MAX_REASONABLE_BAR_BEATS));
-  if (hasValidBarIndex) {
-    const cycle = barBeatCount ?? segmentCount;
-    const barPos = positiveMod((beat?.indexInParent as number) - offset, cycle);
-    return {
-      segmentCount,
-      activeSegmentIndex: barPos % segmentCount,
-    };
-  }
-  return {
-    segmentCount,
-    activeSegmentIndex: positiveMod(localIndex - offset, segmentCount),
-  };
-}
-
-/**
- * Determines whether the given beat is a bar downbeat (accented high tick)
- * under the active BPM bar time signature, per-track offset, or analyzed bars.
- */
-export function isBpmBarDownbeat(
-  input: BpmBarTimeSignatureInput,
-  beatIndex: number | null,
-  beat: BpmBarPulseBeat | null,
-  vizBeats?: readonly QuantumBase[] | null,
-): boolean {
-  if (beatIndex === null || !Number.isInteger(beatIndex) || beatIndex < 0) {
-    return false;
-  }
-  const localIndex =
-    typeof beat?.localWhich === "number" && Number.isInteger(beat.localWhich)
-      ? beat.localWhich
-      : beatIndex;
-
-  if (input.bpmBarTimeSignatureMode === "custom") {
-    const step = resolveTimeSignatureBranchStepBeats(
+    const segmentCount =
+      spec.subdivisionsPerBar >= 2
+        ? Math.min(MAX_BPM_BAR_SEGMENTS, spec.subdivisionsPerBar)
+        : null;
+    const fitsGroups =
+      spec.groups !== null &&
+      segmentCount !== null &&
+      spec.subdivisionsPerBar <= MAX_BPM_BAR_SEGMENTS;
+    const groups = fitsGroups ? spec.groups : null;
+    const groupStartIndices = fitsGroups ? [...spec.groupStartIndices] : [];
+    const meterLabel = formatMeterLabel(
       input.bpmBarNumerator,
       input.bpmBarDenominator,
     );
+    const groupingLabel = formatTimeSignatureGrouping(spec.groups);
+    if (segmentCount === null || !hasValidBeat) {
+      return {
+        segmentCount,
+        activeSegmentIndex: null,
+        subdivisionsPerBeat: spec.subdivisionsPerBeat,
+        groups,
+        groupStartIndices,
+        accentTier: null,
+        meterLabel,
+        groupingLabel,
+        sectionLabel: null,
+        fromMeterMap: false,
+        firesTick: true,
+      };
+    }
     const offset = resolveBpmBarBeatTrackOffset(input, beat);
-    return positiveMod(localIndex - offset, step) === 0;
+    const pos = positiveMod(
+      (localIndex - offset) * spec.subdivisionsPerBeat + subIdx,
+      spec.subdivisionsPerBar,
+    );
+    return {
+      segmentCount,
+      activeSegmentIndex: pos % segmentCount,
+      subdivisionsPerBeat: spec.subdivisionsPerBeat,
+      groups,
+      groupStartIndices,
+      accentTier: resolveTimeSignatureAccentTier(pos, spec.groupStartIndices),
+      meterLabel,
+      groupingLabel,
+      sectionLabel: null,
+      fromMeterMap: false,
+      firesTick: true,
+    };
   }
 
   const activeSig = resolveAutoTimeSignature(input);
   if (activeSig) {
-    return (
-      resolveActiveSignatureBeatPosition(
+    const spec = resolveTimeSignaturePulseSpec(
+      activeSig.numerator,
+      activeSig.denominator,
+      input.bpmBarGrouping,
+    );
+    const segmentCount =
+      spec.subdivisionsPerBar >= 2
+        ? Math.min(MAX_BPM_BAR_SEGMENTS, spec.subdivisionsPerBar)
+        : null;
+    const fitsGroups =
+      spec.groups !== null &&
+      segmentCount !== null &&
+      spec.subdivisionsPerBar <= MAX_BPM_BAR_SEGMENTS;
+    const groups = fitsGroups ? spec.groups : null;
+    const groupStartIndices = fitsGroups ? [...spec.groupStartIndices] : [];
+    const meterLabel = formatMeterLabel(
+      activeSig.numerator,
+      activeSig.denominator,
+    );
+    const groupingLabel = formatTimeSignatureGrouping(spec.groups);
+    if (segmentCount === null || !hasValidBeat) {
+      return {
+        segmentCount,
+        activeSegmentIndex: null,
+        subdivisionsPerBeat: spec.subdivisionsPerBeat,
+        groups,
+        groupStartIndices,
+        accentTier: null,
+        meterLabel,
+        groupingLabel,
+        sectionLabel: null,
+        fromMeterMap: false,
+        firesTick: true,
+      };
+    }
+    let pos: number;
+    if (spec.subdivisionsPerBeat > 1) {
+      if (
+        input.multiTrackEnabled &&
+        input.coverSyncEnabled &&
+        beat?.trackIndex !== undefined &&
+        beat.trackIndex > 0 &&
+        vizBeats &&
+        vizBeats.length > 0
+      ) {
+        const beatPos = resolveActiveSignatureBeatPosition(
+          input,
+          beatIndex,
+          localIndex,
+          beat,
+          activeSig,
+          vizBeats,
+        );
+        pos = positiveMod(
+          beatPos * spec.subdivisionsPerBeat + subIdx,
+          spec.subdivisionsPerBar,
+        );
+      } else {
+        const offset = resolveBeatTrackOffset(input, beat);
+        pos = positiveMod(
+          (localIndex - offset) * spec.subdivisionsPerBeat + subIdx,
+          spec.subdivisionsPerBar,
+        );
+      }
+    } else {
+      pos = resolveActiveSignatureBeatPosition(
         input,
         beatIndex,
         localIndex,
         beat,
         activeSig,
         vizBeats,
-      ) === 0
-    );
+      );
+    }
+    return {
+      segmentCount,
+      activeSegmentIndex: pos % segmentCount,
+      subdivisionsPerBeat: spec.subdivisionsPerBeat,
+      groups,
+      groupStartIndices,
+      accentTier: resolveTimeSignatureAccentTier(pos, spec.groupStartIndices),
+      meterLabel,
+      groupingLabel,
+      sectionLabel: null,
+      fromMeterMap: false,
+      firesTick: true,
+    };
   }
 
+  // Follow dynamic track meter sections (curated easter-egg or user-pinned
+  // timeline) in Auto mode when no explicit branching override is active.
+  if (input.meterSections && input.meterSections.length > 0) {
+    const offset = resolveBpmBarBeatTrackOffset(input, beat);
+    const resolved = resolveMeterAtBeat(
+      input.meterSections,
+      hasValidBeat ? beatIndex : null,
+      beat,
+      vizBeats,
+      offset,
+      subIdx,
+    );
+    if (resolved) {
+      const spec = resolved.pulseSpec;
+      const segmentCount =
+        spec.subdivisionsPerBar >= 2
+          ? Math.min(MAX_BPM_BAR_SEGMENTS, spec.subdivisionsPerBar)
+          : null;
+      const fitsGroups =
+        spec.groups !== null &&
+        segmentCount !== null &&
+        spec.subdivisionsPerBar <= MAX_BPM_BAR_SEGMENTS;
+      const groups = fitsGroups ? spec.groups : null;
+      const groupStartIndices = fitsGroups ? [...spec.groupStartIndices] : [];
+      return {
+        segmentCount,
+        activeSegmentIndex:
+          hasValidBeat && segmentCount !== null
+            ? resolved.positionInBar % segmentCount
+            : null,
+        subdivisionsPerBeat: resolved.sectionSubdivisionsPerBeat,
+        groups,
+        groupStartIndices,
+        accentTier: hasValidBeat ? resolved.accentTier : null,
+        meterLabel: resolved.meterLabel,
+        groupingLabel: resolved.groupingLabel,
+        sectionLabel: resolved.sectionLabel,
+        fromMeterMap: true,
+        firesTick: resolved.firesTick,
+      };
+    }
+  }
+
+  // Align default auto segments to the active analyzed bar length (supporting
+  // variable-length bars detected by Beat This!) with fallback to the track's
+  // dominant bar length (4/4 on standard tracks) and per-song beat offset.
+  const trackBeatsPerBar = resolveBeatsPerBar(input.metronomeDetectedBeatsPerBar);
+  const rawBarBeatCount = beat?.parent?.children?.length;
+  const isTrailingPartialBar =
+    beat?.parent?.prev !== null &&
+    beat?.parent?.next === null &&
+    typeof rawBarBeatCount === "number" &&
+    rawBarBeatCount < trackBeatsPerBar;
+  const activeBarBeats =
+    typeof rawBarBeatCount === "number" &&
+    Number.isInteger(rawBarBeatCount) &&
+    rawBarBeatCount >= 2 &&
+    rawBarBeatCount <= MAX_BPM_BAR_SEGMENTS &&
+    !isTrailingPartialBar
+      ? rawBarBeatCount
+      : trackBeatsPerBar;
+  const segmentCount =
+    activeBarBeats >= 2
+      ? Math.min(MAX_BPM_BAR_SEGMENTS, activeBarBeats)
+      : null;
+  const spec = resolveTimeSignaturePulseSpec(
+    activeBarBeats,
+    4,
+    input.bpmBarGrouping,
+  );
+  const fitsGroups =
+    spec.groups !== null &&
+    segmentCount !== null &&
+    activeBarBeats <= MAX_BPM_BAR_SEGMENTS;
+  const groups = fitsGroups ? spec.groups : null;
+  const groupStartIndices = fitsGroups ? [...spec.groupStartIndices] : [];
+  const meterLabel = formatMeterLabel(activeBarBeats, 4);
+  const groupingLabel = formatTimeSignatureGrouping(spec.groups);
+  if (segmentCount === null || !hasValidBeat) {
+    return {
+      segmentCount,
+      activeSegmentIndex: null,
+      subdivisionsPerBeat: 1,
+      groups,
+      groupStartIndices,
+      accentTier: null,
+      meterLabel,
+      groupingLabel,
+      sectionLabel: null,
+      fromMeterMap: false,
+      firesTick: true,
+    };
+  }
+
+  const offset = resolveBpmBarBeatTrackOffset(input, beat);
+  const hasValidBarIndex =
+    typeof beat?.indexInParent === "number" &&
+    Number.isInteger(beat.indexInParent) &&
+    beat.indexInParent >= 0 &&
+    (rawBarBeatCount === undefined ||
+      (rawBarBeatCount >= 1 && rawBarBeatCount <= MAX_REASONABLE_BAR_BEATS));
+  const pos = hasValidBarIndex
+    ? positiveMod((beat?.indexInParent as number) - offset, activeBarBeats)
+    : positiveMod(localIndex - offset, segmentCount);
+  const activeSegmentIndex = pos % segmentCount;
+  return {
+    segmentCount,
+    activeSegmentIndex,
+    subdivisionsPerBeat: 1,
+    groups,
+    groupStartIndices,
+    accentTier: resolveTimeSignatureAccentTier(
+      activeSegmentIndex,
+      spec.groupStartIndices,
+    ),
+    meterLabel,
+    groupingLabel,
+    sectionLabel: null,
+    fromMeterMap: false,
+    firesTick: true,
+  };
+}
+
+/**
+ * Resolves the HUD meter badge text (e.g. "7/8", "5/4") when a track has an
+ * active meter map, a custom/branching meter, or a non-4/4 analyzed bar length.
+ * Returns null label for standard 4/4 Auto tracks to keep the HUD uncluttered.
+ */
+export function resolveHudMeterReadout(
+  input: BpmBarTimeSignatureInput,
+  beatIndex: number | null,
+  beat: BpmBarPulseBeat | null,
+  vizBeats?: readonly QuantumBase[] | null,
+  subdivisionIndex = 0,
+): HudMeterReadout {
+  if (input.bpmBarTimeSignatureMode === "off") {
+    return { label: null, groupingLabel: "", sectionLabel: null };
+  }
+  const layout = resolveBpmBarPulseLayout(
+    input,
+    beatIndex,
+    beat,
+    vizBeats,
+    subdivisionIndex,
+  );
+  const hasMeterMap = Boolean(input.meterSections && input.meterSections.length > 0);
+  const hasExplicitMeter =
+    input.bpmBarTimeSignatureMode === "custom" ||
+    resolveAutoTimeSignature(input) !== null ||
+    hasMeterMap ||
+    resolveBeatsPerBar(input.metronomeDetectedBeatsPerBar) !== 4 ||
+    (layout.segmentCount !== null && layout.segmentCount !== 4);
+  if (!hasExplicitMeter || !layout.meterLabel) {
+    return { label: null, groupingLabel: "", sectionLabel: null };
+  }
+  return {
+    label: layout.meterLabel,
+    groupingLabel: layout.groupingLabel,
+    sectionLabel: layout.sectionLabel,
+  };
+}
+
+/**
+ * Builds the Waveform Live Deck beatgrid configuration matching the active
+ * BPM bar time signature, additive grouping, beat offset, and meter timeline.
+ */
+export function resolveWaveformMeterGridConfig(
+  input: BpmBarTimeSignatureInput,
+): WaveformMeterGridConfig {
+  if (input.bpmBarTimeSignatureMode === "off") {
+    return {
+      mode: "off",
+      numerator: DEFAULT_TIME_SIGNATURE_NUMERATOR,
+      denominator: DEFAULT_TIME_SIGNATURE_DENOMINATOR,
+      beatOffset: 0,
+    };
+  }
+  if (input.bpmBarTimeSignatureMode === "custom") {
+    return {
+      mode: "custom",
+      numerator: input.bpmBarNumerator,
+      denominator: input.bpmBarDenominator,
+      grouping: input.bpmBarGrouping,
+      beatOffset: input.bpmBarBeatOffset,
+      trackOffsets: input.timeSignatureTrackOffsets,
+    };
+  }
+  const activeSig = resolveAutoTimeSignature(input);
+  if (activeSig) {
+    return {
+      mode: "custom",
+      numerator: activeSig.numerator,
+      denominator: activeSig.denominator,
+      grouping: input.bpmBarGrouping,
+      beatOffset:
+        input.timeSignatureTrackOffsets.length > 0
+          ? (input.timeSignatureTrackOffsets[0] ?? input.bpmBarBeatOffset)
+          : input.bpmBarBeatOffset,
+      trackOffsets: input.timeSignatureTrackOffsets,
+    };
+  }
+  return {
+    mode: "auto",
+    numerator: input.bpmBarNumerator,
+    denominator: input.bpmBarDenominator,
+    grouping: input.bpmBarGrouping,
+    beatOffset: input.bpmBarBeatOffset,
+    meterSections: input.meterSections ?? null,
+    trackOffsets: input.timeSignatureTrackOffsets,
+  };
+}
+
+/**
+ * Resolves the BPM bar segment count and the 0-based segment index for the
+ * currently pulsing beat (or subdivision for /8 and /16 meters).
+ */
+export function resolveBpmBarActiveSegment(
+  input: BpmBarTimeSignatureInput,
+  beatIndex: number | null,
+  beat: BpmBarPulseBeat | null,
+  vizBeats?: readonly QuantumBase[] | null,
+  subdivisionIndex = 0,
+): BpmBarSegmentState {
+  const { segmentCount, activeSegmentIndex } = resolveBpmBarPulseLayout(
+    input,
+    beatIndex,
+    beat,
+    vizBeats,
+    subdivisionIndex,
+  );
+  return { segmentCount, activeSegmentIndex };
+}
+
+/**
+ * Plans all scheduled metronome and BPM-bar ticks occurring within a single
+ * analyzed beat (1 tick for /4 meters, 2 eighth-note ticks for /8, 4 for /16),
+ * preferring analyzed tatum offsets when available.
+ */
+export function resolveBpmBarBeatTicks(
+  input: BpmBarTimeSignatureInput,
+  beatIndex: number | null,
+  beat: BpmBarPulseBeat | null,
+  vizBeats?: readonly QuantumBase[] | null,
+  playbackRate = 1,
+): BpmBarScheduledBeatTick[] {
+  if (beatIndex === null || !Number.isInteger(beatIndex) || beatIndex < 0) {
+    return [];
+  }
+  if (input.bpmBarTimeSignatureMode === "off") {
+    const downbeat = isMetronomeDownbeat(beatIndex, beat ?? undefined, {
+      beatsPerBar: input.metronomeDetectedBeatsPerBar,
+      beatsPerBarOverride: null,
+      beatOffset: resolveBpmBarBeatTrackOffset(input, beat),
+    });
+    return [
+      {
+        offsetSeconds: 0,
+        accent: downbeat ? "downbeat" : "beat",
+        subdivisionIndex: 0,
+        segmentIndex: null,
+      },
+    ];
+  }
+
+  const first = resolveBpmBarPulseLayout(input, beatIndex, beat, vizBeats, 0);
+  const subs = first.subdivisionsPerBeat;
+  if (subs <= 1) {
+    const accent: MetronomeAccentTier =
+      first.accentTier ??
+      (isBpmBarDownbeat(input, beatIndex, beat, vizBeats, 0)
+        ? "downbeat"
+        : "beat");
+    return [
+      {
+        offsetSeconds: 0,
+        accent,
+        subdivisionIndex: 0,
+        segmentIndex: first.activeSegmentIndex,
+      },
+    ];
+  }
+
+  const safeRate =
+    typeof playbackRate === "number" &&
+    Number.isFinite(playbackRate) &&
+    playbackRate > 0
+      ? playbackRate
+      : 1;
+  const beatDur =
+    typeof beat?.duration === "number" &&
+    Number.isFinite(beat.duration) &&
+    beat.duration > 0
+      ? beat.duration
+      : 0.5;
+  const tatumChildren =
+    beat?.children && beat.children.length === subs ? beat.children : null;
+  const ticks: BpmBarScheduledBeatTick[] = [];
+
+  for (let sub = 0; sub < subs; sub += 1) {
+    const layout =
+      sub === 0
+        ? first
+        : resolveBpmBarPulseLayout(input, beatIndex, beat, vizBeats, sub);
+    if (!layout.firesTick) {
+      continue;
+    }
+    let offsetSeconds = (beatDur * sub) / (subs * safeRate);
+    if (
+      sub > 0 &&
+      tatumChildren &&
+      typeof beat?.start === "number" &&
+      Number.isFinite(beat.start)
+    ) {
+      const rawDelta = tatumChildren[sub].start - beat.start;
+      if (rawDelta > 0 && rawDelta < beatDur) {
+        offsetSeconds = rawDelta / safeRate;
+      }
+    }
+    ticks.push({
+      offsetSeconds,
+      accent: layout.accentTier ?? "beat",
+      subdivisionIndex: sub,
+      segmentIndex: layout.activeSegmentIndex,
+      segmentCount: layout.segmentCount,
+      meterLabel: layout.meterLabel,
+      groupingLabel: layout.groupingLabel,
+      sectionLabel: layout.sectionLabel,
+    });
+  }
+  return ticks;
+}
+
+/**
+ * Determines whether the given beat (or subdivision) is a bar downbeat
+ * (accented high tick) under the active BPM bar time signature, per-track
+ * offset, or analyzed bars.
+ */
+export function isBpmBarDownbeat(
+  input: BpmBarTimeSignatureInput,
+  beatIndex: number | null,
+  beat: BpmBarPulseBeat | null,
+  vizBeats?: readonly QuantumBase[] | null,
+  subdivisionIndex = 0,
+): boolean {
+  if (beatIndex === null || !Number.isInteger(beatIndex) || beatIndex < 0) {
+    return false;
+  }
+  if (input.bpmBarTimeSignatureMode === "off") {
+    return isMetronomeDownbeat(beatIndex, beat ?? undefined, {
+      beatsPerBar: input.metronomeDetectedBeatsPerBar,
+      beatsPerBarOverride: null,
+      beatOffset: resolveBpmBarBeatTrackOffset(input, beat),
+    });
+  }
+  const layout = resolveBpmBarPulseLayout(
+    input,
+    beatIndex,
+    beat,
+    vizBeats,
+    subdivisionIndex,
+  );
+  if (layout.accentTier !== null) {
+    return layout.accentTier === "downbeat";
+  }
   return isMetronomeDownbeat(beatIndex, beat ?? undefined, {
     beatsPerBar: input.metronomeDetectedBeatsPerBar,
     beatsPerBarOverride: null,
@@ -620,7 +1336,7 @@ export function isBpmBarDownbeat(
 
 /**
  * Resolves the fill start/end fractions and duration for the smooth BPM
- * progress bar across either a full measure or a single beat.
+ * progress bar across either a full measure or a single beat/subdivision.
  */
 export function resolveBpmBarSmoothAnimation(params: {
   segmentCount: number | null;
@@ -629,6 +1345,8 @@ export function resolveBpmBarSmoothAnimation(params: {
   beat: BpmBarPulseBeat | null;
   playbackRate?: number;
   currentTimeSec?: number | null;
+  subdivisionsPerBeat?: number;
+  subdivisionIndex?: number;
 }): BpmBarSmoothAnimation | null {
   const {
     segmentCount,
@@ -637,6 +1355,8 @@ export function resolveBpmBarSmoothAnimation(params: {
     beat,
     playbackRate,
     currentTimeSec,
+    subdivisionsPerBeat,
+    subdivisionIndex,
   } = params;
 
   let startFraction: number;
@@ -670,6 +1390,19 @@ export function resolveBpmBarSmoothAnimation(params: {
     playbackRate > 0
       ? playbackRate
       : 1;
+  const subs =
+    typeof subdivisionsPerBeat === "number" &&
+    Number.isInteger(subdivisionsPerBeat) &&
+    subdivisionsPerBeat > 1
+      ? subdivisionsPerBeat
+      : 1;
+  const subIdx =
+    typeof subdivisionIndex === "number" &&
+    Number.isInteger(subdivisionIndex) &&
+    subdivisionIndex >= 0 &&
+    subdivisionIndex < subs
+      ? subdivisionIndex
+      : 0;
 
   let fromFraction = startFraction;
   let durationMs = DEFAULT_BPM_BAR_SMOOTH_DURATION_MS;
@@ -680,20 +1413,22 @@ export function resolveBpmBarSmoothAnimation(params: {
     Number.isFinite(beatDuration) &&
     beatDuration > 0
   ) {
-    let remainingSec = beatDuration;
-    // Compensate for engine polling delay so the visual sweep lands on the next beat boundary.
+    const subDuration = beatDuration / subs;
+    let remainingSec = subDuration;
+    // Compensate for engine polling delay so the visual sweep lands on the next subdivision boundary.
     if (
       typeof currentTimeSec === "number" &&
       Number.isFinite(currentTimeSec) &&
       typeof beat?.start === "number" &&
       Number.isFinite(beat.start)
     ) {
-      const elapsedSec = currentTimeSec - beat.start;
-      if (elapsedSec > 0 && elapsedSec < beatDuration * 0.85) {
-        const beatProgress = elapsedSec / beatDuration;
+      const subStartSec = beat.start + subDuration * subIdx;
+      const elapsedSec = currentTimeSec - subStartSec;
+      if (elapsedSec > 0 && elapsedSec < subDuration * 0.85) {
+        const subProgress = elapsedSec / subDuration;
         fromFraction =
-          startFraction + (endFraction - startFraction) * beatProgress;
-        remainingSec = beatDuration - elapsedSec;
+          startFraction + (endFraction - startFraction) * subProgress;
+        remainingSec = subDuration - elapsedSec;
       }
     }
     durationMs = Math.round(
