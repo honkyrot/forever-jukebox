@@ -104,7 +104,9 @@ import {
 } from "../lyrics";
 import {
   buildBpmBarTimeSignatureInputFromStore,
+  cancelServerMeterMapLoad,
   clearCachedMultiTrackSources,
+  loadServerMeterMapForCurrentTrack,
   syncMetronomeOverlayFromStore,
 } from "./multi-track-mix";
 import { clearCachedSongSyncSources } from "./song-sync";
@@ -177,6 +179,7 @@ export function resetForNewTrack(
   clearCachedMultiTrackSources();
   clearCachedSongSyncSources();
   clearTrackLyrics();
+  cancelServerMeterMapLoad();
   discardCustomAnchorEdit(context);
   const {
     autocanonizer,
@@ -215,6 +218,9 @@ export function resetForNewTrack(
     meterMapSource: "none",
     meterMapCuratedEntry: null,
     meterMapCuratedDisabled: false,
+    meterMapAdminPin: null,
+    meterMapAdminPinDisabled: false,
+    meterMapAdminSaving: false,
   });
   resetLiveMeter(null);
   cancelInstrumentalRender();
@@ -557,12 +563,15 @@ export function applyAnalysisResult(
     trackId: songId,
     title: typeof title === "string" ? title : null,
     artist: typeof artist === "string" ? artist : null,
+    adminPin: useAppStore.getState().meterMapAdminPin,
   });
   useAppStore.setState({
     meterMapSections: resolvedMeterMap.sections,
     meterMapSource: resolvedMeterMap.source,
     meterMapCuratedEntry: resolvedMeterMap.curatedEntry,
     meterMapCuratedDisabled: resolvedMeterMap.curatedDisabled,
+    meterMapAdminPin: resolvedMeterMap.adminPin,
+    meterMapAdminPinDisabled: resolvedMeterMap.adminPinDisabled,
   });
   syncMetronomeOverlayFromStore(context);
   resetLiveMeter(buildBpmBarTimeSignatureInputFromStore());
@@ -616,6 +625,7 @@ export function applyAnalysisResult(
     lyricsOffsetSec: resolveStoredLyricsOffsetForTrack(lyricsTrackKey),
   });
   void loadLyricsForCurrentTrack();
+  void loadServerMeterMapForCurrentTrack(context);
   syncActivePlaylistTrackFromLoaded();
   savePlaylist(useAppStore.getState().playlist);
   onAnalysisLoaded?.(response);

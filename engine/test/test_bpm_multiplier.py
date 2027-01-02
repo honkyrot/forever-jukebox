@@ -514,6 +514,89 @@ class BpmMultiplierTests(unittest.TestCase):
         self.assertEqual(mock_extract.call_args.kwargs.get("forced_bpm"), 158.0)
         self.assertAlmostEqual(result["track"]["tempo"], 160.0, delta=0.2)
 
+    def test_scale_beat_grid_2x_preserves_mixed_meters_and_skips_already_doubled_outro(self) -> None:
+        # Mixed-meter track: 4 bars of 3/4 at 100 BPM (dt=0.6s), 6 bars of 4/4 at 100 BPM (dt=0.6s),
+        # then 4 bars of 3/4 where Beat This! already jumped to 200 BPM (dt=0.3s).
+        times: list[float] = []
+        numbers: list[int] = []
+        confs: list[float] = []
+        t = 0.0
+        for _ in range(4):
+            for n in (1, 2, 3):
+                times.append(round(t, 4))
+                numbers.append(n)
+                confs.append(0.9)
+                t += 0.6
+        for _ in range(6):
+            for n in (1, 2, 3, 4):
+                times.append(round(t, 4))
+                numbers.append(n)
+                confs.append(0.95)
+                t += 0.6
+        for _ in range(4):
+            for n in (1, 2, 3):
+                times.append(round(t, 4))
+                numbers.append(n)
+                confs.append(0.92)
+                t += 0.3
+
+        out_t, out_n, _ = scale_beat_grid(times, numbers, confs, t + 0.3, 2.0)
+
+        # Every beat interval across the entire track should sit cleanly at ~0.3s (200 BPM), never 0.15s (400 BPM).
+        dts = [out_t[i + 1] - out_t[i] for i in range(len(out_t) - 1)]
+        self.assertGreaterEqual(min(dts), 0.25)
+        self.assertLessEqual(max(dts), 0.35)
+
+        # Measure bar lengths: should ONLY be 3/4 and 4/4 — zero spurious 2/4 bars!
+        bars: list[int] = []
+        cur = 0
+        for n in out_n:
+            if n == 1 and cur > 0:
+                bars.append(cur)
+                cur = 1
+            else:
+                cur += 1
+        if cur > 0:
+            bars.append(cur)
+        self.assertNotIn(2, bars)
+        self.assertEqual(bars[:8], [3] * 8)
+        self.assertEqual(bars[8:20], [4] * 12)
+        self.assertEqual(bars[20:], [3] * 4)
+
+    def test_force_steady_beat_grid_preserves_mixed_meters_on_trusted_runs(self) -> None:
+        # 200 BPM track with genuine shifting meters: 6x 3/4 -> 8x 4/4 -> 4x 7/4 -> 6x 3/4.
+        period = 60.0 / 200.0
+        pattern = [3] * 6 + [4] * 8 + [7] * 4 + [3] * 6
+        times: list[float] = []
+        numbers: list[int] = []
+        confs: list[float] = []
+        t = 0.3
+        for bar_len in pattern:
+            for n in range(1, bar_len + 1):
+                times.append(round(t, 4))
+                numbers.append(n)
+                confs.append(0.95)
+                t += period
+
+        out_t, out_n, _ = force_steady_beat_grid(times, numbers, confs, t + period, forced_bpm=200.0)
+        self.assertEqual(len(out_t), len(out_n))
+
+        # Verify all 3 meters (3/4, 4/4, 7/4) survived force_steady_beat_grid intact.
+        bars: list[int] = []
+        cur = 0
+        for n in out_n:
+            if n == 1 and cur > 0:
+                bars.append(cur)
+                cur = 1
+            else:
+                cur += 1
+        if cur > 0:
+            bars.append(cur)
+        self.assertIn(3, bars)
+        self.assertIn(4, bars)
+        self.assertIn(7, bars)
+        self.assertEqual(bars.count(7), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import {
   DEFAULT_BAR_ALIGNMENT_MODE,
   formatTimeSignatureGrouping,
@@ -34,7 +34,7 @@ import {
   setAudioNormalizationEnabled,
   updateVisualPreferences as applyVisualPreferencesPatch,
 } from "../../playback-ui";
-import { getAdminKey } from "../../admin";
+import { getAdminKey, isAdminMode } from "../../admin";
 import { getPendingReanalyze, performReanalyze } from "../../reanalyze-job";
 import {
   DEFAULT_AUDIO_MODE_INTENSITY,
@@ -56,12 +56,18 @@ import {
   MIN_MIX_TRACK_GAIN_PCT,
   applyTuningChanges,
   changedTuningControls,
+  clearAdminMeterMapForCurrentTrack,
+  deleteCustomMeterPresetForEditor,
   getExtrasFormValues,
   getTuningFormValues,
   hasNonDefaultTuning,
+  loadMeterPresetsFromServer,
   resetExtrasDefaults,
   resetTrackMeterMap,
   resetTuningDefaults,
+  saveAdminMeterMapForCurrentTrack,
+  saveCustomMeterPresetForEditor,
+  setAdminMeterMapDisabled,
   setAutocanonizerBarLockBeatsPerBar,
   setAutocanonizerBarLockEnabled,
   setAutocanonizerLocalQualityGateEnabled,
@@ -275,9 +281,19 @@ export function TuningModal() {
   const meterMapSource = useAppStore((s) => s.meterMapSource);
   const meterMapCuratedEntry = useAppStore((s) => s.meterMapCuratedEntry);
   const meterMapCuratedDisabled = useAppStore((s) => s.meterMapCuratedDisabled);
+  const meterMapAdminPin = useAppStore((s) => s.meterMapAdminPin);
+  const meterMapAdminPinDisabled = useAppStore((s) => s.meterMapAdminPinDisabled);
+  const meterMapAdminSaving = useAppStore((s) => s.meterMapAdminSaving);
+  const meterMapCustomPresets = useAppStore((s) => s.meterMapCustomPresets);
+  const isAdmin = isAdminMode();
   const jukeboxCurrentSeconds = useAppStore((s) => s.jukeboxCurrentSeconds);
   const lastBeatIndex = useAppStore((s) => s.lastBeatIndex);
   const vizBeats = useAppStore((s) => s.vizData?.beats);
+  useEffect(() => {
+    if (open) {
+      void loadMeterPresetsFromServer();
+    }
+  }, [open]);
   const metronomeEnabled = useAppStore((s) => s.metronomeEnabled);
   const metronomeVolumePct = useAppStore((s) => s.metronomeVolumePct);
   const bpmBarPulseSpec = resolveTimeSignaturePulseSpec(
@@ -986,7 +1002,6 @@ export function TuningModal() {
                 {t("tuning.highlightAnchor")}
               </label>
             </div>
-            {playMode === "jukebox" ? renderBarAlignmentGroup() : null}
             {!multiTrackEnabled && playMode === "jukebox"
               ? renderSimilarityRestrictGroup(true)
               : null}
@@ -2441,12 +2456,15 @@ export function TuningModal() {
                   </div>
                 </div>
               ) : null}
+              {playMode === "jukebox" ? renderBarAlignmentGroup() : null}
               {bpmBarEnabled && !multiTrackEnabled ? (
                 <MeterMapEditor
                   sections={meterMapSections}
                   source={meterMapSource}
                   curatedEntry={meterMapCuratedEntry}
                   curatedDisabled={meterMapCuratedDisabled}
+                  adminPin={meterMapAdminPin}
+                  adminPinDisabled={meterMapAdminPinDisabled}
                   bpmBarTimeSignatureMode={bpmBarTimeSignatureMode}
                   currentTimeSec={jukeboxCurrentSeconds}
                   currentBeatIndex={lastBeatIndex}
@@ -2454,19 +2472,48 @@ export function TuningModal() {
                   defaultNumerator={bpmBarNumerator}
                   defaultDenominator={bpmBarDenominator}
                   barAlignmentMode={activeBarAlignmentMode}
+                  isAdmin={isAdmin && Boolean(lastJobId)}
+                  adminSaving={meterMapAdminSaving}
+                  customPresets={meterMapCustomPresets}
                   labels={{
                     title: t("tuning.meterMapTitle"),
                     builtInBadge: (name) =>
                       t("tuning.meterMapBuiltInBadge", { name }),
+                    adminPinBadge: (name) =>
+                      name
+                        ? t("tuning.meterMapAdminBadgeNamed", { name })
+                        : t("tuning.meterMapAdminBadge"),
+                    adminPinAvailableBadge: t("tuning.meterMapAdminAvailable"),
                     customBadge: (count) =>
                       t("tuning.meterMapCustomBadge", { count }),
                     disabledBadge: t("tuning.meterMapDisabledBadge"),
                     hintAutoRequired: t("tuning.meterMapAutoHint"),
                     pinAtCurrent: (time) =>
                       t("tuning.meterMapPinAtCurrent", { time }),
+                    toolboxToggle: t("tuning.meterMapToolboxToggle"),
+                    toolboxCommonSignaturesLabel: t(
+                      "tuning.meterMapToolboxCommonSignatures",
+                    ),
+                    toolboxSignaturesLabel: t("tuning.meterMapToolboxSignatures"),
+                    toolboxPatternsLabel: t("tuning.meterMapToolboxPatterns"),
+                    toolboxDslPlaceholder: t("tuning.meterMapToolboxDslPlaceholder"),
+                    toolboxDslApply: t("tuning.meterMapToolboxDslApply"),
+                    toolboxCustomPresetsLabel: t("tuning.meterMapToolboxPresets"),
+                    toolboxSavePresetPlaceholder: t(
+                      "tuning.meterMapToolboxSavePresetPlaceholder",
+                    ),
+                    toolboxSavePresetAction: t("tuning.meterMapToolboxSavePreset"),
+                    scoreImportButton: t("tuning.meterMapScoreImportButton"),
+                    scoreImportHint: t("tuning.meterMapScoreImportHint"),
+                    scoreAutoAlignAction: t("tuning.meterMapScoreAutoAlign"),
+                    scoreAnchorCurrentAction: (time) =>
+                      t("tuning.meterMapScoreAnchorCurrent", { time }),
+                    scoreScaleLabel: t("tuning.meterMapScoreScale"),
                     usePhraseContext: t("tuning.meterMapUsePhraseContext"),
                     disableBuiltIn: t("tuning.meterMapDisableBuiltIn"),
                     enableBuiltIn: t("tuning.meterMapEnableBuiltIn"),
+                    enableAdminPin: t("tuning.meterMapEnableAdminPin"),
+                    resetToAdminPin: t("tuning.meterMapEnableAdminPin"),
                     resetToDefault: t("tuning.meterMapResetToDefault"),
                     clearAll: t("tuning.meterMapClearAll"),
                     jsonToggle: t("tuning.meterMapJsonToggle"),
@@ -2481,6 +2528,12 @@ export function TuningModal() {
                     removeAria: t("tuning.meterMapRemoveAria"),
                     patternBadge: (count) =>
                       t("tuning.meterMapPatternBadge", { count }),
+                    patternEditAria: t("tuning.meterMapPatternEditAria"),
+                    adminBarTitle: t("tuning.meterMapAdminBarTitle"),
+                    adminNamePlaceholder: t("tuning.meterMapAdminNamePlaceholder"),
+                    adminSavePin: t("tuning.meterMapAdminSavePin"),
+                    adminSavingPin: t("tuning.meterMapAdminSavingPin"),
+                    adminClearPin: t("tuning.meterMapAdminClearPin"),
                   }}
                   onSectionsChange={(nextSections) =>
                     setTrackMeterMapSections(getAppContext(), nextSections)
@@ -2488,11 +2541,26 @@ export function TuningModal() {
                   onCuratedDisabledChange={(disabled) =>
                     setCuratedMeterMapDisabled(getAppContext(), disabled)
                   }
+                  onAdminPinDisabledChange={(disabled) =>
+                    setAdminMeterMapDisabled(getAppContext(), disabled)
+                  }
                   onReset={() => resetTrackMeterMap(getAppContext())}
                   onSwitchToPhraseContext={
                     isJukeboxMode
                       ? () => setFormField("barAlignmentMode", "context")
                       : undefined
+                  }
+                  onAdminSavePin={(payload) =>
+                    saveAdminMeterMapForCurrentTrack(getAppContext(), payload)
+                  }
+                  onAdminClearPin={() =>
+                    clearAdminMeterMapForCurrentTrack(getAppContext())
+                  }
+                  onSaveCustomPreset={(preset) =>
+                    saveCustomMeterPresetForEditor(preset)
+                  }
+                  onDeleteCustomPreset={(presetId) =>
+                    deleteCustomMeterPresetForEditor(presetId)
                   }
                 />
               ) : null}

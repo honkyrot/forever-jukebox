@@ -733,4 +733,99 @@ describe("TuningModal", () => {
       }),
     ]);
   });
+
+  it("opens the MeterMapEditor toolbox, pins Fibonacci 1..21/8, and saves a custom preset", () => {
+    const onMeterMapSectionsChange = vi.fn();
+    const onMeterMapSaveCustomPreset = vi.fn();
+    const onMeterMapDeleteCustomPreset = vi.fn();
+
+    const { container } = render(
+      <TuningModal
+        open={true}
+        playMode="jukebox"
+        tuneForm={baseTuneForm}
+        onTuneFormChange={() => {}}
+        extrasForm={baseExtrasForm}
+        onExtrasFormChange={() => {}}
+        multi={createMulti()}
+        visuals={createVisuals({
+          bpmBarEnabled: true,
+          bpmBarTimeSignatureMode: "auto",
+          bpmBarNumerator: 4,
+          bpmBarDenominator: 4,
+          meterMapSections: [],
+          meterMapSource: "none",
+          meterMapCuratedEntry: null,
+          meterMapCuratedDisabled: false,
+          meterMapCurrentTimeSec: 12,
+          meterMapCustomPresets: [
+            {
+              id: "saved-fib",
+              name: "Saved Fib",
+              dsl: "fib(1..21)/8",
+              sections: [{ startTimeSec: 0, numerator: 21, denominator: 8 }],
+            },
+          ],
+          onMeterMapSectionsChange,
+          onMeterMapCuratedDisabledChange: () => {},
+          onMeterMapReset: () => {},
+          onMeterMapSaveCustomPreset,
+          onMeterMapDeleteCustomPreset,
+        })}
+        detectedBeatsPerBar={4}
+        onClose={() => {}}
+        showReset={false}
+        onReset={() => {}}
+      />,
+    );
+
+    // Toolbox starts collapsed and opens on toggle click.
+    expect(container.querySelector("#meter-map-toolbox")).toBeNull();
+    fireEvent.click(container.querySelector("#meter-map-toolbox-toggle")!);
+    expect(container.querySelector("#meter-map-toolbox")).not.toBeNull();
+
+    // Clicking the Fibonacci -> 21/8 pattern chip pins a 7-bar Fibonacci cycle.
+    fireEvent.click(container.querySelector("#meter-map-chip-pat-fib-21")!);
+    expect(onMeterMapSectionsChange).toHaveBeenCalledWith([
+      expect.objectContaining({
+        startTimeSec: 12,
+        numerator: 1,
+        denominator: 8,
+        pattern: expect.arrayContaining([
+          expect.objectContaining({ numerator: 21, denominator: 8 }),
+        ]),
+      }),
+    ]);
+
+    // Saving a named custom preset from the active DSL input invokes callback.
+    const presetInput = container.querySelector<HTMLInputElement>(
+      "#meter-map-preset-name-input",
+    )!;
+    fireEvent.change(presetInput, { target: { value: "Gilded Fib" } });
+    fireEvent.click(container.querySelector("#meter-map-preset-save-btn")!);
+    expect(onMeterMapSaveCustomPreset).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Gilded Fib",
+        dsl: "fib(1..21)/8",
+      }),
+    );
+
+    // Deleting an existing saved preset invokes delete callback.
+    fireEvent.click(container.querySelector("#meter-map-preset-del-saved-fib")!);
+    expect(onMeterMapDeleteCustomPreset).toHaveBeenCalledWith("saved-fib");
+
+    // Common / even meters are also present in the Toolbox (e.g. 4/4, 2/4, 6/8).
+    expect(container.querySelector("#meter-map-chip-sig-4-4")).not.toBeNull();
+    expect(container.querySelector("#meter-map-chip-sig-2-4")).not.toBeNull();
+    expect(container.querySelector("#meter-map-chip-sig-6-8")).not.toBeNull();
+    fireEvent.click(container.querySelector("#meter-map-chip-sig-4-4")!);
+    expect(onMeterMapSectionsChange).toHaveBeenLastCalledWith([
+      expect.objectContaining({ startTimeSec: 12, numerator: 4, denominator: 4 }),
+    ]);
+
+    // Score importer drawer toggles cleanly and shows file input.
+    fireEvent.click(container.querySelector("#meter-map-score-toggle")!);
+    expect(container.querySelector("#meter-map-score-panel")).not.toBeNull();
+    expect(container.querySelector("#meter-map-score-file")).not.toBeNull();
+  });
 });

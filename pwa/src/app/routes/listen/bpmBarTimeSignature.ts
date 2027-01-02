@@ -7,13 +7,16 @@ import {
   findCuratedMeterMap,
   formatMeterLabel,
   formatTimeSignatureGrouping,
+  MAX_CUSTOM_METER_PRESETS,
   normalizeMeterSections,
   resolveMeterAtBeat,
   resolveTimeSignatureAccentTier,
   resolveTimeSignatureBeatPosition,
   resolveTimeSignatureBranchStepBeats,
   resolveTimeSignaturePulseSpec,
+  sanitizeCustomMeterPreset,
   type BarAlignmentMode,
+  type CustomMeterPreset,
   type MeterSection,
   type MetronomeAccentTier,
   type QuantumBase,
@@ -36,6 +39,7 @@ const BPM_BAR_GROUPING_STORAGE_KEY = "fj-bpm-bar-ts-grouping";
 const BPM_BAR_OFFSET_STORAGE_KEY = "fj-bpm-bar-ts-offset";
 const BPM_BAR_STYLE_STORAGE_KEY = "fj-bpm-bar-style";
 const METER_MAP_OVERRIDES_STORAGE_KEY = "fj-meter-map-overrides";
+const METER_MAP_CUSTOM_PRESETS_STORAGE_KEY = "fj-meter-map-custom-presets";
 
 export type BpmBarTimeSignatureMode = "auto" | "off" | "custom";
 export type BpmBarStyle = "pulse" | "smooth" | "smooth-pulse";
@@ -46,7 +50,7 @@ export const DEFAULT_BPM_BAR_STYLE: BpmBarStyle = "pulse";
 export const DEFAULT_BPM_BAR_SMOOTH_DURATION_MS = 500;
 export const MIN_BPM_BAR_SMOOTH_DURATION_MS = 50;
 export const MAX_BPM_BAR_SMOOTH_DURATION_MS = 8000;
-export const MAX_BPM_BAR_SEGMENTS = 16;
+export const MAX_BPM_BAR_SEGMENTS = 24;
 export const MAX_STORED_BPM_BAR_OFFSETS = 500;
 export const MAX_STORED_METER_MAP_TRACKS = 200;
 
@@ -513,6 +517,113 @@ export function storeTrackMeterMapOverride(
   } catch {
     // Ignore storage quota or privacy-mode errors.
   }
+}
+
+/**
+ * Reads saved reusable custom odd-meter presets from localStorage.
+ */
+export function readStoredCustomMeterPresets(): CustomMeterPreset[] {
+  if (typeof localStorage === "undefined") {
+    return [];
+  }
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(METER_MAP_CUSTOM_PRESETS_STORAGE_KEY);
+  } catch {
+    return [];
+  }
+  if (!raw) {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const clean: CustomMeterPreset[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      const sanitized = sanitizeCustomMeterPreset(item);
+      if (sanitized && !seen.has(sanitized.id)) {
+        seen.add(sanitized.id);
+        clean.push(sanitized);
+      }
+      if (clean.length >= MAX_CUSTOM_METER_PRESETS) {
+        break;
+      }
+    }
+    return clean;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Persists reusable custom odd-meter presets into localStorage.
+ */
+export function storeCustomMeterPresets(
+  presets: readonly CustomMeterPreset[],
+): CustomMeterPreset[] {
+  const clean: CustomMeterPreset[] = [];
+  const seen = new Set<string>();
+  for (const item of presets) {
+    const sanitized = sanitizeCustomMeterPreset(item);
+    if (sanitized && !seen.has(sanitized.id)) {
+      seen.add(sanitized.id);
+      clean.push(sanitized);
+    }
+    if (clean.length >= MAX_CUSTOM_METER_PRESETS) {
+      break;
+    }
+  }
+  if (typeof localStorage !== "undefined") {
+    try {
+      if (clean.length === 0) {
+        localStorage.removeItem(METER_MAP_CUSTOM_PRESETS_STORAGE_KEY);
+      } else {
+        localStorage.setItem(
+          METER_MAP_CUSTOM_PRESETS_STORAGE_KEY,
+          JSON.stringify(clean),
+        );
+      }
+    } catch {
+      // Ignore storage quota or privacy-mode errors.
+    }
+  }
+  return clean;
+}
+
+/**
+ * Upserts a custom odd-meter preset in localStorage and returns the updated list.
+ */
+export function upsertStoredCustomMeterPreset(preset: {
+  id?: string;
+  name: string;
+  dsl?: string;
+  sections: MeterSection[];
+}): CustomMeterPreset[] {
+  const sanitized = sanitizeCustomMeterPreset({
+    ...preset,
+    createdAt: new Date().toISOString(),
+  });
+  if (!sanitized) {
+    return readStoredCustomMeterPresets();
+  }
+  const existing = readStoredCustomMeterPresets();
+  const next = existing.filter((item) => item.id !== sanitized.id);
+  next.push(sanitized);
+  return storeCustomMeterPresets(next);
+}
+
+/**
+ * Removes a custom odd-meter preset by id from localStorage.
+ */
+export function deleteStoredCustomMeterPreset(
+  presetId: string,
+): CustomMeterPreset[] {
+  const existing = readStoredCustomMeterPresets();
+  const next = existing.filter((item) => item.id !== presetId);
+  return storeCustomMeterPresets(next);
 }
 
 /**

@@ -127,34 +127,6 @@ export function createRingsPositioner(): LayoutPositioner {
 }
 
 /**
- * Builds a 5-petal polar rose layout keeping beats clear of the center origin.
- */
-export function createRosePositioner(): LayoutPositioner {
-  return (data, width, height) => {
-    const count = data.beats.length;
-    if (count <= 0) {
-      return [];
-    }
-    if (count === 1) {
-      return [{ x: width / 2, y: height / 2 }];
-    }
-    const cx = width / 2;
-    const cy = height / 2;
-    const maxRadius = Math.min(width, height) * 0.44;
-    const petals = 5;
-
-    return Array.from({ length: count }, (_, i) => {
-      const theta = (i / Math.max(1, count)) * Math.PI * 2 - Math.PI / 2;
-      const r = maxRadius * (0.58 + 0.42 * Math.cos(petals * theta));
-      return {
-        x: cx + Math.cos(theta) * r,
-        y: cy + Math.sin(theta) * r,
-      };
-    });
-  };
-}
-
-/**
  * Computes the centered square bounding box for the Self-Similarity Matrix layout.
  */
 export function getMatrixBounds(width: number, height: number): MatrixBounds {
@@ -425,20 +397,12 @@ export {
   computeConstellationData,
   computeHighwayLayout,
   computeHorizonProfile,
-  computeMetroLayout,
-  computeRiverLayout,
   computeSoundscapeProjection,
   computeTapestryLayout,
   createConstellationControlPointResolver,
   createConstellationPositioner,
   createHighwayControlPointResolver,
   createHighwayPositioner,
-  createHorizonControlPointResolver,
-  createHorizonPositioner,
-  createMetroControlPointResolver,
-  createMetroPositioner,
-  createRiverControlPointResolver,
-  createRiverPositioner,
   createSoundscapeControlPointResolver,
   createSoundscapePositioner,
   createTapestryControlPointResolver,
@@ -449,9 +413,6 @@ export {
   getBeatSegments,
   getConstellationBounds,
   getHighwayBounds,
-  getHorizonBounds,
-  getMetroBounds,
-  getRiverBounds,
   getSectionRuns,
   getSoundscapeBounds,
   getTapestryBounds,
@@ -465,13 +426,7 @@ export {
   type HighwayBounds,
   type HighwayLayout,
   type HighwayProjectedNote,
-  type HorizonBounds,
   type HorizonProfile,
-  type MetroBounds,
-  type MetroLayout,
-  type MetroLine,
-  type RiverBounds,
-  type RiverLayout,
   type SectionRun,
   type SoundscapeBounds,
   type SoundscapeCache,
@@ -500,10 +455,6 @@ export {
   createMultiOrreryPositioner,
   createOrreryControlPointResolver,
   createOrreryPositioner,
-  createRidgeControlPointResolver,
-  createRidgePositioner,
-  createTorusControlPointResolver,
-  createTorusPositioner,
   getDefaultCamera3D,
   isThreeDVizMode,
   projectPoint3D,
@@ -522,7 +473,6 @@ export {
   type OrreryData,
   type OrreryPlanetData,
   type ProjectedPoint3D,
-  type RidgeMeshData,
   type ThreeDVizMode,
   type Vec3,
   type Viz3DGeometry,

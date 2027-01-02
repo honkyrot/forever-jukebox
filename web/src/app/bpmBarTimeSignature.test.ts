@@ -4,6 +4,7 @@ import {
   DEFAULT_BPM_BAR_SMOOTH_DURATION_MS,
   DEFAULT_BPM_BAR_STYLE,
   DEFAULT_BPM_BAR_TIME_SIGNATURE_MODE,
+  deleteStoredCustomMeterPreset,
   MAX_BPM_BAR_SEGMENTS,
   MAX_BPM_BAR_SMOOTH_DURATION_MS,
   MAX_STORED_SIMILARITY_RESTRICT_TRACKS,
@@ -14,6 +15,7 @@ import {
   normalizeBpmBarStyle,
   normalizeBpmBarTimeSignatureMode,
   readStoredBpmBarOffsetMap,
+  readStoredCustomMeterPresets,
   readStoredTimeSignatureSimilarityRestrictMap,
   resolveBpmBarActiveSegment,
   resolveBpmBarBeatTicks,
@@ -41,6 +43,7 @@ import {
   storeHeroTitleBpmSyncEnabled,
   storeTimeSignatureSimilarityRestrictForTrack,
   storeTrackMeterMapOverride,
+  upsertStoredCustomMeterPreset,
   type BpmBarTimeSignatureInput,
 } from "./bpmBarTimeSignature";
 
@@ -843,5 +846,91 @@ describe("bpmBarTimeSignature", () => {
       makeBeat(11, { indexInParent: 0, parent: partialTailBar2 }),
     );
     expect(layoutTail.segmentCount).toBe(4);
+  });
+
+  it("renders true 21 segments for 21/8 bars with MAX_BPM_BAR_SEGMENTS=24", () => {
+    expect(MAX_BPM_BAR_SEGMENTS).toBe(24);
+    const custom21 = makeInput({
+      bpmBarTimeSignatureMode: "custom",
+      bpmBarNumerator: 21,
+      bpmBarDenominator: 8,
+    });
+    const layout = resolveBpmBarPulseLayout(custom21, 0, makeBeat(0), [makeBeat(0)], 0);
+    expect(layout.segmentCount).toBe(21);
+    expect(layout.groups).toEqual([3, 3, 3, 3, 3, 3, 3]);
+    expect(layout.meterLabel).toBe("21/8");
+
+    // 10th quarter beat, 1st eighth-note subdivision -> 0-based index 20 (the 21st segment).
+    const lastSub = resolveBpmBarPulseLayout(custom21, 10, makeBeat(10), null, 0);
+    expect(lastSub.activeSegmentIndex).toBe(20);
+    expect(lastSub.segmentCount).toBe(21);
+  });
+
+  it("auto-activates server admin meter pins, allows local bypass, and persists custom presets", () => {
+    const adminPin = {
+      name: "Fibonacci -> 21/8",
+      sections: [
+        {
+          startTimeSec: 0,
+          startBeat: 0,
+          numerator: 1,
+          denominator: 8,
+          pattern: [
+            { numerator: 1, denominator: 8 },
+            { numerator: 2, denominator: 8 },
+            { numerator: 3, denominator: 8 },
+            { numerator: 5, denominator: 8 },
+            { numerator: 8, denominator: 8 },
+            { numerator: 13, denominator: 8 },
+            { numerator: 21, denominator: 8 },
+          ],
+        },
+      ],
+    };
+
+    // Server admin pin auto-activates without any localStorage override.
+    const autoAdmin = resolveTrackMeterMapState({
+      trackId: "job-gilded-runner",
+      title: "Gilded Runner",
+      artist: "HOYO-MIX",
+      adminPin,
+    });
+    expect(autoAdmin.source).toBe("admin");
+    expect(autoAdmin.adminPinDisabled).toBe(false);
+    expect(autoAdmin.sections).toHaveLength(1);
+    expect(autoAdmin.sections[0].pattern).toHaveLength(7);
+
+    // Local disable bypasses the server pin back to Beat This! detected bars.
+    storeTrackMeterMapOverride("job-gilded-runner", { disabled: true });
+    const bypassed = resolveTrackMeterMapState({
+      trackId: "job-gilded-runner",
+      title: "Gilded Runner",
+      artist: "HOYO-MIX",
+      adminPin,
+    });
+    expect(bypassed.source).toBe("none");
+    expect(bypassed.adminPinDisabled).toBe(true);
+    expect(bypassed.sections).toEqual([]);
+
+    // Clearing the local bypass immediately restores the auto-activated admin pin.
+    storeTrackMeterMapOverride("job-gilded-runner", null);
+    const restored = resolveTrackMeterMapState({
+      trackId: "job-gilded-runner",
+      title: "Gilded Runner",
+      artist: "HOYO-MIX",
+      adminPin,
+    });
+    expect(restored.source).toBe("admin");
+    expect(restored.adminPinDisabled).toBe(false);
+
+    // Custom presets round-trip via localStorage.
+    const saved = upsertStoredCustomMeterPreset({
+      name: "My 21/8 Fib",
+      dsl: "fib(1..21)/8",
+      sections: adminPin.sections,
+    });
+    expect(saved).toHaveLength(1);
+    expect(readStoredCustomMeterPresets()[0].id).toBe("my-21-8-fib");
+    expect(deleteStoredCustomMeterPreset("my-21-8-fib")).toEqual([]);
   });
 });

@@ -8,19 +8,14 @@ import {
 export type CustomVizMode =
   | "matrix"
   | "soundscape"
-  | "horizon"
   | "waveform"
   | "constellation"
   | "tapestry"
-  | "metro"
   | "helix"
   | "globe"
-  | "torus"
-  | "ridge"
   | "orrery"
   | "manifold"
   | "highway"
-  | "river"
   | "multi-turntables"
   | "multi-chord"
   | "multi-matrix"
@@ -57,16 +52,6 @@ export type SoundscapeCache = {
   densityValues: Float32Array;
   densityRepBeats: Int32Array;
   sectionClusters: SoundscapeCluster[];
-};
-
-export type HorizonBounds = {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-  baseY: number;
-  ridgeH: number;
-  reflectH: number;
 };
 
 export type HorizonProfile = {
@@ -169,28 +154,6 @@ export type TapestryLayout = {
   rowSectionIndex: Int32Array;
 };
 
-export type MetroBounds = {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-};
-
-export type MetroLine = {
-  start: number;
-  end: number;
-  count: number;
-  hue: number;
-  label: string;
-};
-
-export type MetroLayout = {
-  lines: MetroLine[];
-  maxLineBeats: number;
-  beatLine: Int32Array;
-  beatPosInLine: Int32Array;
-};
-
 export const METRO_LINE_HUES = [
   210, 4, 142, 38, 274, 186, 322, 88, 22, 164,
 ] as const;
@@ -212,15 +175,11 @@ export const PITCH_CLASS_LABELS = [
 
 const SOUNDSCAPE_PADDING_PX = 34;
 const SOUNDSCAPE_DENSITY_SIZE = 48;
-const HORIZON_PADDING_X_PX = 30;
-const HORIZON_PADDING_Y_PX = 28;
 const WAVEFORM_PADDING_X_PX = 24;
 const WAVEFORM_PADDING_Y_PX = 16;
 export const WAVEFORM_DECK_WINDOW_SEC = 10;
 const TAPESTRY_PADDING_X_PX = 38;
 const TAPESTRY_PADDING_Y_PX = 28;
-const METRO_PADDING_X_PX = 44;
-const METRO_PADDING_Y_PX = 30;
 
 const soundscapeCache = new WeakMap<readonly QuantumBase[], SoundscapeCache>();
 const horizonCache = new WeakMap<readonly QuantumBase[], HorizonProfile>();
@@ -229,9 +188,7 @@ const constellationCache = new WeakMap<
   ConstellationData
 >();
 const tapestryCache = new WeakMap<readonly QuantumBase[], TapestryLayout>();
-const metroCache = new WeakMap<readonly QuantumBase[], MetroLayout>();
 const highwayCache = new WeakMap<readonly QuantumBase[], HighwayLayout>();
-const riverCache = new WeakMap<readonly QuantumBase[], RiverLayout>();
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -733,25 +690,6 @@ export function createSoundscapeControlPointResolver(): LayoutEdgeControlPointRe
 }
 
 /**
- * Computes plot bounds for the Topographic Energy Horizon layout.
- */
-export function getHorizonBounds(width: number, height: number): HorizonBounds {
-  const plotW = Math.max(0, width - HORIZON_PADDING_X_PX * 2);
-  const plotH = Math.max(0, height - HORIZON_PADDING_Y_PX * 2);
-  const left = (width - plotW) / 2;
-  const top = (height - plotH) / 2;
-  return {
-    left,
-    top,
-    width: plotW,
-    height: plotH,
-    baseY: top + plotH * 0.64,
-    ridgeH: plotH * 0.38,
-    reflectH: plotH * 0.22,
-  };
-}
-
-/**
  * Normalizes a numeric series into [0, 1] using 5th-95th percentile clamping.
  */
 function normalizePercentileSeries(
@@ -918,66 +856,6 @@ export function computeHorizonProfile(
   };
   horizonCache.set(beats, profile);
   return profile;
-}
-
-/**
- * Places beats along the smoothed energy ridge crest in the Horizon layout.
- */
-export function createHorizonPositioner(): LayoutPositioner {
-  return (data, width, height) => {
-    const count = data.beats.length;
-    if (count <= 0) {
-      return [];
-    }
-    const bounds = getHorizonBounds(width, height);
-    if (count === 1) {
-      return [{ x: bounds.left + bounds.width / 2, y: bounds.baseY }];
-    }
-    const profile = computeHorizonProfile(data.beats);
-    return Array.from({ length: count }, (_, i) => {
-      const t = i / (count - 1);
-      return {
-        x: bounds.left + t * bounds.width,
-        y: clamp(
-          bounds.baseY - (0.08 + 0.92 * profile.energy[i]) * bounds.ridgeH,
-          0,
-          height,
-        ),
-      };
-    });
-  };
-}
-
-/**
- * Routes forward Horizon branches above the terrain ridge and backward branches
- * beneath the horizon baseline through the reflection.
- */
-export function createHorizonControlPointResolver(): LayoutEdgeControlPointResolver {
-  return ({ edge, from, to, fromIndex, toIndex, center }) => {
-    const width = center.x * 2;
-    const height = center.y * 2;
-    const bounds = getHorizonBounds(width, height);
-    const midX = (from.x + to.x) * 0.5;
-    const span = Math.abs(to.x - from.x);
-    const forward =
-      edge !== null ? edge.dest.which >= edge.src.which : toIndex >= fromIndex;
-
-    if (forward) {
-      const highestY = Math.min(from.y, to.y);
-      const lift = Math.min(
-        Math.max(4, highestY - 8),
-        Math.max(22, span * 0.38),
-      );
-      return [midX, Math.max(6, highestY - lift)];
-    }
-
-    const lowestY = Math.max(bounds.baseY, from.y, to.y);
-    const dip = Math.min(
-      Math.max(4, height - 8 - lowestY),
-      Math.max(24, span * 0.38),
-    );
-    return [midX, Math.min(Math.max(6, height - 6), lowestY + dip)];
-  };
 }
 
 /**
@@ -1676,168 +1554,6 @@ export function createTapestryControlPointResolver(): LayoutEdgeControlPointReso
   };
 }
 
-/**
- * Computes plot bounds for the Section Metro Map, reserving left margin space for
- * transit line badges.
- */
-export function getMetroBounds(width: number, height: number): MetroBounds {
-  const plotW = Math.max(0, width - METRO_PADDING_X_PX * 2);
-  const plotH = Math.max(0, height - METRO_PADDING_Y_PX * 2);
-  return {
-    left: (width - plotW) * 0.5,
-    top: (height - plotH) * 0.5,
-    width: plotW,
-    height: plotH,
-  };
-}
-
-/**
- * Groups beats into colored section transit lines (`MetroLayout`), merging excessive
- * sections into 8 lines or chunking unsegmented tracks evenly.
- */
-export function computeMetroLayout(
-  beats: readonly QuantumBase[],
-): MetroLayout {
-  const cached = metroCache.get(beats);
-  if (cached) {
-    return cached;
-  }
-
-  const count = beats.length;
-  if (count === 0) {
-    const empty: MetroLayout = {
-      lines: [],
-      maxLineBeats: 0,
-      beatLine: new Int32Array(0),
-      beatPosInLine: new Int32Array(0),
-    };
-    metroCache.set(beats, empty);
-    return empty;
-  }
-
-  const sectionRuns = getSectionRuns(beats);
-  let ranges: SectionRun[];
-
-  if (sectionRuns.length >= 2 && sectionRuns.length <= 10) {
-    ranges = sectionRuns;
-  } else if (sectionRuns.length > 10) {
-    // Merge consecutive sections evenly into 8 legible transit lines.
-    const targetLines = 8;
-    const grouped: SectionRun[] = [];
-    for (let s = 0; s < sectionRuns.length; s += 1) {
-      const lineIdx = Math.min(
-        targetLines - 1,
-        Math.floor((s / sectionRuns.length) * targetLines),
-      );
-      if (!grouped[lineIdx]) {
-        grouped[lineIdx] = {
-          start: sectionRuns[s].start,
-          end: sectionRuns[s].end,
-        };
-      } else {
-        grouped[lineIdx].end = sectionRuns[s].end;
-      }
-    }
-    ranges = grouped.filter(Boolean);
-  } else {
-    const lineCount =
-      count < 6 ? 1 : Math.max(2, Math.min(6, Math.ceil(count / 32)));
-    ranges = [];
-    for (let l = 0; l < lineCount; l += 1) {
-      const start = Math.floor((l * count) / lineCount);
-      const end = Math.floor(((l + 1) * count) / lineCount) - 1;
-      if (end >= start) {
-        ranges.push({ start, end });
-      }
-    }
-  }
-
-  const beatLine = new Int32Array(count);
-  const beatPosInLine = new Int32Array(count);
-  let maxLineBeats = 0;
-
-  const lines: MetroLine[] = ranges.map((range, idx) => {
-    const lineLen = range.end - range.start + 1;
-    if (lineLen > maxLineBeats) {
-      maxLineBeats = lineLen;
-    }
-    for (let i = range.start; i <= range.end; i += 1) {
-      beatLine[i] = idx;
-      beatPosInLine[i] = i - range.start;
-    }
-    return {
-      start: range.start,
-      end: range.end,
-      count: lineLen,
-      hue: METRO_LINE_HUES[idx % METRO_LINE_HUES.length],
-      label: `S${idx + 1}`,
-    };
-  });
-
-  const layout: MetroLayout = {
-    lines,
-    maxLineBeats,
-    beatLine,
-    beatPosInLine,
-  };
-  metroCache.set(beats, layout);
-  return layout;
-}
-
-/**
- * Positions beats horizontally along their section's proportional transit rail.
- */
-export function createMetroPositioner(): LayoutPositioner {
-  return (data, width, height) => {
-    const count = data.beats.length;
-    if (count <= 0) {
-      return [];
-    }
-    const bounds = getMetroBounds(width, height);
-    const layout = computeMetroLayout(data.beats);
-    const lineCount = layout.lines.length;
-    const maxBeats = Math.max(1, layout.maxLineBeats);
-
-    return Array.from({ length: count }, (_, i) => {
-      const lineIdx = layout.beatLine[i];
-      const line = layout.lines[lineIdx];
-      const posInLine = layout.beatPosInLine[i];
-      const y =
-        lineCount <= 1
-          ? bounds.top + bounds.height * 0.5
-          : bounds.top + (lineIdx / (lineCount - 1)) * bounds.height;
-      const spanRatio = Math.max(0.35, line.count / maxBeats);
-      const lineSpan = spanRatio * bounds.width;
-      const x =
-        line.count <= 1
-          ? bounds.left + lineSpan * 0.5
-          : bounds.left + (posInLine / (line.count - 1)) * lineSpan;
-      return {
-        x: clamp(x, 0, width),
-        y: clamp(y, 0, height),
-      };
-    });
-  };
-}
-
-/**
- * Separates forward and backward Metro transfer curves: same-line branches arc
- * above or below the rail, while cross-line transfers bow right or left.
- */
-export function createMetroControlPointResolver(): LayoutEdgeControlPointResolver {
-  return ({ from, to, fromIndex, toIndex }) => {
-    const midX = (from.x + to.x) * 0.5;
-    const midY = (from.y + to.y) * 0.5;
-    const forward = toIndex >= fromIndex;
-    if (Math.abs(from.y - to.y) < 2) {
-      const lift = Math.min(34, Math.max(14, Math.abs(to.x - from.x) * 0.28));
-      return [midX, midY + (forward ? -lift : lift)];
-    }
-    const offsetX = Math.min(36, Math.max(14, Math.abs(to.y - from.y) * 0.25));
-    return [midX + (forward ? offsetX : -offsetX), midY];
-  };
-}
-
 // ============================================================================
 // Rhythm Highway
 // ============================================================================
@@ -2037,145 +1753,5 @@ export function createHighwayControlPointResolver(): LayoutEdgeControlPointResol
     const forward = toIndex >= fromIndex;
     const offset = Math.min(48, Math.max(18, Math.abs(to.y - from.y) * 0.25));
     return [midX + (forward ? offset : -offset), midY];
-  };
-}
-
-// ============================================================================
-// Live River Delta
-// ============================================================================
-
-export type RiverBounds = {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-};
-
-export type RiverLayout = {
-  nx: Float32Array;
-  ny: Float32Array;
-  sectionIndex: Int32Array;
-  sectionCount: number;
-};
-
-const RIVER_PADDING_X_PX = 34;
-const RIVER_PADDING_Y_PX = 30;
-
-/**
- * Computes padded plot bounds for the Live River Delta visualization.
- */
-export function getRiverBounds(width: number, height: number): RiverBounds {
-  const plotW = Math.max(0, width - RIVER_PADDING_X_PX * 2);
-  const plotH = Math.max(0, height - RIVER_PADDING_Y_PX * 2);
-  return {
-    left: RIVER_PADDING_X_PX,
-    top: RIVER_PADDING_Y_PX,
-    width: plotW,
-    height: plotH,
-  };
-}
-
-/**
- * Computes braided river-delta coordinates fanning left-to-right from headwaters
- * into section tributaries at the delta mouth.
- */
-export function computeRiverLayout(
-  beats: readonly QuantumBase[],
-): RiverLayout {
-  const cached = riverCache.get(beats);
-  if (cached) {
-    return cached;
-  }
-
-  const count = beats.length;
-  const nx = new Float32Array(count);
-  const ny = new Float32Array(count);
-  const sectionIndex = new Int32Array(count);
-  if (count === 0) {
-    const empty: RiverLayout = { nx, ny, sectionIndex, sectionCount: 0 };
-    riverCache.set(beats, empty);
-    return empty;
-  }
-
-  const profile = computeHorizonProfile(beats);
-  let runs = getSectionRuns(beats);
-  if (runs.length === 0) {
-    const chunkCount =
-      count < 8 ? 1 : clamp(Math.round(count / 24), 2, 6);
-    runs = [];
-    for (let c = 0; c < chunkCount; c += 1) {
-      const start = Math.floor((c * count) / chunkCount);
-      const end = Math.floor(((c + 1) * count) / chunkCount) - 1;
-      if (end >= start) {
-        runs.push({ start, end });
-      }
-    }
-  }
-
-  const sectionCount = Math.max(1, runs.length);
-  for (let s = 0; s < runs.length; s += 1) {
-    const run = runs[s];
-    const parityOffset =
-      sectionCount <= 1
-        ? 0
-        : (s % 2 === 0 ? 1 : -1) *
-          (0.28 + 0.72 * (Math.floor(s / 2) / Math.max(1, Math.ceil(sectionCount / 2) - 1)));
-    for (let i = run.start; i <= run.end; i += 1) {
-      sectionIndex[i] = s;
-      const t = count > 1 ? i / (count - 1) : 0.5;
-      nx[i] = 0.05 + 0.9 * t;
-      const spread = 0.14 + 0.34 * Math.pow(t, 0.72);
-      const meander = 0.14 * Math.sin(t * Math.PI * 5 + s * 1.3);
-      const bright = ((profile.brightness[i] ?? 0.5) - 0.5) * 0.18;
-      ny[i] = clamp(
-        0.5 + (parityOffset * 0.72 + meander + bright) * spread,
-        0.06,
-        0.94,
-      );
-    }
-  }
-
-  const layout: RiverLayout = { nx, ny, sectionIndex, sectionCount };
-  riverCache.set(beats, layout);
-  return layout;
-}
-
-/**
- * Positions beats along the braided headwaters-to-delta riverbed.
- */
-export function createRiverPositioner(): LayoutPositioner {
-  return (data, width, height) => {
-    const count = data.beats.length;
-    if (count <= 0) {
-      return [];
-    }
-    const bounds = getRiverBounds(width, height);
-    const layout = computeRiverLayout(data.beats);
-    return Array.from({ length: count }, (_, i) => ({
-      x: clamp(bounds.left + layout.nx[i] * bounds.width, 0, width),
-      y: clamp(bounds.top + layout.ny[i] * bounds.height, 0, height),
-    }));
-  };
-}
-
-/**
- * Curves Live River Delta distributary jumps softly perpendicular to the channel chord.
- */
-export function createRiverControlPointResolver(): LayoutEdgeControlPointResolver {
-  return ({ from, to, fromIndex, toIndex }) => {
-    const dx = to.x - from.x;
-    const dy = to.y - from.y;
-    const chord = Math.hypot(dx, dy);
-    const midX = (from.x + to.x) * 0.5;
-    const midY = (from.y + to.y) * 0.5;
-    if (chord <= 1e-4) {
-      return [midX, midY];
-    }
-    const bow = Math.min(36, Math.max(10, chord * 0.18));
-    const sign = toIndex >= fromIndex ? -1 : 1;
-    return [
-      midX + (-dy / chord) * bow * sign,
-      midY + (dx / chord) * bow * sign,
-    ];
   };
 }

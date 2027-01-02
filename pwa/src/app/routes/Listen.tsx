@@ -193,10 +193,12 @@ import {
   type BpmTrackerState,
 } from "./listen/liveBpm";
 import {
+  deleteStoredCustomMeterPreset,
   isBpmBarDownbeat,
   isSmoothBpmBarStyle,
   normalizeBpmBarStyle,
   normalizeBpmBarTimeSignatureMode,
+  readStoredCustomMeterPresets,
   resolveBpmBarBeatTicks,
   resolveBpmBarPulseLayout,
   resolveBpmBarSmoothAnimation,
@@ -217,6 +219,7 @@ import {
   storeBpmBarStyle,
   storeBpmBarTimeSignatureMode,
   storeTrackMeterMapOverride,
+  upsertStoredCustomMeterPreset,
   type BpmBarPulseBeat,
   type BpmBarStyle,
   type BpmBarTimeSignatureInput,
@@ -464,6 +467,9 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
       curatedEntry: null,
       curatedDisabled: false,
     });
+  const [meterMapCustomPresets, setMeterMapCustomPresets] = React.useState(
+    () => readStoredCustomMeterPresets(),
+  );
   const [dynamicBpmBarLayout, setDynamicBpmBarLayout] = React.useState<{
     segmentCount: number | null;
     groups: number[] | null;
@@ -4266,7 +4272,9 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     }
     const hasGroups = !overlay && bpmBarGroups !== null && bpmBarGroups.length >= 2;
     const classes = ["bpm-bar-segments"];
-    if (segmentCount > 8) {
+    if (segmentCount > 16) {
+      classes.push("is-ultra-dense");
+    } else if (segmentCount > 8) {
       classes.push("is-dense");
     }
     if (overlay) {
@@ -4863,6 +4871,17 @@ export function Listen({ isActive = true }: { isActive?: boolean }) {
     meterMapCurrentTimeSec: counters.get().jukeboxCurrentSeconds,
     meterMapCurrentBeatIndex: lastBeatRef.current,
     meterMapBeats: vizBeats,
+    meterMapCustomPresets,
+    onMeterMapSaveCustomPreset: (preset: {
+      name: string;
+      dsl?: string;
+      sections: MeterSection[];
+    }) => {
+      setMeterMapCustomPresets(upsertStoredCustomMeterPreset(preset));
+    },
+    onMeterMapDeleteCustomPreset: (presetId: string) => {
+      setMeterMapCustomPresets(deleteStoredCustomMeterPreset(presetId));
+    },
     onMeterMapSectionsChange: (nextSections: MeterSection[]) => {
       const clean = normalizeMeterSections(nextSections);
       const trackId = fingerprintRef.current;

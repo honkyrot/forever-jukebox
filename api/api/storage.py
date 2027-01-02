@@ -32,6 +32,8 @@ from .utils import (
     get_logger,
     is_finished_audio,
     lyrics_path_for,
+    meter_map_path_for,
+    meter_presets_path,
     read_analysis_json,
     resolve_analysis_path,
 )
@@ -134,6 +136,45 @@ class LocalStore:
     def delete_lyrics(self, job_id: str) -> None:
         _remove_files(self.root / "lyrics", job_id)
 
+    def read_meter_map(self, job_id: str) -> dict[str, Any] | None:
+        """Read an admin-pinned meter map for a job from local storage."""
+        path = meter_map_path_for(self.root, job_id)
+        if not path.exists():
+            return None
+        return read_analysis_json(path)
+
+    def save_meter_map(self, job_id: str, payload: dict[str, Any]) -> None:
+        """Atomically persist an admin-pinned meter map for a job to local storage."""
+        path = meter_map_path_for(self.root, job_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(".gz.tmp")
+        with gzip.open(tmp_path, "wt", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+        tmp_path.replace(path)
+
+    def delete_meter_map(self, job_id: str) -> None:
+        """Remove any admin-pinned meter map stored for a job."""
+        _remove_files(self.root / "meter_maps", job_id)
+
+    def read_meter_presets(self) -> list[dict[str, Any]]:
+        """Read the saved custom meter-preset list from local storage."""
+        path = meter_presets_path(self.root)
+        if not path.exists():
+            return []
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+        return data if isinstance(data, list) else []
+
+    def save_meter_presets(self, presets: list[dict[str, Any]]) -> None:
+        """Atomically persist the saved custom meter-preset list to local storage."""
+        path = meter_presets_path(self.root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(presets, indent=2), encoding="utf-8")
+        tmp_path.replace(path)
+
     def artifact_bytes(self, job_ids: Iterable[str]) -> dict[str, int]:
         sizes: dict[str, int] = {}
         for job_id in job_ids:
@@ -159,6 +200,14 @@ def analysis_key(job_id: str) -> str:
 
 def lyrics_key(job_id: str) -> str:
     return f"lyrics/{job_id}.json.gz"
+
+
+def meter_map_key(job_id: str) -> str:
+    return f"meter_maps/{job_id}.json.gz"
+
+
+def meter_presets_key() -> str:
+    return "meter_maps/_presets.json"
 
 
 def backup_key(name: str) -> str:
@@ -325,6 +374,55 @@ class S3Store:
         _remove_files(self.scratch / "lyrics", job_id)
         self.client.delete_object(Bucket=self.bucket, Key=lyrics_key(job_id))
 
+    def read_meter_map(self, job_id: str) -> dict[str, Any] | None:
+        """Read an admin-pinned meter map for a job from S3."""
+        try:
+            response = self.client.get_object(Bucket=self.bucket, Key=meter_map_key(job_id))
+        except Exception as exc:
+            if _is_missing(exc):
+                return None
+            raise
+        return json.loads(gzip.decompress(response["Body"].read()))
+
+    def save_meter_map(self, job_id: str, payload: dict[str, Any]) -> None:
+        """Persist an admin-pinned meter map for a job to S3."""
+        raw = gzip.compress(json.dumps(payload).encode("utf-8"))
+        self.client.put_object(
+            Bucket=self.bucket,
+            Key=meter_map_key(job_id),
+            Body=raw,
+            ContentType="application/gzip",
+        )
+
+    def delete_meter_map(self, job_id: str) -> None:
+        """Delete an admin-pinned meter map for a job from S3."""
+        _remove_files(self.scratch / "meter_maps", job_id)
+        self.client.delete_object(Bucket=self.bucket, Key=meter_map_key(job_id))
+
+    def read_meter_presets(self) -> list[dict[str, Any]]:
+        """Read the saved custom meter-preset list from S3."""
+        try:
+            response = self.client.get_object(Bucket=self.bucket, Key=meter_presets_key())
+        except Exception as exc:
+            if _is_missing(exc):
+                return []
+            raise
+        try:
+            data = json.loads(response["Body"].read().decode("utf-8"))
+        except Exception:
+            return []
+        return data if isinstance(data, list) else []
+
+    def save_meter_presets(self, presets: list[dict[str, Any]]) -> None:
+        """Persist the saved custom meter-preset list to S3."""
+        raw = json.dumps(presets).encode("utf-8")
+        self.client.put_object(
+            Bucket=self.bucket,
+            Key=meter_presets_key(),
+            Body=raw,
+            ContentType="application/json",
+        )
+
     def backup_mtime(self, name: str) -> datetime | None:
         head = self._head(backup_key(name))
         return head["LastModified"] if head else None
@@ -352,7 +450,7 @@ Store = LocalStore | S3Store
 def discard_job_files(store: Store, job_id: str, *, analysis: bool = True) -> None:
     """Delete a job's files on a failure path; bucket errors are logged, local errors raise."""
     deletes = (
-        [store.delete_audio, store.delete_analysis, store.delete_lyrics]
+        [store.delete_audio, store.delete_analysis, store.delete_lyrics, store.delete_meter_map]
         if analysis
         else [store.delete_audio]
     )

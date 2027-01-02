@@ -35,6 +35,7 @@ from .routes.admin import router as admin_router
 from .routes.favorites import router as favorites_router
 from .routes.jobs import resume_interrupted_downloads_later, router as jobs_router
 from .routes.lyrics import router as lyrics_router
+from .routes.meter_map import router as meter_map_router
 from .routes.jobs_runtime import run_ytdlp_release_checks, stop_downloads
 from .routes.media import router as media_router
 from .routes.search import router as search_router
@@ -48,6 +49,7 @@ app.include_router(config_router)
 app.include_router(favorites_router)
 app.include_router(jobs_router)
 app.include_router(lyrics_router)
+app.include_router(meter_map_router)
 app.include_router(media_router)
 app.include_router(search_router)
 

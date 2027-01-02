@@ -11,6 +11,7 @@ vi.mock("./status-ui", () => ({
   closeInfo: vi.fn(),
   closeTuning: vi.fn(),
   resetLiveBpm: vi.fn(),
+  resetLiveMeter: vi.fn(),
   syncVolumeUI: vi.fn(),
   updateListenTimeDisplay: vi.fn(),
   updateTrackInfo: vi.fn(),
@@ -40,6 +41,7 @@ vi.mock("../api", async (importActual) => ({
   fetchAnalysis: vi.fn(),
   fetchAudio: vi.fn(),
   fetchJobBySource: vi.fn(),
+  fetchJobMeterMap: vi.fn(async () => null),
   startYoutubeAnalysis: vi.fn(),
 }));
 vi.mock("../ui", async (importActual) => ({

@@ -57,14 +57,10 @@ import {
   createHelixPositioner,
   createHighwayControlPointResolver,
   createHighwayPositioner,
-  createHorizonControlPointResolver,
-  createHorizonPositioner,
   createManifoldControlPointResolver,
   createManifoldPositioner,
   createMatrixControlPointResolver,
   createMatrixPositioner,
-  createMetroControlPointResolver,
-  createMetroPositioner,
   createMultiBandHighwayControlPointResolver,
   createMultiBandHighwayPositioner,
   createMultiChordControlPointResolver,
@@ -77,18 +73,11 @@ import {
   createMultiTurntablesPositioner,
   createOrreryControlPointResolver,
   createOrreryPositioner,
-  createRidgeControlPointResolver,
-  createRidgePositioner,
   createRingsPositioner,
-  createRiverControlPointResolver,
-  createRiverPositioner,
-  createRosePositioner,
   createSoundscapeControlPointResolver,
   createSoundscapePositioner,
   createTapestryControlPointResolver,
   createTapestryPositioner,
-  createTorusControlPointResolver,
-  createTorusPositioner,
   createWaveformControlPointResolver,
   createWaveformPositioner,
   findWaveformBeatAtTime,
@@ -131,12 +120,6 @@ import {
   drawConstellationOverlay,
   drawHighwayBase,
   drawHighwayOverlay,
-  drawHorizonBase,
-  drawHorizonOverlay,
-  drawMetroBase,
-  drawMetroOverlay,
-  drawRiverBase,
-  drawRiverOverlay,
   drawSoundscapeBase,
   drawSoundscapeOverlay,
   drawTapestryBase,
@@ -560,7 +543,6 @@ class CanvasViz {
   private suppressNextContextMenu = false;
   private viewportDirty = false;
   private onViewportChange: ((dirty: boolean) => void) | null = null;
-  private traversedEdgeCounts = new Map<string, number>();
   private recentTrail: number[] = [];
   private recentWaveformJumps: WaveformJumpEvent[] = [];
   private beatEnteredAt = 0;
@@ -994,11 +976,9 @@ class CanvasViz {
     }
 
     if (resetHistory) {
-      this.traversedEdgeCounts.clear();
       this.recentTrail = [];
       this.recentWaveformJumps = [];
     } else {
-      this.traversedEdgeCounts.clear();
       this.recentTrail = this.currentIndex >= 0 ? [this.currentIndex] : [];
       this.jumpLine = null;
     }
@@ -1304,13 +1284,6 @@ class CanvasViz {
     const visualIndex = this.toVisualBeatIndex(currentIndex, 0);
     const visualPrev =
       previousIndex !== null ? this.toVisualBeatIndex(previousIndex, 0) : null;
-    if (visualPrev !== null && visualPrev !== visualIndex) {
-      const key = `${visualPrev}:${visualIndex}`;
-      this.traversedEdgeCounts.set(
-        key,
-        (this.traversedEdgeCounts.get(key) ?? 0) + 1,
-      );
-    }
     if (visualIndex >= 0) {
       this.recentTrail.push(visualIndex);
       const maxTrail = Math.max(20, resolveVisualTrailLength(this.visualDensity));
@@ -1393,7 +1366,6 @@ class CanvasViz {
     this.rawPredictedJumps = [];
     this.predictedJumps = [];
     this.predictedJumpControls = [];
-    this.traversedEdgeCounts.clear();
     this.recentTrail = [];
     this.recentWaveformJumps = [];
     this.beatEnteredAt = 0;
@@ -1462,7 +1434,6 @@ class CanvasViz {
     this.predictedJumpControls = [];
     this.rawAnchorEdit = null;
     this.anchorEdit = null;
-    this.traversedEdgeCounts.clear();
     this.recentTrail = [];
     this.recentWaveformJumps = [];
     this.beatEnteredAt = 0;
@@ -2300,20 +2271,14 @@ class CanvasViz {
       if (helpers) {
         if (this.customMode === "soundscape") {
           drawSoundscapeBase(helpers);
-        } else if (this.customMode === "horizon") {
-          drawHorizonBase(helpers);
         } else if (this.customMode === "waveform") {
           drawWaveformBase(helpers);
         } else if (this.customMode === "constellation") {
           drawConstellationBase(helpers);
         } else if (this.customMode === "tapestry") {
           drawTapestryBase(helpers);
-        } else if (this.customMode === "metro") {
-          drawMetroBase(helpers);
         } else if (this.customMode === "highway") {
           drawHighwayBase(helpers);
-        } else if (this.customMode === "river") {
-          drawRiverBase(helpers);
         } else if (this.customMode === "multi-turntables") {
           drawMultiTurntablesBase(helpers);
         } else if (this.customMode === "multi-chord") {
@@ -3017,13 +2982,7 @@ class CanvasViz {
             );
           }
         }
-        if (this.customMode === "horizon" && customHelpers) {
-          drawHorizonOverlay(
-            customHelpers,
-            this.hoveredBeat,
-            this.resolveBeatHighlightColor(0.5),
-          );
-        } else if (this.customMode === "tapestry" && customHelpers) {
+        if (this.customMode === "tapestry" && customHelpers) {
           drawTapestryOverlay(
             customHelpers,
             this.hoveredBeat,
@@ -3039,9 +2998,7 @@ class CanvasViz {
       }
     }
     if (this.currentIndex < 0) {
-      if (this.customMode === "river" && customHelpers) {
-        drawRiverOverlay(customHelpers, -1, this.theme.beatHighlight);
-      } else if (this.customMode === "waveform" && customHelpers) {
+      if (this.customMode === "waveform" && customHelpers) {
         drawWaveformOverlay(
           customHelpers,
           -1,
@@ -3077,8 +3034,6 @@ class CanvasViz {
           );
         } else if (this.customMode === "soundscape") {
           drawSoundscapeOverlay(customHelpers, this.currentIndex);
-        } else if (this.customMode === "horizon") {
-          drawHorizonOverlay(customHelpers, this.currentIndex, cursorColor);
         } else if (this.customMode === "waveform") {
           const focusTime = this.resolveContinuousPlaybackTime(now);
           drawWaveformOverlay(
@@ -3092,10 +3047,6 @@ class CanvasViz {
           drawConstellationOverlay(customHelpers, this.currentIndex, cursorColor);
         } else if (this.customMode === "tapestry") {
           drawTapestryOverlay(customHelpers, this.currentIndex, cursorColor);
-        } else if (this.customMode === "metro") {
-          drawMetroOverlay(customHelpers, this.currentIndex, cursorColor);
-        } else if (this.customMode === "river") {
-          drawRiverOverlay(customHelpers, this.currentIndex, cursorColor);
         } else if (this.customMode === "multi-turntables") {
           drawMultiTurntablesOverlay(customHelpers, this.currentIndex, cursorColor);
         } else if (this.customMode === "multi-chord") {
@@ -4656,7 +4607,6 @@ class CanvasViz {
       },
       anchorHighlightEnabled: this.anchorHighlightEnabled,
       matrixGrid: this.matrixGrid,
-      traversedEdgeCounts: this.traversedEdgeCounts,
       recentTrail: this.recentTrail,
       predictedJumps: this.predictedJumps,
       recentWaveformJumps: this.recentWaveformJumps,
@@ -5332,7 +5282,6 @@ function getDefaultVisualizationDefinitions(): VisualizationDefinition[] {
       options: { followOrientation: "radial" },
     },
     { positioner: createRingsPositioner() },
-    { positioner: createRosePositioner() },
     {
       positioner: createMatrixPositioner(),
       options: {
@@ -5348,14 +5297,6 @@ function getDefaultVisualizationDefinitions(): VisualizationDefinition[] {
         edgeControlPointResolver: createSoundscapeControlPointResolver(),
         customMode: "soundscape",
         followOrientation: "radial",
-      },
-    },
-    {
-      positioner: createHorizonPositioner(),
-      options: {
-        forceBendEdges: true,
-        edgeControlPointResolver: createHorizonControlPointResolver(),
-        customMode: "horizon",
       },
     },
     {
@@ -5384,14 +5325,6 @@ function getDefaultVisualizationDefinitions(): VisualizationDefinition[] {
       },
     },
     {
-      positioner: createMetroPositioner(),
-      options: {
-        forceBendEdges: true,
-        edgeControlPointResolver: createMetroControlPointResolver(),
-        customMode: "metro",
-      },
-    },
-    {
       positioner: createHelixPositioner(),
       options: {
         forceBendEdges: true,
@@ -5408,22 +5341,6 @@ function getDefaultVisualizationDefinitions(): VisualizationDefinition[] {
       },
     },
     {
-      positioner: createTorusPositioner(),
-      options: {
-        forceBendEdges: true,
-        edgeControlPointResolver: createTorusControlPointResolver(),
-        customMode: "torus",
-      },
-    },
-    {
-      positioner: createRidgePositioner(),
-      options: {
-        forceBendEdges: true,
-        edgeControlPointResolver: createRidgeControlPointResolver(),
-        customMode: "ridge",
-      },
-    },
-    {
       positioner: createOrreryPositioner(),
       options: {
         forceBendEdges: true,
@@ -5437,14 +5354,6 @@ function getDefaultVisualizationDefinitions(): VisualizationDefinition[] {
         forceBendEdges: true,
         edgeControlPointResolver: createHighwayControlPointResolver(),
         customMode: "highway",
-      },
-    },
-    {
-      positioner: createRiverPositioner(),
-      options: {
-        forceBendEdges: true,
-        edgeControlPointResolver: createRiverControlPointResolver(),
-        customMode: "river",
       },
     },
     {

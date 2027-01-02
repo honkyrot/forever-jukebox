@@ -494,7 +494,9 @@ export function VizContainer() {
     }
     const hasGroups = !overlay && bpmBarGroups !== null && bpmBarGroups.length >= 2;
     const classes = ["bpm-bar-segments"];
-    if (segmentCount > 8) {
+    if (segmentCount > 16) {
+      classes.push("is-ultra-dense");
+    } else if (segmentCount > 8) {
       classes.push("is-dense");
     }
     if (overlay) {

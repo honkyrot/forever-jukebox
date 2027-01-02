@@ -227,13 +227,7 @@ export function parseCssColorToRgba(
  * allowing `baseCanvas` to skip per-frame Canvas2D clears and draws during camera motion.
  */
 export function webglDrawsCompleteBackdrop(mode: ThreeDVizMode): boolean {
-  return (
-    mode === "manifold" ||
-    mode === "helix" ||
-    mode === "globe" ||
-    mode === "torus" ||
-    mode === "ridge"
-  );
+  return mode === "manifold" || mode === "helix" || mode === "globe";
 }
 
 /**
@@ -266,7 +260,6 @@ function pushPolyline3D(
  */
 function buildBackdropLines(
   mode: ThreeDVizMode,
-  geometry: Viz3DGeometry,
   themeRgb: [number, number, number],
 ): Float32Array {
   const out: number[] = [];
@@ -335,40 +328,6 @@ function buildBackdropLines(
         });
       }
       pushPolyline3D(out, ring, tr, tg, tb, 0.12, true);
-    }
-  } else if (mode === "torus") {
-    const R = 0.66;
-    const r = 0.27;
-    for (let m = 0; m < 12; m += 1) {
-      const u = (m / 12) * Math.PI * 2;
-      const ring: Vec3[] = [];
-      for (let s = 0; s < 18; s += 1) {
-        const v = (s / 18) * Math.PI * 2;
-        const radial = R + r * Math.cos(v);
-        ring.push({
-          x: radial * Math.cos(u),
-          y: r * Math.sin(v),
-          z: radial * Math.sin(u),
-        });
-      }
-      pushPolyline3D(out, ring, tr, tg, tb, 0.14, true);
-    }
-    for (let k = 0; k < 4; k += 1) {
-      const v = (k / 4) * Math.PI * 2;
-      const radial = R + r * Math.cos(v);
-      const y = r * Math.sin(v);
-      const ring: Vec3[] = [];
-      for (let s = 0; s < 40; s += 1) {
-        const u = (s / 40) * Math.PI * 2;
-        ring.push({ x: radial * Math.cos(u), y, z: radial * Math.sin(u) });
-      }
-      pushPolyline3D(out, ring, tr, tg, tb, 0.14, true);
-    }
-  } else if (mode === "ridge" && geometry.ridgeMesh) {
-    const mesh = geometry.ridgeMesh;
-    for (let s = 0; s < mesh.rows.length; s += 1) {
-      const isCenter = s === Math.floor(mesh.slices / 2);
-      pushPolyline3D(out, mesh.rows[s], tr, tg, tb, isCenter ? 0.42 : 0.16, false);
     }
   }
 
@@ -840,7 +799,7 @@ export class WebGL3DLayer {
     }
 
     const edgeData = new Float32Array(edgeVerts);
-    const backdropData = buildBackdropLines(mode, geometry, highlightRgb);
+    const backdropData = buildBackdropLines(mode, highlightRgb);
 
     const { gl } = this;
     if (!this.backdropBuffer) this.backdropBuffer = gl.createBuffer();

@@ -524,6 +524,168 @@ def _build_rigid_phase_locked_grid(
     return grid_times, grid_numbers, grid_confidences
 
 
+def _resolve_local_bar_lengths(
+    beat_numbers: List[int],
+    default_bar_len: int,
+) -> List[int]:
+    """Compute each beat's owning bar length (2..16), preserving truncated edges."""
+    n = len(beat_numbers)
+    if n == 0:
+        return []
+
+    bar_spans: List[Tuple[int, int]] = []
+    start = 0
+    for i in range(1, n):
+        if int(beat_numbers[i]) <= 1:
+            bar_spans.append((start, i))
+            start = i
+    bar_spans.append((start, n))
+
+    resolved_span_lens: List[int] = []
+    for idx, (b_start, b_end) in enumerate(bar_spans):
+        length = b_end - b_start
+        # Pickup bar at track start (does not start on beat 1).
+        if idx == 0 and int(beat_numbers[b_start]) > 1:
+            resolved_span_lens.append(default_bar_len)
+            continue
+        # Truncated trailing bar at track end shorter than the preceding bar.
+        if (
+            idx == len(bar_spans) - 1
+            and idx > 0
+            and length < resolved_span_lens[-1]
+        ):
+            resolved_span_lens.append(resolved_span_lens[-1])
+            continue
+        if 2 <= length <= 16:
+            resolved_span_lens.append(length)
+        else:
+            resolved_span_lens.append(default_bar_len)
+
+    # Backfill leading pickup bar from the first complete bar when available.
+    if len(bar_spans) >= 2 and int(beat_numbers[0]) > 1:
+        resolved_span_lens[0] = resolved_span_lens[1]
+
+    out = [default_bar_len] * n
+    for (b_start, b_end), span_len in zip(bar_spans, resolved_span_lens):
+        for j in range(b_start, b_end):
+            out[j] = span_len
+    return out
+
+
+def _detect_already_scaled_run_indices(
+    beat_times: List[float],
+    median_dt: float,
+    target_ratio: float,
+    tol: float = 0.15,
+    min_run_intervals: int = 4,
+) -> set[int]:
+    """Identify beat indices inside contiguous runs already running at `target_ratio * median_dt`."""
+    n = len(beat_times)
+    if n < min_run_intervals + 2 or median_dt <= 0.0:
+        return set()
+
+    # Require a substantial baseline at the primary median tempo so steady tracks are never skipped.
+    baseline_count = sum(
+        1
+        for i in range(n - 1)
+        if beat_times[i + 1] > beat_times[i]
+        and abs((beat_times[i + 1] - beat_times[i]) - median_dt) / median_dt <= tol
+    )
+    if baseline_count < min_run_intervals:
+        return set()
+
+    target_dt = median_dt * target_ratio
+    matched_runs: List[Tuple[int, int]] = []
+    run_start: Optional[int] = None
+    for i in range(n - 1):
+        dt = beat_times[i + 1] - beat_times[i]
+        if dt > 0.0 and abs(dt - target_dt) / target_dt <= tol:
+            if run_start is None:
+                run_start = i
+        elif run_start is not None:
+            if (i - run_start) >= min_run_intervals:
+                matched_runs.append((run_start, i))
+            run_start = None
+    if run_start is not None and ((n - 1) - run_start) >= min_run_intervals:
+        matched_runs.append((run_start, n - 1))
+
+    skip_indices: set[int] = set()
+    for start_idx, end_idx in matched_runs:
+        for idx in range(start_idx, end_idx):
+            skip_indices.add(idx)
+        # Include the final beat of the track when the already-scaled run reaches track end.
+        if end_idx == n - 1:
+            skip_indices.add(end_idx)
+    return skip_indices
+
+
+def _preserve_mixed_meter_numbers(
+    stitched_source_nums: List[Optional[int]],
+    default_bar_len: int,
+) -> Optional[List[int]]:
+    """Preserve genuine multi-meter beat numbering on trusted anchor runs when >=2 meters recur."""
+    n = len(stitched_source_nums)
+    if n == 0:
+        return None
+
+    # Count complete bars inside contiguous trusted anchor segments (no interpolated None gaps).
+    bar_counts: Dict[int, int] = {}
+    bar_start_idx: Optional[int] = None
+    bar_len_by_pos: Dict[int, int] = {}
+    for i, num in enumerate(stitched_source_nums):
+        if num is None:
+            bar_start_idx = None
+            continue
+        if num <= 1:
+            if bar_start_idx is not None:
+                length = i - bar_start_idx
+                if 2 <= length <= 16:
+                    bar_counts[length] = bar_counts.get(length, 0) + 1
+                    for j in range(bar_start_idx, i):
+                        bar_len_by_pos[j] = length
+            bar_start_idx = i
+
+    recurring_meters = [length for length, cnt in bar_counts.items() if cnt >= 2]
+    if len(recurring_meters) < 2:
+        return None
+
+    # Find first and last trusted anchor positions and their surrounding bar lengths.
+    first_anchor = next((i for i, num in enumerate(stitched_source_nums) if num is not None), None)
+    last_anchor = next(
+        (i for i in range(n - 1, -1, -1) if stitched_source_nums[i] is not None),
+        None,
+    )
+    if first_anchor is None or last_anchor is None:
+        return None
+
+    out: List[int] = [1] * n
+    for i, num in enumerate(stitched_source_nums):
+        if num is not None:
+            out[i] = max(1, int(num))
+
+    # Extrapolate intro beats backward using the first complete trusted bar's length.
+    first_bar_len = next(
+        (bar_len_by_pos[k] for k in range(first_anchor, n) if k in bar_len_by_pos),
+        default_bar_len,
+    )
+    if first_anchor > 0:
+        anchor_num = out[first_anchor]
+        for i in range(first_anchor - 1, -1, -1):
+            dist = first_anchor - i
+            out[i] = (((anchor_num - 1) - dist) % first_bar_len) + 1
+
+    # Fill interior interpolated gaps and outro beats forward using local bar length.
+    current_bar_len = first_bar_len
+    for i in range(first_anchor, n):
+        if i in bar_len_by_pos:
+            current_bar_len = bar_len_by_pos[i]
+        if stitched_source_nums[i] is None:
+            prev_num = out[i - 1] if i > 0 else 0
+            out[i] = (prev_num % current_bar_len) + 1
+
+    return out
+
+
 def force_steady_beat_grid(
     beat_times: List[float],
     beat_numbers: List[int],
@@ -638,6 +800,7 @@ def force_steady_beat_grid(
 
     stitched_times: List[float] = []
     stitched_confs: List[float] = []
+    stitched_source_nums: List[Optional[int]] = []
     anchor_downbeat_votes: List[Tuple[int, float]] = []
 
     # Extrapolate intro beats backward before the first trusted anchor beat.
@@ -654,6 +817,7 @@ def force_steady_beat_grid(
         if t_intro < duration - 1e-4:
             stitched_times.append(t_intro)
             stitched_confs.append(0.5)
+            stitched_source_nums.append(None)
 
     prev_anchor_num: Optional[int] = None
     has_appended_anchor = False
@@ -674,6 +838,7 @@ def force_steady_beat_grid(
                 if t_interp < duration - 1e-4:
                     stitched_times.append(float(t_interp))
                     stitched_confs.append(0.5)
+                    stitched_source_nums.append(None)
 
         for idx in range(start_idx, end_idx + 1):
             t_beat = float(work_times[idx])
@@ -683,9 +848,11 @@ def force_steady_beat_grid(
             grid_idx = len(stitched_times)
             stitched_times.append(t_beat)
             stitched_confs.append(float(work_confidences[idx]) if idx < len(work_confidences) else 1.0)
-            if idx < len(work_numbers) and int(work_numbers[idx]) == 1:
+            src_num = int(work_numbers[idx]) if idx < len(work_numbers) else None
+            stitched_source_nums.append(src_num)
+            if src_num == 1:
                 anchor_downbeat_votes.append((grid_idx, conf))
-            prev_anchor_num = int(work_numbers[idx]) if idx < len(work_numbers) else None
+            prev_anchor_num = src_num
             has_appended_anchor = True
 
     if not stitched_times:
@@ -707,7 +874,14 @@ def force_steady_beat_grid(
             break
         stitched_times.append(float(t_outro))
         stitched_confs.append(0.5)
+        stitched_source_nums.append(None)
         step += 1
+
+    # Preserve genuine multi-meter section changes (e.g. 3/4 + 4/4 + 7/4) when detected
+    # consistently across trusted anchor runs; otherwise lock globally to the dominant meter.
+    mixed_numbers = _preserve_mixed_meter_numbers(stitched_source_nums, bar_len)
+    if mixed_numbers is not None:
+        return stitched_times, mixed_numbers, stitched_confs
 
     # Lock bar downbeat slot globally from trusted anchor downbeats.
     slot_scores = np.zeros(bar_len, dtype=float)
@@ -748,18 +922,33 @@ def scale_beat_grid(
         else:
             median_dt = 0.5
 
+        # Preserve per-bar local lengths when doubling mixed-meter tracks (avoiding
+        # 3/4 -> 4/4+2/4 modulo corruption) and avoid double-subdividing sections
+        # where the beat tracker already jumped to 2x tempo.
+        local_bar_lens = _resolve_local_bar_lengths(beat_numbers, bar_len)
+        already_doubled = _detect_already_scaled_run_indices(
+            beat_times, median_dt, target_ratio=0.5
+        )
+
         scaled_times: List[float] = []
         scaled_numbers: List[int] = []
         scaled_confidences: List[float] = []
 
         for i, t in enumerate(beat_times):
-            num = beat_numbers[i] if i < len(beat_numbers) else ((i % bar_len) + 1)
+            local_len = local_bar_lens[i] if i < len(local_bar_lens) else bar_len
+            num = beat_numbers[i] if i < len(beat_numbers) else ((i % local_len) + 1)
             conf = beat_confidences[i] if i < len(beat_confidences) else 1.0
             num_idx = max(0, int(num) - 1)
 
-            # Original beat maps to an even slot within the doubled bar grid.
+            if i in already_doubled:
+                scaled_times.append(float(t))
+                scaled_numbers.append((num_idx % local_len) + 1)
+                scaled_confidences.append(float(conf))
+                continue
+
+            # Original beat maps to an even slot within its owning bar's doubled grid.
             scaled_times.append(float(t))
-            scaled_numbers.append(((num_idx * 2) % bar_len) + 1)
+            scaled_numbers.append(((num_idx * 2) % local_len) + 1)
             scaled_confidences.append(float(conf))
 
             dt = (beat_times[i + 1] - t) if i + 1 < len(beat_times) else median_dt
@@ -767,7 +956,7 @@ def scale_beat_grid(
             # Insert the midpoint subdivision when it fits strictly before track end.
             if dt > 1e-4 and mid < duration:
                 scaled_times.append(float(mid))
-                scaled_numbers.append(((num_idx * 2 + 1) % bar_len) + 1)
+                scaled_numbers.append(((num_idx * 2 + 1) % local_len) + 1)
                 scaled_confidences.append(float(conf))
 
         return scaled_times, scaled_numbers, scaled_confidences

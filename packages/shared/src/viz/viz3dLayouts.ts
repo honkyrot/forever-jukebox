@@ -4,7 +4,6 @@ import {
   PITCH_CLASS_LABELS,
   computeConstellationData,
   computeHorizonProfile,
-  computeTapestryLayout,
   getBeatSegments,
   getSectionRuns,
 } from "./dataDrivenLayouts";
@@ -23,8 +22,6 @@ import {
 export type ThreeDVizMode =
   | "helix"
   | "globe"
-  | "torus"
-  | "ridge"
   | "orrery"
   | "manifold"
   | "multi-orrery"
@@ -62,12 +59,6 @@ export type FollowTarget3D = {
   target: Vec3;
   zoom?: number;
   focusPlanetIndex?: number | null;
-};
-
-export type RidgeMeshData = {
-  cols: number;
-  slices: number;
-  rows: Vec3[][];
 };
 
 export type OrreryPlanetData = {
@@ -139,7 +130,6 @@ export type ManifoldData = {
 
 export type Viz3DGeometry = {
   points: Vec3[];
-  ridgeMesh?: RidgeMeshData;
   orrery?: OrreryData;
   manifold?: ManifoldData;
   multiOrrery?: MultiOrreryData;
@@ -149,8 +139,6 @@ export type Viz3DGeometry = {
 const THREE_D_MODES: ReadonlySet<string> = new Set([
   "helix",
   "globe",
-  "torus",
-  "ridge",
   "orrery",
   "manifold",
   "multi-orrery",
@@ -197,28 +185,6 @@ export function getDefaultCamera3D(mode: ThreeDVizMode): Camera3D {
         pitch: 0.28,
         fov: 3.3,
         zoom: 1.04,
-        panX: 0,
-        panY: 0,
-        target: { x: 0, y: 0, z: 0 },
-        focusPlanetIndex: null,
-      };
-    case "torus":
-      return {
-        yaw: 0.35,
-        pitch: 0.62,
-        fov: 3.3,
-        zoom: 1.04,
-        panX: 0,
-        panY: 0,
-        target: { x: 0, y: 0, z: 0 },
-        focusPlanetIndex: null,
-      };
-    case "ridge":
-      return {
-        yaw: -0.52,
-        pitch: 0.48,
-        fov: 3.5,
-        zoom: 1.02,
         panX: 0,
         panY: 0,
         target: { x: 0, y: 0, z: 0 },
@@ -356,14 +322,6 @@ export function computeFollowTarget3D(
         focusPlanetIndex: planetIdx,
       };
     }
-  }
-  if (mode === "ridge") {
-    return {
-      yaw: clamp(-point.x * 0.55, -0.75, 0.75),
-      pitch: clamp(0.42 + point.y * 0.18, -1.1, 1.1),
-      target: { x: 0, y: 0, z: 0 },
-      focusPlanetIndex: null,
-    };
   }
   const horiz = Math.hypot(point.x, point.z);
   const yaw = horiz > 1e-4 ? Math.atan2(-point.x, point.z) : fallbackYaw;
@@ -666,7 +624,7 @@ function normalizeCloudAxis(
 }
 
 /**
- * Computes and caches 3D model-space coordinates (and Ridge/Orrery/Cloud metadata) for `beats`.
+ * Computes and caches 3D model-space coordinates (and Orrery/Manifold/Cloud metadata) for `beats`.
  */
 export function computeViz3DGeometry(
   mode: ThreeDVizMode,
@@ -729,27 +687,6 @@ export function computeViz3DGeometry(
         x: radius * cosLat * Math.cos(lon),
         y: radius * Math.sin(lat),
         z: radius * cosLat * Math.sin(lon),
-      };
-    }
-    const result: Viz3DGeometry = { points };
-    byMode[mode] = result;
-    return result;
-  }
-
-  if (mode === "torus") {
-    const tapestry = computeTapestryLayout(beats);
-    const majorR = 0.66;
-    const minorPeriod = Math.max(1, tapestry.beatsPerBar * 2);
-    for (let i = 0; i < count; i += 1) {
-      const t = count > 1 ? i / (count - 1) : 0.5;
-      const u = t * Math.PI * 2;
-      const v = (i / minorPeriod) * Math.PI * 2;
-      const minorR = 0.25 + 0.08 * profile.energy[i];
-      const ringR = majorR + minorR * Math.cos(v);
-      points[i] = {
-        x: ringR * Math.cos(u),
-        y: minorR * Math.sin(v),
-        z: ringR * Math.sin(u),
       };
     }
     const result: Viz3DGeometry = { points };
@@ -1326,48 +1263,7 @@ export function computeViz3DGeometry(
     return result;
   }
 
-  // Isometric Ridge: central spine at z = 0 plus 7 cross-sectional wireframe ribbons.
-  for (let i = 0; i < count; i += 1) {
-    const t = count > 1 ? i / (count - 1) : 0.5;
-    points[i] = {
-      x: (t * 2 - 1) * 1.12,
-      y: -0.32 + profile.energy[i] * 0.84,
-      z: 0,
-    };
-  }
-
-  const slices = 7;
-  const cols = Math.min(48, Math.max(8, count));
-  const rows: Vec3[][] = [];
-  for (let s = 0; s < slices; s += 1) {
-    const z = ((s / (slices - 1)) * 2 - 1) * 0.72;
-    const zFalloff = 0.45 + 0.55 * Math.cos((z / 0.72) * (Math.PI * 0.42));
-    const row: Vec3[] = [];
-    for (let c = 0; c < cols; c += 1) {
-      const t = cols > 1 ? c / (cols - 1) : 0.5;
-      const beatIdx = Math.min(count - 1, Math.round(t * (count - 1)));
-      const energy = profile.energy[beatIdx] ?? 0.5;
-      const bright = profile.brightness[beatIdx] ?? 0.5;
-      const wave =
-        s === 3
-          ? 0
-          : Math.sin(t * Math.PI * 3 + s * 0.9) * 0.08 * (0.5 + bright);
-      const y = clamp(-0.32 + energy * 0.84 * zFalloff + wave, -0.45, 0.72);
-      row.push({
-        x: (t * 2 - 1) * 1.12,
-        y,
-        z,
-      });
-    }
-    rows.push(row);
-  }
-
-  const result: Viz3DGeometry = {
-    points,
-    ridgeMesh: { cols, slices, rows },
-  };
-  byMode[mode] = result;
-  return result;
+  return { points };
 }
 
 /**
@@ -1590,20 +1486,6 @@ export function computeViz3DControlPoint3D(
       z: dir.z * orbitR,
     };
   }
-  if (mode === "torus") {
-    if (forward) {
-      return {
-        x: mid.x * 1.12,
-        y: mid.y + 0.34,
-        z: mid.z * 1.12,
-      };
-    }
-    return {
-      x: mid.x * 0.45,
-      y: mid.y - 0.24,
-      z: mid.z * 0.45,
-    };
-  }
   if (mode === "orrery") {
     const orrery = geometry.orrery;
     const fromPlanet = orrery?.beatPlanetIndex[fromIndex] ?? 0;
@@ -1663,32 +1545,18 @@ export function computeViz3DControlPoint3D(
         }
       : { x: mid.x, y: mid.y + lift, z: mid.z };
   }
-  if (mode === "multi-cloud" || mode === "manifold") {
-    const dx = to3.x - from3.x;
-    const dz = to3.z - from3.z;
-    const horizLen = Math.hypot(dx, dz);
-    const bow = Math.min(0.32, 0.08 + chord3D * 0.22) * (forward ? 1 : -1);
-    return horizLen > 1e-4
-      ? {
-          x: mid.x + (-dz / horizLen) * bow * 0.5,
-          y: mid.y + bow,
-          z: mid.z + (dx / horizLen) * bow * 0.5,
-        }
-      : { x: mid.x, y: mid.y + bow, z: mid.z };
-  }
-  // Ridge separates forward vaults above the peaks from backward loops below the floor.
-  if (forward) {
-    return {
-      x: mid.x,
-      y: Math.max(from3.y, to3.y) + 0.28 + chord3D * 0.26,
-      z: 0.12,
-    };
-  }
-  return {
-    x: mid.x,
-    y: -0.58 - chord3D * 0.18,
-    z: -0.18,
-  };
+  // Manifold & Acoustic Cloud bow jump chords gently above/below the acoustic trajectory.
+  const dx = to3.x - from3.x;
+  const dz = to3.z - from3.z;
+  const horizLen = Math.hypot(dx, dz);
+  const bow = Math.min(0.32, 0.08 + chord3D * 0.22) * (forward ? 1 : -1);
+  return horizLen > 1e-4
+    ? {
+        x: mid.x + (-dz / horizLen) * bow * 0.5,
+        y: mid.y + bow,
+        z: mid.z + (dx / horizLen) * bow * 0.5,
+      }
+    : { x: mid.x, y: mid.y + bow, z: mid.z };
 }
 
 /**
@@ -1763,34 +1631,6 @@ export function createGlobePositioner(): LayoutPositioner {
  */
 export function createGlobeControlPointResolver(): LayoutEdgeControlPointResolver {
   return createControlPointResolver3D("globe");
-}
-
-/**
- * Creates a default-camera positioner for the 3D Torus Knot visualization.
- */
-export function createTorusPositioner(): LayoutPositioner {
-  return createPositioner3D("torus");
-}
-
-/**
- * Creates a default-camera edge control point resolver for the 3D Torus Knot visualization.
- */
-export function createTorusControlPointResolver(): LayoutEdgeControlPointResolver {
-  return createControlPointResolver3D("torus");
-}
-
-/**
- * Creates a default-camera positioner for the 3D Isometric Ridge visualization.
- */
-export function createRidgePositioner(): LayoutPositioner {
-  return createPositioner3D("ridge");
-}
-
-/**
- * Creates a default-camera edge control point resolver for the 3D Isometric Ridge visualization.
- */
-export function createRidgeControlPointResolver(): LayoutEdgeControlPointResolver {
-  return createControlPointResolver3D("ridge");
 }
 
 /**

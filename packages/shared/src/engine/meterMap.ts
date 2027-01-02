@@ -11,7 +11,7 @@ import {
 import type { BarAlignmentMode, QuantumBase, Segment } from "./types";
 
 export const MAX_METER_SECTIONS = 128;
-export const MAX_METER_PATTERN_BARS = 16;
+export const MAX_METER_PATTERN_BARS = 64;
 export const METER_SECTION_TIME_TOLERANCE_SEC = 0.08;
 export const METER_ONSET_SNAP_BACK_SEC = 0.6;
 export const METER_ONSET_SNAP_FORWARD_SEC = 1.5;
@@ -1179,7 +1179,11 @@ export function resolveWaveformBeatGridLines(
     );
     if (first) {
       const subs = first.sectionSubdivisionsPerBeat;
-      const showTransitionLabels = config.meterSections.length >= 2;
+      const hasMultiBarCycle =
+        (first.section.pattern?.length ?? 0) >= 2 ||
+        (first.section.leadIn?.length ?? 0) >= 1;
+      const showTransitionLabels =
+        config.meterSections.length >= 2 || hasMultiBarCycle;
       const effectiveAnchor = showTransitionLabels
         ? resolveSectionAnchorBeatIndex(first.section, rawBeats, beat.trackIndex) +
           offset

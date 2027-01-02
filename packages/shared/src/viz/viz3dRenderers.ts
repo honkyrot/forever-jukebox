@@ -166,39 +166,6 @@ function drawBackdrop3D(
     return;
   }
 
-  if (mode === "torus") {
-    const majorR = 0.66;
-    const minorR = 0.29;
-    ctx.strokeStyle = themeHighlightRgba(theme, 0.12, "rgba(74, 199, 255, 0.12)");
-    ctx.lineWidth = 1;
-    // 4 longitudinal rings around the torus tube.
-    for (let k = 0; k < 4; k += 1) {
-      const v = (k / 4) * Math.PI * 2;
-      const r = majorR + minorR * Math.cos(v);
-      const y = minorR * Math.sin(v);
-      const ring: Vec3[] = [];
-      for (let s = 0; s < 32; s += 1) {
-        const u = (s / 32) * Math.PI * 2;
-        ring.push({ x: r * Math.cos(u), y, z: r * Math.sin(u) });
-      }
-      strokeProjectedRing(ctx, ring, camera, width, height, true);
-    }
-    // 12 cross-section ribs around the donut.
-    for (let uIdx = 0; uIdx < 12; uIdx += 1) {
-      const u = (uIdx / 12) * Math.PI * 2;
-      const cosU = Math.cos(u);
-      const sinU = Math.sin(u);
-      const ring: Vec3[] = [];
-      for (let s = 0; s < 16; s += 1) {
-        const v = (s / 16) * Math.PI * 2;
-        const r = majorR + minorR * Math.cos(v);
-        ring.push({ x: r * cosU, y: minorR * Math.sin(v), z: r * sinU });
-      }
-      strokeProjectedRing(ctx, ring, camera, width, height, true);
-    }
-    return;
-  }
-
   if (mode === "orrery") {
     const geometry = computeViz3DGeometry("orrery", data.beats, data.tracks);
     const orrery = geometry.orrery;
@@ -589,45 +556,6 @@ function drawBackdrop3D(
       }
     }
     return;
-  }
-
-  // Ridge wireframe mesh sorted back-to-front across Z slices.
-  const geometry = computeViz3DGeometry("ridge", data.beats);
-  const mesh = geometry.ridgeMesh;
-  if (!mesh || mesh.rows.length === 0) {
-    return;
-  }
-  const sortedSlices = mesh.rows
-    .map((row, idx) => {
-      let zSum = 0;
-      const proj = row.map((pt) => {
-        const p = projectPoint3D(pt, camera, width, height);
-        zSum += p.z;
-        return p;
-      });
-      return { idx, avgZ: zSum / row.length, proj };
-    })
-    .sort((a, b) => a.avgZ - b.avgZ);
-
-  ctx.lineWidth = 1;
-  for (const slice of sortedSlices) {
-    const isCenter = slice.idx === Math.floor(mesh.slices / 2);
-    const alpha = isCenter ? 0.42 : 0.16;
-    ctx.strokeStyle = themeHighlightRgba(
-      theme,
-      alpha,
-      `rgba(74, 199, 255, ${alpha.toFixed(3)})`,
-    );
-    ctx.beginPath();
-    for (let c = 0; c < slice.proj.length; c += 1) {
-      const p = slice.proj[c];
-      if (c === 0) {
-        ctx.moveTo(p.x, p.y);
-      } else {
-        ctx.lineTo(p.x, p.y);
-      }
-    }
-    ctx.stroke();
   }
 }
 
@@ -1164,8 +1092,6 @@ export function drawViz3DOverlay(
     anchor3 = { x: 0, y: 0, z: 0 };
   } else if (mode === "helix") {
     anchor3 = { x: 0, y: 0, z: pt3.z };
-  } else if (mode === "ridge") {
-    anchor3 = { x: pt3.x, y: -0.35, z: 0 };
   } else if (mode === "orrery") {
     const planetIdx = geometry.orrery?.beatPlanetIndex[beatIndex] ?? 0;
     const planet = geometry.orrery?.planets[planetIdx];
@@ -1183,9 +1109,7 @@ export function drawViz3DOverlay(
     );
     anchor3 = cluster ? cluster.center : { x: 0, y: 0, z: 0 };
   } else {
-    const t = data.beats.length > 1 ? beatIndex / (data.beats.length - 1) : 0.5;
-    const u = t * Math.PI * 2;
-    anchor3 = { x: 0.66 * Math.cos(u), y: 0, z: 0.66 * Math.sin(u) };
+    anchor3 = { x: 0, y: 0, z: 0 };
   }
 
   const anchorProj = projectPoint3D(anchor3, camera, size.width, size.height);

@@ -29,11 +29,8 @@ import {
   computeConstellationData,
   computeFollowTarget3D,
   computeHighwayLayout,
-  computeHorizonProfile,
   computeMatrixSimilarityGrid,
-  computeMetroLayout,
   computeMultiBandHighwayDecks,
-  computeRiverLayout,
   computeSoundscapeProjection,
   computeTapestryLayout,
   computeViz3DGeometry,
@@ -41,28 +38,18 @@ import {
   createGlobePositioner,
   createHelixPositioner,
   createHighwayPositioner,
-  createHorizonControlPointResolver,
-  createHorizonPositioner,
   createMatrixPositioner,
-  createMetroControlPointResolver,
-  createMetroPositioner,
   createOrreryControlPointResolver,
   createOrreryPositioner,
-  createRidgeControlPointResolver,
-  createRidgePositioner,
   createRingsPositioner,
-  createRiverPositioner,
-  createRosePositioner,
   createSoundscapePositioner,
   createTapestryControlPointResolver,
   createTapestryPositioner,
-  createTorusPositioner,
   createWaveformControlPointResolver,
   createWaveformPositioner,
   getConstellationBounds,
   getDefaultCamera3D,
   getHighwayBounds,
-  getHorizonBounds,
   getMatrixBounds,
   getWaveformBounds,
   projectHighwayNote,
@@ -1609,21 +1596,16 @@ describe("JukeboxViz", () => {
   });
 
   describe("extra visualization layouts", () => {
-    it("produces finite in-bounds positions for Rings, Rose, Matrix, and data-driven layouts across sizes", () => {
+    it("produces finite in-bounds positions for Rings, Matrix, and data-driven layouts across sizes", () => {
       const positioners = [
         createRingsPositioner(),
-        createRosePositioner(),
         createMatrixPositioner(),
         createSoundscapePositioner(),
-        createHorizonPositioner(),
         createWaveformPositioner(),
         createConstellationPositioner(),
         createTapestryPositioner(),
-        createMetroPositioner(),
         createHelixPositioner(),
         createGlobePositioner(),
-        createTorusPositioner(),
-        createRidgePositioner(),
       ];
       const sec0 = { which: 0 };
       const sec1 = { which: 1 };
@@ -1679,29 +1661,21 @@ describe("JukeboxViz", () => {
       }
     });
 
-    it("registers indices 11..23, marks 2D/3D, non-linear, and paired-edge separation, and provides descriptions", () => {
-      expect(VISUALIZATION_LABELS.slice(11)).toEqual([
+    it("registers indices 10..18, marks 2D/3D, non-linear, and paired-edge separation, and provides descriptions", () => {
+      expect(VISUALIZATION_LABELS.slice(10)).toEqual([
         "Soundscape",
-        "Horizon",
         "Waveform",
         "Constellation",
         "Tapestry",
-        "Metro",
         "Helix",
         "Globe",
-        "Torus",
-        "Ridge",
         "Orrery",
         "Highway",
-        "River",
         "Manifold",
       ]);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Arc"))).toBe(true);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Matrix"))).toBe(true);
-      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Horizon"))).toBe(true);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Tapestry"))).toBe(true);
-      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Metro"))).toBe(true);
-      expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Ridge"))).toBe(true);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Soundscape"))).toBe(false);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Waveform"))).toBe(true);
       expect(visualizationSeparatesPairedEdges(VISUALIZATION_LABELS.indexOf("Constellation"))).toBe(false);
@@ -1720,7 +1694,6 @@ describe("JukeboxViz", () => {
       expect(isNonLinearVisualization(VISUALIZATION_LABELS.indexOf("Arc"))).toBe(false);
       expect(isNonLinearVisualization(VISUALIZATION_LABELS.indexOf("Orrery"))).toBe(true);
       expect(isNonLinearVisualization(VISUALIZATION_LABELS.indexOf("Highway"))).toBe(true);
-      expect(isNonLinearVisualization(VISUALIZATION_LABELS.indexOf("River"))).toBe(true);
       expect(isNonLinearVisualization(VISUALIZATION_LABELS.indexOf("Manifold"))).toBe(true);
       expect(isThreeDVisualization(VISUALIZATION_LABELS.indexOf("Manifold"))).toBe(true);
       expect(isNonLinearVisualization(-1)).toBe(false);
@@ -1733,7 +1706,7 @@ describe("JukeboxViz", () => {
 
     it("clusters acoustically similar beats in Soundscape PCA and renders comet overlay", () => {
       const soundscapeIndex = VISUALIZATION_LABELS.indexOf("Soundscape");
-      expect(soundscapeIndex).toBe(11);
+      expect(soundscapeIndex).toBe(10);
 
       const beats = [0, 1, 2, 3].map((which) => ({
         which,
@@ -1838,78 +1811,9 @@ describe("JukeboxViz", () => {
       expect(baseCtx.lineTo).toHaveBeenCalledTimes(2);
     });
 
-    it("plots Horizon loudness elevation and separates forward/backward arc directions", () => {
-      const horizonIndex = VISUALIZATION_LABELS.indexOf("Horizon");
-      expect(horizonIndex).toBe(12);
-      expect(visualizationSeparatesPairedEdges(horizonIndex)).toBe(true);
-
-      const beats = Array.from({ length: 6 }, (_, which) => ({
-        which,
-        start: which,
-        duration: 1,
-        neighbors: [] as any[],
-        overlappingSegments: [
-          {
-            duration: 1,
-            loudness_max: which < 3 ? -30 : -2,
-            timbre: [0, which < 3 ? -20 : 40, 0, 0],
-          },
-        ],
-      }));
-      const profile = computeHorizonProfile(beats as any);
-      expect(profile.energy[5]).toBeGreaterThan(profile.energy[0]);
-
-      const pos = createHorizonPositioner();
-      const pts = pos({ beats: beats as any, edges: [] }, 300, 300);
-      expect(pts[5].y).toBeLessThan(pts[0].y);
-
-      const bounds = getHorizonBounds(300, 300);
-      const resolver = createHorizonControlPointResolver();
-      const fwdCtrl = resolver({
-        edge: { id: 1, src: beats[0], dest: beats[5], distance: 1, deleted: false } as any,
-        from: pts[0],
-        to: pts[5],
-        fromIndex: 0,
-        toIndex: 5,
-        data: { beats: beats as any, edges: [] },
-        center: { x: 150, y: 150 },
-      });
-      const bwdCtrl = resolver({
-        edge: { id: 2, src: beats[5], dest: beats[0], distance: 1, deleted: false } as any,
-        from: pts[5],
-        to: pts[0],
-        fromIndex: 5,
-        toIndex: 0,
-        data: { beats: beats as any, edges: [] },
-        center: { x: 150, y: 150 },
-      });
-      expect(fwdCtrl[1]).toBeLessThan(Math.min(pts[0].y, pts[5].y));
-      expect(bwdCtrl[1]).toBeGreaterThan(bounds.baseY);
-
-      const viz = new JukeboxViz(createContainer(), { initialIndex: horizonIndex });
-      const ctx = canvases[0].getContext("2d") as unknown as {
-        fillRect: ReturnType<typeof vi.fn>;
-        stroke: ReturnType<typeof vi.fn>;
-      };
-      ctx.fillRect = vi.fn();
-      viz.setData({
-        beats,
-        beatVisits: Array(6).fill(0),
-        beatColors: Array(6).fill("#4ac7ff"),
-        edges: [{ id: 1, src: beats[0], dest: beats[5], distance: 1, deleted: false }],
-        lastBranchPoint: -1,
-        anchorEdgeId: null,
-        userAnchorEdgeId: null,
-      } as any);
-      expect(ctx.fillRect).toHaveBeenCalled();
-      ctx.stroke.mockClear();
-      viz.update(2, false, 1);
-      expect(ctx.stroke).toHaveBeenCalled();
-    });
-
     it("renders dual-view Waveform with real AudioBuffer PCM, separated jump arcs, and click-to-seek on overview and scrolling deck", () => {
       const waveformIndex = VISUALIZATION_LABELS.indexOf("Waveform");
-      expect(waveformIndex).toBe(13);
+      expect(waveformIndex).toBe(11);
       expect(isNonLinearVisualization(waveformIndex)).toBe(false);
 
       const beats = Array.from({ length: 12 }, (_, which) => ({
@@ -2092,7 +1996,7 @@ describe("JukeboxViz", () => {
 
     it("maps Constellation beats onto the Circle of Fifths and renders anchors", () => {
       const constellationIndex = VISUALIZATION_LABELS.indexOf("Constellation");
-      expect(constellationIndex).toBe(14);
+      expect(constellationIndex).toBe(12);
 
       const beats = [
         {
@@ -2150,7 +2054,7 @@ describe("JukeboxViz", () => {
 
     it("aligns downbeats vertically in Tapestry and separates cross-row branches", () => {
       const tapestryIndex = VISUALIZATION_LABELS.indexOf("Tapestry");
-      expect(tapestryIndex).toBe(15);
+      expect(tapestryIndex).toBe(13);
       expect(visualizationSeparatesPairedEdges(tapestryIndex)).toBe(true);
 
       // 8 bars of 4 beats = 32 beats -> 4 barsPerRow across 2 stacked rows.
@@ -2218,78 +2122,9 @@ describe("JukeboxViz", () => {
       expect(ctx.stroke).toHaveBeenCalled();
     });
 
-    it("maps Metro sections onto distinct horizontal rails with interchange rings", () => {
-      const metroIndex = VISUALIZATION_LABELS.indexOf("Metro");
-      expect(metroIndex).toBe(16);
-      expect(visualizationSeparatesPairedEdges(metroIndex)).toBe(true);
-
-      const sec0 = { which: 0 };
-      const sec1 = { which: 1 };
-      const beats = Array.from({ length: 8 }, (_, which) => ({
-        which,
-        start: which,
-        duration: 1,
-        neighbors: [],
-        parent: { parent: which < 4 ? sec0 : sec1 },
-      }));
-      const layout = computeMetroLayout(beats as any);
-      expect(layout.lines).toHaveLength(2);
-      expect(layout.lines[0].label).toBe("S1");
-      expect(layout.lines[1].label).toBe("S2");
-
-      const pos = createMetroPositioner();
-      const pts = pos({ beats: beats as any, edges: [] }, 400, 300);
-      expect(pts[0].y).toBeLessThan(pts[4].y);
-      expect(pts[0].y).toBe(pts[3].y);
-      expect(pts[4].y).toBe(pts[7].y);
-
-      const resolver = createMetroControlPointResolver();
-      const fwdCtrl = resolver({
-        edge: { id: 1, src: beats[1], dest: beats[5], distance: 1, deleted: false } as any,
-        from: pts[1],
-        to: pts[5],
-        fromIndex: 1,
-        toIndex: 5,
-        data: { beats: beats as any, edges: [] },
-        center: { x: 200, y: 150 },
-      });
-      const bwdCtrl = resolver({
-        edge: { id: 2, src: beats[5], dest: beats[1], distance: 1, deleted: false } as any,
-        from: pts[5],
-        to: pts[1],
-        fromIndex: 5,
-        toIndex: 1,
-        data: { beats: beats as any, edges: [] },
-        center: { x: 200, y: 150 },
-      });
-      expect(fwdCtrl[0]).toBeGreaterThan((pts[1].x + pts[5].x) * 0.5);
-      expect(bwdCtrl[0]).toBeLessThan((pts[1].x + pts[5].x) * 0.5);
-
-      const viz = new JukeboxViz(createContainer(), { initialIndex: metroIndex });
-      const ctx = canvases[0].getContext("2d") as unknown as {
-        fillText: ReturnType<typeof vi.fn>;
-        arc: ReturnType<typeof vi.fn>;
-      };
-      ctx.fillText = vi.fn();
-      viz.setData({
-        beats,
-        beatVisits: Array(8).fill(0),
-        beatColors: Array(8).fill("#4ac7ff"),
-        edges: [{ id: 1, src: beats[1], dest: beats[5], distance: 1, deleted: false }],
-        lastBranchPoint: -1,
-        anchorEdgeId: null,
-        userAnchorEdgeId: null,
-      } as any);
-      expect(ctx.fillText).toHaveBeenCalledWith("S1", expect.any(Number), expect.any(Number));
-      expect(ctx.fillText).toHaveBeenCalledWith("S2", expect.any(Number), expect.any(Number));
-      ctx.arc.mockClear();
-      viz.update(5, false, 4);
-      expect(ctx.arc).toHaveBeenCalled();
-    });
-
     it("supports Matrix similarity grid, crosshair, L-jump, edge cell click, and square seek", () => {
       const matrixIndex = VISUALIZATION_LABELS.indexOf("Matrix");
-      expect(matrixIndex).toBe(10);
+      expect(matrixIndex).toBe(9);
       expect(visualizationSeparatesPairedEdges(matrixIndex)).toBe(true);
 
       const viz = new JukeboxViz(createContainer(), { initialIndex: matrixIndex });
@@ -2370,7 +2205,7 @@ describe("JukeboxViz", () => {
       expect(onSelect).toHaveBeenCalledWith(1);
     });
 
-    it("renders 3D layouts (Helix, Globe, Torus, Ridge), supports drag-to-orbit vs click, and cancels auto-orbit", () => {
+    it("renders 3D layouts (Helix, Globe), supports drag-to-orbit vs click, and cancels auto-orbit", () => {
       const beats = Array.from({ length: 8 }, (_, which) => ({
         which,
         start: which,
@@ -2392,9 +2227,9 @@ describe("JukeboxViz", () => {
         { id: 2, src: beats[6], dest: beats[0], distance: 2, deleted: false },
       ];
 
-      for (const label of ["Helix", "Globe", "Torus", "Ridge"] as const) {
+      for (const label of ["Helix", "Globe"] as const) {
         const idx = VISUALIZATION_LABELS.indexOf(label);
-        expect(idx).toBeGreaterThanOrEqual(17);
+        expect(idx).toBeGreaterThanOrEqual(14);
         const viz = new JukeboxViz(createContainer(), { initialIndex: idx });
         viz.setData({
           beats,
@@ -2408,33 +2243,6 @@ describe("JukeboxViz", () => {
         viz.update(2, true, 0);
         viz.destroy();
       }
-
-      // Ridge separates forward (above) and backward (below) control points.
-      const ridgePts = createRidgePositioner()(
-        { beats: beats as any, edges: edges as any },
-        300,
-        300,
-      );
-      const ridgeResolver = createRidgeControlPointResolver();
-      const fwdCtrl = ridgeResolver({
-        edge: edges[0] as any,
-        from: ridgePts[0],
-        to: ridgePts[6],
-        fromIndex: 0,
-        toIndex: 6,
-        data: { beats: beats as any, edges: edges as any },
-        center: { x: 150, y: 150 },
-      });
-      const bwdCtrl = ridgeResolver({
-        edge: edges[1] as any,
-        from: ridgePts[6],
-        to: ridgePts[0],
-        fromIndex: 6,
-        toIndex: 0,
-        data: { beats: beats as any, edges: edges as any },
-        center: { x: 150, y: 150 },
-      });
-      expect(fwdCtrl[1]).toBeLessThan(bwdCtrl[1]);
 
       // Dragging >5px rotates camera3D and suppresses the trailing click; short click seeks.
       const cancelRaf = vi.fn();
@@ -3139,7 +2947,7 @@ describe("JukeboxViz", () => {
 
     it("builds Harmonic Orrery section planets, comet transfer arcs, and supports 3D camera orbit", () => {
       const orreryIdx = VISUALIZATION_LABELS.indexOf("Orrery");
-      expect(orreryIdx).toBe(21);
+      expect(orreryIdx).toBe(16);
       expect(isThreeDVisualization(orreryIdx)).toBe(true);
 
       const secA = { start: 0, duration: 4 } as any;
@@ -3311,7 +3119,7 @@ describe("JukeboxViz", () => {
 
     it("projects Rhythm Highway notes, renders idle/predicted forks, and seeks approaching beats on click", () => {
       const highwayIdx = VISUALIZATION_LABELS.indexOf("Highway");
-      expect(highwayIdx).toBe(22);
+      expect(highwayIdx).toBe(17);
 
       const beats = Array.from({ length: 12 }, (_, which) => ({
         which,
@@ -3469,63 +3277,6 @@ describe("JukeboxViz", () => {
         win.cancelAnimationFrame = origCancelRaf;
         win.matchMedia = origMatchMedia;
       }
-    });
-
-    it("tracks live edge traversals in River Delta and clears them on reset", () => {
-      const riverIdx = VISUALIZATION_LABELS.indexOf("River");
-      expect(riverIdx).toBe(23);
-
-      const secA = { start: 0, duration: 4 } as any;
-      const secB = { start: 4, duration: 4 } as any;
-      const beats = Array.from({ length: 8 }, (_, which) => ({
-        which,
-        start: which,
-        duration: 1,
-        parent: { parent: which < 4 ? secA : secB },
-        neighbors: [],
-        overlappingSegments: [],
-      }));
-      const edges = [
-        { id: 0, src: beats[2], dest: beats[6], distance: 4, deleted: false },
-      ];
-
-      const riverLayout = computeRiverLayout(beats as any);
-      expect(riverLayout.sectionCount).toBe(2);
-      expect(riverLayout.nx[0]).toBeLessThan(riverLayout.nx[7]);
-      const pts = createRiverPositioner()(
-        { beats: beats as any, edges: edges as any },
-        400,
-        300,
-      );
-      expect(pts).toHaveLength(8);
-
-      const viz = new JukeboxViz(createContainer(), { initialIndex: riverIdx });
-      const visits = Array(8).fill(0);
-      viz.setData({
-        beats,
-        beatVisits: visits,
-        beatColors: Array(8).fill("#4ac7ff"),
-        edges,
-        lastBranchPoint: -1,
-        anchorEdgeId: null,
-        userAnchorEdgeId: null,
-      } as any);
-
-      visits[0] = 1;
-      viz.update(0, false, null);
-      visits[1] = 1;
-      viz.update(1, false, 0);
-      visits[6] = 1;
-      viz.update(6, true, 1);
-
-      const inner = (viz as any).activeViz;
-      expect(inner.traversedEdgeCounts.get("1:6")).toBe(1);
-      expect(inner.recentTrail).toEqual([0, 1, 6]);
-
-      viz.reset();
-      expect(inner.traversedEdgeCounts.size).toBe(0);
-      expect(inner.recentTrail).toEqual([]);
-      viz.destroy();
     });
 
     it("supports all 8 multi-song visualizers, separates 3D Focus/window behavior, and preserves single-song activeIndex", () => {
@@ -3818,7 +3569,7 @@ describe("JukeboxViz", () => {
 
     it("computes 3D Acoustic Manifold PCA geometry, section clusters, and renders birdsong comet overlay", () => {
       const manifoldIdx = VISUALIZATION_LABELS.indexOf("Manifold");
-      expect(manifoldIdx).toBeGreaterThanOrEqual(24);
+      expect(manifoldIdx).toBeGreaterThanOrEqual(18);
       expect(isThreeDVisualization(manifoldIdx)).toBe(true);
 
       const secA = { start: 0, duration: 2 } as any;

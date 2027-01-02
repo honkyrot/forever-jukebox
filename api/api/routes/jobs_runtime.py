@@ -902,6 +902,7 @@ def delete_job_artifacts(job_id: str, storage_root: Path = STORAGE_ROOT) -> None
     store = get_store(storage_root)
     store.delete_audio(job_id)
     store.delete_analysis(job_id)
+    store.delete_meter_map(job_id)
 
 
 HTTP_403_RETRY_DELAY_S = 3.0

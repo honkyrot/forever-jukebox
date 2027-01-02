@@ -17,6 +17,7 @@ import {
   resolveDefaultTimeSignatureGrouping,
   resolveTimeSignatureBranchStepBeats,
   resolveTimeSignaturePulseSpec,
+  type CustomMeterPreset,
   type MeterBeatRef,
   type MeterSection,
   type TimeSignatureBranchMode,
@@ -216,9 +217,16 @@ export type VisualsTuningProps = {
   meterMapCurrentTimeSec?: number;
   meterMapCurrentBeatIndex?: number | null;
   meterMapBeats?: readonly MeterBeatRef[] | null;
+  meterMapCustomPresets?: readonly CustomMeterPreset[];
   onMeterMapSectionsChange?: (sections: MeterSection[]) => void;
   onMeterMapCuratedDisabledChange?: (disabled: boolean) => void;
   onMeterMapReset?: () => void;
+  onMeterMapSaveCustomPreset?: (preset: {
+    name: string;
+    dsl?: string;
+    sections: MeterSection[];
+  }) => void;
+  onMeterMapDeleteCustomPreset?: (presetId: string) => void;
   branchLookaheadEnabled: boolean;
   onBranchLookaheadEnabledChange: (enabled: boolean) => void;
   branchLookaheadCount: number;
@@ -678,7 +686,6 @@ export function TuningModal({
                   <span>{t("tuning.highlightAnchor")}</span>
                 </label>
               </div>
-              {playMode === "jukebox" ? renderBarAlignmentGroup() : null}
               {!multi.multiTrackEnabled && playMode === "jukebox"
                 ? renderSimilarityRestrictGroup(true)
                 : null}
@@ -1697,6 +1704,7 @@ export function TuningModal({
                     </div>
                   </div>
                 ) : null}
+                {playMode === "jukebox" ? renderBarAlignmentGroup() : null}
                 {visuals.bpmBarEnabled &&
                 !multi.multiTrackEnabled &&
                 visuals.onMeterMapSectionsChange &&
@@ -1716,6 +1724,7 @@ export function TuningModal({
                     barAlignmentMode={normalizeBarAlignmentMode(
                       tuneForm.barAlignmentMode ?? DEFAULT_BAR_ALIGNMENT_MODE,
                     )}
+                    customPresets={visuals.meterMapCustomPresets}
                     labels={{
                       title: t("tuning.meterMapTitle"),
                       builtInBadge: (name) =>
@@ -1726,6 +1735,25 @@ export function TuningModal({
                       hintAutoRequired: t("tuning.meterMapAutoHint"),
                       pinAtCurrent: (time) =>
                         t("tuning.meterMapPinAtCurrent", { time }),
+                      toolboxToggle: t("tuning.meterMapToolboxToggle"),
+                      toolboxCommonSignaturesLabel: t(
+                        "tuning.meterMapToolboxCommonSignatures",
+                      ),
+                      toolboxSignaturesLabel: t("tuning.meterMapToolboxSignatures"),
+                      toolboxPatternsLabel: t("tuning.meterMapToolboxPatterns"),
+                      toolboxDslPlaceholder: t("tuning.meterMapToolboxDslPlaceholder"),
+                      toolboxDslApply: t("tuning.meterMapToolboxDslApply"),
+                      toolboxCustomPresetsLabel: t("tuning.meterMapToolboxPresets"),
+                      toolboxSavePresetPlaceholder: t(
+                        "tuning.meterMapToolboxSavePresetPlaceholder",
+                      ),
+                      toolboxSavePresetAction: t("tuning.meterMapToolboxSavePreset"),
+                      scoreImportButton: t("tuning.meterMapScoreImportButton"),
+                      scoreImportHint: t("tuning.meterMapScoreImportHint"),
+                      scoreAutoAlignAction: t("tuning.meterMapScoreAutoAlign"),
+                      scoreAnchorCurrentAction: (time) =>
+                        t("tuning.meterMapScoreAnchorCurrent", { time }),
+                      scoreScaleLabel: t("tuning.meterMapScoreScale"),
                       usePhraseContext: t("tuning.meterMapUsePhraseContext"),
                       disableBuiltIn: t("tuning.meterMapDisableBuiltIn"),
                       enableBuiltIn: t("tuning.meterMapEnableBuiltIn"),
@@ -1745,12 +1773,15 @@ export function TuningModal({
                       removeAria: t("tuning.meterMapRemoveAria"),
                       patternBadge: (count) =>
                         t("tuning.meterMapPatternBadge", { count }),
+                      patternEditAria: t("tuning.meterMapPatternEditAria"),
                     }}
                     onSectionsChange={visuals.onMeterMapSectionsChange}
                     onCuratedDisabledChange={
                       visuals.onMeterMapCuratedDisabledChange
                     }
                     onReset={visuals.onMeterMapReset}
+                    onSaveCustomPreset={visuals.onMeterMapSaveCustomPreset}
+                    onDeleteCustomPreset={visuals.onMeterMapDeleteCustomPreset}
                     onSwitchToPhraseContext={
                       isJukeboxMode
                         ? () =>

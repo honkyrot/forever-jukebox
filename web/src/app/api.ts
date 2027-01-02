@@ -1,5 +1,10 @@
 import { readWithProgress } from "@forever-jukebox/shared/net/readWithProgress";
 import type { VisualDensity } from "@forever-jukebox/shared/viz/JukeboxViz";
+import type {
+  BarAlignmentMode,
+  CustomMeterPreset,
+  MeterSection,
+} from "@forever-jukebox/shared";
 import type { TrackMeta } from "@forever-jukebox/shared/types";
 import { getDeleteToken, removeDeleteToken, saveDeleteToken } from "./delete-tokens";
 import type { FavoriteTrack } from "./favorites";
@@ -715,6 +720,140 @@ export async function clearAdminLyrics(
     method: "DELETE",
     headers: { "X-Admin-Key": adminKey },
   });
+}
+
+export interface MeterMapApiResponse {
+  status: "found" | "not_found";
+  pinned: boolean;
+  name: string | null;
+  note: string | null;
+  recommendedAlignment: BarAlignmentMode | null;
+  sections: MeterSection[];
+  updated_at: string | null;
+}
+
+export interface MeterMapPinPayload {
+  sections: MeterSection[];
+  name?: string | null;
+  note?: string | null;
+  recommendedAlignment?: BarAlignmentMode | null;
+}
+
+export interface MeterPresetUpsertPayload {
+  id?: string | null;
+  name: string;
+  dsl?: string | null;
+  sections: MeterSection[];
+}
+
+/**
+ * Fetches any admin-pinned meter map stored on the server for a job.
+ */
+export async function fetchJobMeterMap(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<MeterMapApiResponse | null> {
+  const response = await fetch(
+    `/api/meter-map/${encodeURIComponent(jobId)}`,
+    { signal },
+  );
+  if (response.status === 404) {
+    return null;
+  }
+  if (!response.ok) {
+    const error = new Error(`Meter map request failed (${response.status})`);
+    (error as Error & { status?: number }).status = response.status;
+    throw error;
+  }
+  return (await response.json()) as MeterMapApiResponse;
+}
+
+/**
+ * Persists an admin-pinned canonical meter map for a job on the server.
+ */
+export async function saveAdminMeterMap(
+  jobId: string,
+  payload: MeterMapPinPayload,
+  adminKey: string,
+): Promise<MeterMapApiResponse> {
+  return (await fetchJson(
+    `/api/admin/meter-map/${encodeURIComponent(jobId)}`,
+    {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Key": adminKey,
+      },
+      body: JSON.stringify(payload),
+    },
+  )) as MeterMapApiResponse;
+}
+
+/**
+ * Removes an admin-pinned meter map for a job on the server.
+ */
+export async function clearAdminMeterMap(
+  jobId: string,
+  adminKey: string,
+): Promise<void> {
+  await fetchJson(`/api/admin/meter-map/${encodeURIComponent(jobId)}`, {
+    method: "DELETE",
+    headers: { "X-Admin-Key": adminKey },
+  });
+}
+
+/**
+ * Fetches reusable saved custom odd-meter presets from the server.
+ */
+export async function fetchMeterPresets(
+  signal?: AbortSignal,
+): Promise<CustomMeterPreset[]> {
+  const data = await fetchJson("/api/meter-presets", { signal });
+  return Array.isArray(data?.items)
+    ? (data.items as CustomMeterPreset[])
+    : [];
+}
+
+/**
+ * Creates or updates a reusable custom odd-meter preset on the server.
+ */
+export async function saveAdminMeterPreset(
+  payload: MeterPresetUpsertPayload,
+  adminKey: string,
+): Promise<{ item: CustomMeterPreset; items: CustomMeterPreset[] }> {
+  const data = await fetchJson("/api/admin/meter-presets", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Admin-Key": adminKey,
+    },
+    body: JSON.stringify(payload),
+  });
+  return {
+    item: data.item as CustomMeterPreset,
+    items: Array.isArray(data.items)
+      ? (data.items as CustomMeterPreset[])
+      : [],
+  };
+}
+
+/**
+ * Deletes a reusable custom odd-meter preset from the server.
+ */
+export async function deleteAdminMeterPreset(
+  presetId: string,
+  adminKey: string,
+): Promise<CustomMeterPreset[]> {
+  const data = await fetchJson(
+    `/api/admin/meter-presets/${encodeURIComponent(presetId)}`,
+    {
+      method: "DELETE",
+      headers: { "X-Admin-Key": adminKey },
+    },
+  );
+  return Array.isArray(data?.items)
+    ? (data.items as CustomMeterPreset[])
+    : [];
 }
 
 export async function fetchFavoritesSync(code: string) {

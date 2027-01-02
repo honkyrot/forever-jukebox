@@ -7,13 +7,16 @@ import {
   findCuratedMeterMap,
   formatMeterLabel,
   formatTimeSignatureGrouping,
+  MAX_CUSTOM_METER_PRESETS,
   normalizeMeterSections,
   resolveMeterAtBeat,
   resolveTimeSignatureAccentTier,
   resolveTimeSignatureBeatPosition,
   resolveTimeSignatureBranchStepBeats,
   resolveTimeSignaturePulseSpec,
+  sanitizeCustomMeterPreset,
   type BarAlignmentMode,
+  type CustomMeterPreset,
   type MeterSection,
   type MetronomeAccentTier,
   type QuantumBase,
@@ -21,6 +24,7 @@ import {
   type TrackMeterMap,
   type WaveformMeterGridConfig,
 } from "@forever-jukebox/shared";
+import type { ServerMeterMapPin } from "@forever-jukebox/shared/ui/MeterMapEditor";
 import {
   DEFAULT_METRONOME_BEAT_OFFSET,
   MAX_REASONABLE_BAR_BEATS,
@@ -38,6 +42,7 @@ const BPM_BAR_STYLE_STORAGE_KEY = "fj-bpm-bar-style";
 const HERO_TITLE_BPM_SYNC_STORAGE_KEY = "fj-hero-title-bpm-sync";
 const SIMILARITY_RESTRICT_STORAGE_KEY = "fj-ts-similarity-restrict";
 const METER_MAP_OVERRIDES_STORAGE_KEY = "fj-meter-map-overrides";
+const METER_MAP_CUSTOM_PRESETS_STORAGE_KEY = "fj-meter-map-custom-presets";
 
 export type BpmBarTimeSignatureMode = "auto" | "off" | "custom";
 export type BpmBarStyle = "pulse" | "smooth" | "smooth-pulse";
@@ -49,7 +54,7 @@ export const DEFAULT_BPM_BAR_STYLE: BpmBarStyle = "pulse";
 export const DEFAULT_BPM_BAR_SMOOTH_DURATION_MS = 500;
 export const MIN_BPM_BAR_SMOOTH_DURATION_MS = 50;
 export const MAX_BPM_BAR_SMOOTH_DURATION_MS = 8000;
-export const MAX_BPM_BAR_SEGMENTS = 16;
+export const MAX_BPM_BAR_SEGMENTS = 24;
 export const MAX_STORED_BPM_BAR_OFFSETS = 500;
 export const MAX_STORED_SIMILARITY_RESTRICT_TRACKS = 500;
 export const MAX_STORED_METER_MAP_TRACKS = 200;
@@ -65,10 +70,12 @@ export type StoredTrackMeterMapOverride =
   | { disabled?: false; useCurated?: false; sections: MeterSection[] };
 
 export interface ResolvedTrackMeterMapState {
-  source: "user" | "curated" | "none";
+  source: "user" | "admin" | "curated" | "none";
   sections: MeterSection[];
   curatedEntry: TrackMeterMap | null;
   curatedDisabled: boolean;
+  adminPin: ServerMeterMapPin | null;
+  adminPinDisabled: boolean;
 }
 
 export interface HudMeterReadout {
@@ -671,21 +678,145 @@ export function storeTrackMeterMapOverride(
 }
 
 /**
+ * Reads saved reusable custom odd-meter presets from localStorage.
+ */
+export function readStoredCustomMeterPresets(): CustomMeterPreset[] {
+  if (typeof localStorage === "undefined") {
+    return [];
+  }
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(METER_MAP_CUSTOM_PRESETS_STORAGE_KEY);
+  } catch {
+    return [];
+  }
+  if (!raw) {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const clean: CustomMeterPreset[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      const sanitized = sanitizeCustomMeterPreset(item);
+      if (sanitized && !seen.has(sanitized.id)) {
+        seen.add(sanitized.id);
+        clean.push(sanitized);
+      }
+      if (clean.length >= MAX_CUSTOM_METER_PRESETS) {
+        break;
+      }
+    }
+    return clean;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Persists reusable custom odd-meter presets into localStorage.
+ */
+export function storeCustomMeterPresets(
+  presets: readonly CustomMeterPreset[],
+): CustomMeterPreset[] {
+  const clean: CustomMeterPreset[] = [];
+  const seen = new Set<string>();
+  for (const item of presets) {
+    const sanitized = sanitizeCustomMeterPreset(item);
+    if (sanitized && !seen.has(sanitized.id)) {
+      seen.add(sanitized.id);
+      clean.push(sanitized);
+    }
+    if (clean.length >= MAX_CUSTOM_METER_PRESETS) {
+      break;
+    }
+  }
+  if (typeof localStorage !== "undefined") {
+    try {
+      if (clean.length === 0) {
+        localStorage.removeItem(METER_MAP_CUSTOM_PRESETS_STORAGE_KEY);
+      } else {
+        localStorage.setItem(
+          METER_MAP_CUSTOM_PRESETS_STORAGE_KEY,
+          JSON.stringify(clean),
+        );
+      }
+    } catch {
+      // Ignore storage quota or privacy-mode errors.
+    }
+  }
+  return clean;
+}
+
+/**
+ * Upserts a custom odd-meter preset in localStorage and returns the updated list.
+ */
+export function upsertStoredCustomMeterPreset(preset: {
+  id?: string;
+  name: string;
+  dsl?: string;
+  sections: MeterSection[];
+}): CustomMeterPreset[] {
+  const sanitized = sanitizeCustomMeterPreset({
+    ...preset,
+    createdAt: new Date().toISOString(),
+  });
+  if (!sanitized) {
+    return readStoredCustomMeterPresets();
+  }
+  const existing = readStoredCustomMeterPresets();
+  const next = existing.filter((item) => item.id !== sanitized.id);
+  next.push(sanitized);
+  return storeCustomMeterPresets(next);
+}
+
+/**
+ * Removes a custom odd-meter preset by id from localStorage.
+ */
+export function deleteStoredCustomMeterPreset(
+  presetId: string,
+): CustomMeterPreset[] {
+  const existing = readStoredCustomMeterPresets();
+  const next = existing.filter((item) => item.id !== presetId);
+  return storeCustomMeterPresets(next);
+}
+
+/**
  * Resolves the effective meter-map state for a loaded track.
- * User-pinned maps and opt-in curated presets take effect only when explicitly
- * enabled so Auto mode always honors audio-detected Beat This! bars by default.
+ * Priority:
+ * 1. Local user custom sections (`source: "user"`).
+ * 2. Explicit local bypass (`disabled: true`) -> audio-detected Beat This! bars.
+ * 3. Explicit opt-in built-in curated preset (`useCurated: true`).
+ * 4. Server admin-pinned map (`adminPin`) -> auto-activates for all listeners.
+ * 5. Audio-detected Beat This! bars (`source: "none"`).
  */
 export function resolveTrackMeterMapState(params: {
   trackId?: string | null;
   title?: string | null;
   artist?: string | null;
   filename?: string | null;
+  adminPin?: ServerMeterMapPin | null;
 }): ResolvedTrackMeterMapState {
   const curatedEntry = findCuratedMeterMap({
     title: params.title,
     artist: params.artist,
     filename: params.filename,
   });
+  const normalizedAdminSections =
+    params.adminPin && params.adminPin.sections.length > 0
+      ? normalizeMeterSections(params.adminPin.sections)
+      : [];
+  const validAdminPin: ServerMeterMapPin | null =
+    params.adminPin && normalizedAdminSections.length > 0
+      ? {
+          ...params.adminPin,
+          sections: normalizedAdminSections,
+        }
+      : null;
+
   const stored = resolveStoredTrackMeterMapOverride(params.trackId);
   if (stored && "sections" in stored && stored.sections.length > 0) {
     return {
@@ -693,6 +824,18 @@ export function resolveTrackMeterMapState(params: {
       sections: stored.sections,
       curatedEntry,
       curatedDisabled: false,
+      adminPin: validAdminPin,
+      adminPinDisabled: false,
+    };
+  }
+  if (stored && "disabled" in stored && stored.disabled) {
+    return {
+      source: "none",
+      sections: [],
+      curatedEntry,
+      curatedDisabled: Boolean(curatedEntry),
+      adminPin: validAdminPin,
+      adminPinDisabled: Boolean(validAdminPin),
     };
   }
   if (stored && "useCurated" in stored && stored.useCurated && curatedEntry) {
@@ -701,6 +844,18 @@ export function resolveTrackMeterMapState(params: {
       sections: normalizeMeterSections(curatedEntry.sections),
       curatedEntry,
       curatedDisabled: false,
+      adminPin: validAdminPin,
+      adminPinDisabled: Boolean(validAdminPin),
+    };
+  }
+  if (validAdminPin) {
+    return {
+      source: "admin",
+      sections: validAdminPin.sections,
+      curatedEntry,
+      curatedDisabled: false,
+      adminPin: validAdminPin,
+      adminPinDisabled: false,
     };
   }
   return {
@@ -708,6 +863,8 @@ export function resolveTrackMeterMapState(params: {
     sections: [],
     curatedEntry,
     curatedDisabled: Boolean(curatedEntry),
+    adminPin: null,
+    adminPinDisabled: false,
   };
 }
 

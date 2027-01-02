@@ -433,7 +433,7 @@ describe("VizTop", () => {
     try {
       h.getCount.mockReturnValue(VISUALIZATION_LABELS.length);
       const waveformIdx = VISUALIZATION_LABELS.indexOf("Waveform");
-      const metroIdx = VISUALIZATION_LABELS.indexOf("Metro");
+      const tapestryIdx = VISUALIZATION_LABELS.indexOf("Tapestry");
       act(() => {
         useAppStore.setState({
           playMode: "jukebox",
@@ -452,10 +452,10 @@ describe("VizTop", () => {
 
       // Switching visualizations temporarily shows the tooltip, then fades out after 3.5s.
       act(() => {
-        useAppStore.setState({ activeVizIndex: metroIdx });
+        useAppStore.setState({ activeVizIndex: tapestryIdx });
       });
       expect(document.getElementById("viz-description")!.textContent).toBe(
-        getVisualizationDescription(metroIdx),
+        getVisualizationDescription(tapestryIdx),
       );
       expect(
         document.getElementById("viz-description")!.classList.contains("is-visible"),
@@ -503,7 +503,7 @@ describe("VizTop", () => {
       (opt) => opt.textContent,
     );
     expect(labels2D).toEqual([...labels2D].sort());
-    expect(labels3D).toEqual(["Globe", "Helix", "Manifold", "Orrery", "Ridge", "Torus"]);
+    expect(labels3D).toEqual(["Globe", "Helix", "Manifold", "Orrery"]);
 
     const helixIdx = VISUALIZATION_LABELS.indexOf("Helix");
     await userEvent.selectOptions(select, String(helixIdx));

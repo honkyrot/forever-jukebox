@@ -19,6 +19,7 @@ import {
   storeTuningModalOverlay,
 } from "./tuningModalOverlay";
 import {
+  readStoredCustomMeterPresets,
   resolveStoredBpmBarDenominator,
   resolveStoredBpmBarGrouping,
   resolveStoredBpmBarNumerator,
@@ -53,9 +54,11 @@ import {
   DEFAULT_TIME_SIGNATURE_BRANCH_MODE,
   DEFAULT_TIME_SIGNATURE_DENOMINATOR,
   DEFAULT_TIME_SIGNATURE_NUMERATOR,
+  type CustomMeterPreset,
   type MeterSection,
   type TrackMeterMap,
 } from "@forever-jukebox/shared";
+import type { ServerMeterMapPin } from "@forever-jukebox/shared/ui/MeterMapEditor";
 import {
   DEFAULT_BEATS_PER_BAR,
   DEFAULT_METRONOME_VOLUME_PCT,
@@ -205,9 +208,13 @@ type ShellSlice = {
   liveMeterSectionLabel: string | null;
   liveMeterChanged: boolean;
   meterMapSections: MeterSection[];
-  meterMapSource: "user" | "curated" | "none";
+  meterMapSource: "user" | "admin" | "curated" | "none";
   meterMapCuratedEntry: TrackMeterMap | null;
   meterMapCuratedDisabled: boolean;
+  meterMapAdminPin: ServerMeterMapPin | null;
+  meterMapAdminPinDisabled: boolean;
+  meterMapAdminSaving: boolean;
+  meterMapCustomPresets: CustomMeterPreset[];
   bpmBarEnabled: boolean;
   heroTitleBpmSyncEnabled: boolean;
   tuningModalOverlay: boolean;
@@ -349,6 +356,10 @@ const createUiSlice: Slice<
     | "meterMapSource"
     | "meterMapCuratedEntry"
     | "meterMapCuratedDisabled"
+    | "meterMapAdminPin"
+    | "meterMapAdminPinDisabled"
+    | "meterMapAdminSaving"
+    | "meterMapCustomPresets"
     | "bpmBarEnabled"
     | "heroTitleBpmSyncEnabled"
     | "tuningModalOverlay"
@@ -457,6 +468,10 @@ const createUiSlice: Slice<
     meterMapSource: "none",
     meterMapCuratedEntry: null,
     meterMapCuratedDisabled: false,
+    meterMapAdminPin: null,
+    meterMapAdminPinDisabled: false,
+    meterMapAdminSaving: false,
+    meterMapCustomPresets: readStoredCustomMeterPresets(),
     bpmBarEnabled:
       typeof localStorage === "undefined" ||
       localStorage.getItem("bpmBarEnabled") !== "false",

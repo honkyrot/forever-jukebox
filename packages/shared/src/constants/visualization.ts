@@ -20,21 +20,15 @@ export const VISUALIZATION_LABELS = [
   "Spiral",
   "Random",
   "Rings",
-  "Rose",
   "Matrix",
   "Soundscape",
-  "Horizon",
   "Waveform",
   "Constellation",
   "Tapestry",
-  "Metro",
   "Helix",
   "Globe",
-  "Torus",
-  "Ridge",
   "Orrery",
   "Highway",
-  "River",
   "Manifold",
 ] as const;
 
@@ -49,8 +43,6 @@ export type VisualizationDimension = "2D" | "3D";
 export const THREE_D_VISUALIZATIONS: ReadonlySet<VisualizationLabel> = new Set([
   "Helix",
   "Globe",
-  "Torus",
-  "Ridge",
   "Orrery",
   "Manifold",
 ]);
@@ -58,15 +50,12 @@ export const THREE_D_VISUALIZATIONS: ReadonlySet<VisualizationLabel> = new Set([
 export const NON_LINEAR_VISUALIZATIONS: ReadonlySet<VisualizationLabel> = new Set([
   "Galaxy",
   "Random",
-  "Rose",
   "Soundscape",
   "Constellation",
   "Helix",
   "Globe",
-  "Torus",
   "Orrery",
   "Highway",
-  "River",
   "Manifold",
 ]);
 
@@ -80,21 +69,15 @@ export const VISUALIZATION_DESCRIPTIONS: Record<VisualizationLabel, string> = {
   Spiral: "Beats unwinding outward from the center in an Archimedean spiral.",
   Random: "Beats distributed across a deterministic scatter field.",
   Rings: "Concentric rings grouping each musical section from center outward.",
-  Rose: "Beats traced along a five-petal polar rose curve.",
   Matrix: "Self-similarity heatmap with diagonal timeline and off-diagonal jump cells.",
   Soundscape: "2D acoustic map clustering beats by chroma and timbre similarity.",
-  Horizon: "Loudness and brightness elevation terrain with sky and reflection arcs.",
   Waveform: "Dual-view PCM waveform with full-track jump arcs above and a 60fps scrolling deck below.",
   Constellation: "Circle-of-Fifths harmonic wheel placing beats by pitch centroid.",
   Tapestry: "Measure-aligned phrase grid stacking downbeats and repeated bars vertically.",
-  Metro: "Section transit map with colored lines, ringed interchange stops, and transfer arcs.",
   Helix: "3D loudness-modulated corkscrew tunnel—drag to orbit the camera.",
   Globe: "3D harmonic sphere mapping pitch and energy with orbital jump arcs—drag to orbit.",
-  Torus: "3D torus winding bars around the tube and song progress around the ring—drag to orbit.",
-  Ridge: "3D isometric energy waterfall with wireframe ridges and elevated jump bridges—drag to orbit.",
   Orrery: "3D harmonic solar system with section planets and moon-ring beats—drag to orbit.",
   Highway: "Perspective rhythm highway scrolling approaching beats and splitting branch forks.",
-  River: "Live river delta whose braided channels glow and widen along replayed paths.",
   Manifold:
     "3D birdsong-style acoustic manifold mapping chroma, timbre, and energy as a glowing trajectory—drag to orbit.",
 };
@@ -385,11 +368,8 @@ export function getVisualizationDescription(index: number): string | null {
 const SEPARATES_PAIRED_EDGES: ReadonlySet<VisualizationLabel> = new Set([
   "Arc",
   "Matrix",
-  "Horizon",
   "Waveform",
   "Tapestry",
-  "Metro",
-  "Ridge",
 ]);
 
 export function visualizationSeparatesPairedEdges(index: number): boolean {

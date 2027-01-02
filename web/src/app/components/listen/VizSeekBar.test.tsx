@@ -76,14 +76,14 @@ describe("VizSeekBar", () => {
     expect(container.querySelector("#viz-seek-branch-point")).not.toBeNull();
     expect(container.querySelector("#viz-seek-total")?.textContent).toBe("0:16");
 
-    for (const label of ["Orrery", "Highway", "River"] as const) {
+    for (const label of ["Orrery", "Highway", "Manifold"] as const) {
       act(() => {
         useAppStore.setState({ activeVizIndex: VISUALIZATION_LABELS.indexOf(label) });
       });
       expect(container.querySelector("#viz-seek-bar")).not.toBeNull();
     }
 
-    for (const label of ["Classic", "Arc", "Metro"] as const) {
+    for (const label of ["Classic", "Arc", "Tapestry"] as const) {
       act(() => {
         useAppStore.setState({ activeVizIndex: VISUALIZATION_LABELS.indexOf(label) });
       });

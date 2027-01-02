@@ -244,6 +244,65 @@ class LyricsManualRequest(BaseModel):
     matched_duration: float | None = None
 
 
+class MeterBarSpecModel(BaseModel):
+    numerator: int = Field(ge=1, le=64)
+    denominator: Literal[1, 2, 4, 8, 16]
+    grouping: list[int] | str | None = None
+
+
+class MeterSectionModel(BaseModel):
+    startTimeSec: float = Field(default=0.0, ge=0.0)
+    startBeat: int | None = Field(default=None, ge=0)
+    startSubdivision: int | None = Field(default=None, ge=0, le=3)
+    snapToOnset: bool | None = None
+    numerator: int = Field(ge=1, le=64)
+    denominator: Literal[1, 2, 4, 8, 16]
+    grouping: list[int] | str | None = None
+    leadIn: list[MeterBarSpecModel] | None = Field(default=None, max_length=64)
+    pattern: list[MeterBarSpecModel] | None = Field(default=None, max_length=64)
+    label: str | None = Field(default=None, max_length=64)
+
+
+class MeterMapPinRequest(BaseModel):
+    sections: list[MeterSectionModel] = Field(min_length=1, max_length=128)
+    name: str | None = Field(default=None, max_length=80)
+    note: str | None = Field(default=None, max_length=240)
+    recommendedAlignment: Literal["strict", "custom", "context"] | None = None
+
+    _clean = field_validator("name", "note", mode="before")(clean_track_text)
+
+
+class MeterMapResponse(BaseModel):
+    status: Literal["found", "not_found"]
+    pinned: bool = False
+    name: str | None = None
+    note: str | None = None
+    recommendedAlignment: Literal["strict", "custom", "context"] | None = None
+    sections: list[dict[str, object]] = Field(default_factory=list)
+    updated_at: str | None = None
+
+
+class MeterPresetUpsertRequest(BaseModel):
+    id: str | None = Field(default=None, max_length=64)
+    name: str = Field(min_length=1, max_length=64)
+    dsl: str | None = Field(default=None, max_length=240)
+    sections: list[MeterSectionModel] = Field(min_length=1, max_length=128)
+
+    _clean = field_validator("name", mode="before")(clean_track_text)
+
+
+class MeterPresetItem(BaseModel):
+    id: str
+    name: str
+    dsl: str | None = None
+    sections: list[dict[str, object]] = Field(default_factory=list)
+    createdAt: str | None = None
+
+
+class MeterPresetsResponse(BaseModel):
+    items: list[MeterPresetItem] = Field(default_factory=list)
+
+
 class FavoriteTrack(BaseModel):
     uniqueSongId: str = Field(max_length=FAVORITE_ID_MAX_LENGTH)
     title: str

@@ -9,10 +9,13 @@ import {
 	mergeTrackAnalyses,
 	normalizeMeterSections,
 	normalizeTimeSignatureBranchMode,
+	sanitizeCustomMeterPreset,
+	type CustomMeterPreset,
 	type MeterSection,
 	type TimeSignatureBranchMode,
 	type TrackAnalysis,
 } from "@forever-jukebox/shared";
+import type { ServerMeterMapPin } from "@forever-jukebox/shared/ui/MeterMapEditor";
 import {
 	combineAudioBuffers,
 	prepareDualAudioBuffers,
@@ -36,10 +39,17 @@ import {
 	isAnalysisFailed,
 	isAnalysisInProgress,
 } from "../analysisStatus";
+import { getAdminKey, isAdminMode } from "../admin";
 import {
+	clearAdminMeterMap,
+	deleteAdminMeterPreset,
 	fetchAnalysis,
 	fetchAudio,
 	fetchJobBySource,
+	fetchJobMeterMap,
+	fetchMeterPresets,
+	saveAdminMeterMap,
+	saveAdminMeterPreset,
 	startYoutubeAnalysis,
 	type AnalysisComplete,
 	type AnalysisResponse,
@@ -53,7 +63,9 @@ import { isLikelyJobId } from "../identity";
 import { TRACK_STEP } from "../job-progress";
 import type { PlaylistTrack } from "../playlist";
 import {
+	deleteStoredCustomMeterPreset,
 	normalizeBpmBarTimeSignatureMode,
+	readStoredCustomMeterPresets,
 	resolveEffectiveMetronomeConfig,
 	resolveStoredBpmBarBeatOffsetForTrack,
 	resolveTrackMeterMapState,
@@ -62,8 +74,10 @@ import {
 	storeBpmBarGrouping,
 	storeBpmBarNumerator,
 	storeBpmBarTimeSignatureMode,
+	storeCustomMeterPresets,
 	storeTimeSignatureSimilarityRestrictForTrack,
 	storeTrackMeterMapOverride,
+	upsertStoredCustomMeterPreset,
 	type BpmBarTimeSignatureInput,
 	type BpmBarTimeSignatureMode,
 } from "../bpmBarTimeSignature";
@@ -896,9 +910,23 @@ export function buildBpmBarTimeSignatureInputFromStore(): BpmBarTimeSignatureInp
 	};
 }
 
+let meterMapFetchGeneration = 0;
+let meterMapAbortController: AbortController | null = null;
+let meterPresetsLoadedFromServer = false;
+
 /**
- * Re-resolves the active track's meter map from user overrides and the curated
- * registry, updating store state, metronome config, and live HUD badge.
+ * Cancels any in-flight server meter-map fetch when switching tracks.
+ */
+export function cancelServerMeterMapLoad(): void {
+	meterMapFetchGeneration += 1;
+	meterMapAbortController?.abort();
+	meterMapAbortController = null;
+}
+
+/**
+ * Re-resolves the active track's meter map from local user overrides, server
+ * admin pins (auto-activated), and built-in curated presets, updating store
+ * state, metronome config, and live HUD badge.
  */
 export function refreshTrackMeterMapFromStore(context: AppContext): void {
 	const state = useAppStore.getState();
@@ -906,15 +934,107 @@ export function refreshTrackMeterMapFromStore(context: AppContext): void {
 		trackId: getCurrentTrackId(),
 		title: state.trackTitle,
 		artist: state.trackArtist,
+		adminPin: state.meterMapAdminPin,
 	});
 	useAppStore.setState({
 		meterMapSections: resolved.sections,
 		meterMapSource: resolved.source,
 		meterMapCuratedEntry: resolved.curatedEntry,
 		meterMapCuratedDisabled: resolved.curatedDisabled,
+		meterMapAdminPin: resolved.adminPin,
+		meterMapAdminPinDisabled: resolved.adminPinDisabled,
 	});
 	syncMetronomeOverlayFromStore(context);
 	resetLiveMeter(buildBpmBarTimeSignatureInputFromStore());
+}
+
+/**
+ * Loads any server-side admin-pinned meter map for the active job and
+ * auto-activates it immediately when present.
+ */
+export async function loadServerMeterMapForCurrentTrack(
+	context: AppContext,
+): Promise<void> {
+	const jobId = useAppStore.getState().lastJobId;
+	if (!jobId) {
+		return;
+	}
+	cancelServerMeterMapLoad();
+	const generation = meterMapFetchGeneration;
+	const controller = new AbortController();
+	meterMapAbortController = controller;
+
+	try {
+		const data = await fetchJobMeterMap(jobId, controller.signal);
+		if (
+			generation !== meterMapFetchGeneration ||
+			useAppStore.getState().lastJobId !== jobId
+		) {
+			return;
+		}
+		if (data && data.status === "found" && Array.isArray(data.sections) && data.sections.length > 0) {
+			const clean = normalizeMeterSections(data.sections);
+			if (clean.length > 0) {
+				const pin: ServerMeterMapPin = {
+					name: data.name ?? null,
+					note: data.note ?? null,
+					recommendedAlignment: data.recommendedAlignment ?? null,
+					sections: clean,
+					updatedAt: data.updated_at ?? null,
+				};
+				useAppStore.setState({ meterMapAdminPin: pin });
+				refreshTrackMeterMapFromStore(context);
+				return;
+			}
+		}
+		useAppStore.setState({ meterMapAdminPin: null });
+		refreshTrackMeterMapFromStore(context);
+	} catch (err) {
+		if (controller.signal.aborted) {
+			return;
+		}
+		console.warn(`Failed to load server meter map: ${String(err)}`);
+	} finally {
+		if (meterMapAbortController === controller) {
+			meterMapAbortController = null;
+		}
+	}
+}
+
+/**
+ * Loads saved reusable custom odd-meter presets from the server and merges
+ * them with any locally stored presets.
+ */
+export async function loadMeterPresetsFromServer(
+	force = false,
+): Promise<void> {
+	if (meterPresetsLoadedFromServer && !force) {
+		return;
+	}
+	if (
+		typeof window === "undefined" ||
+		!/^https?:$/i.test(window.location?.protocol ?? "")
+	) {
+		return;
+	}
+	try {
+		const serverPresets = await fetchMeterPresets();
+		meterPresetsLoadedFromServer = true;
+		const localPresets = readStoredCustomMeterPresets();
+		const merged: CustomMeterPreset[] = [];
+		const seen = new Set<string>();
+		for (const item of [...serverPresets, ...localPresets]) {
+			const sanitized = sanitizeCustomMeterPreset(item);
+			if (sanitized && !seen.has(sanitized.id)) {
+				seen.add(sanitized.id);
+				merged.push(sanitized);
+			}
+		}
+		const stored = storeCustomMeterPresets(merged);
+		useAppStore.setState({ meterMapCustomPresets: stored });
+	} catch (err) {
+		console.warn(`Failed to load meter presets: ${String(err)}`);
+	}
 }
 
 /**
@@ -927,8 +1047,11 @@ export function setTrackMeterMapSections(
 ): void {
 	const trackId = getCurrentTrackId();
 	const clean = normalizeMeterSections(sections);
+	const hasAdminPin = Boolean(useAppStore.getState().meterMapAdminPin);
 	if (clean.length === 0) {
-		storeTrackMeterMapOverride(trackId, null);
+		// When an admin pin exists, clearing all rows locally opts out to detected
+		// bars rather than snapping the server pin back immediately.
+		storeTrackMeterMapOverride(trackId, hasAdminPin ? { disabled: true } : null);
 	} else {
 		storeTrackMeterMapOverride(trackId, { sections: clean });
 	}
@@ -950,12 +1073,181 @@ export function setCuratedMeterMapDisabled(
 }
 
 /**
- * Clears any user or preset meter-map override on the active track, restoring
- * audio-detected Beat This! bars.
+ * Bypasses or restores an auto-activated server admin meter-map pin locally.
+ */
+export function setAdminMeterMapDisabled(
+	context: AppContext,
+	disabled: boolean,
+): void {
+	storeTrackMeterMapOverride(
+		getCurrentTrackId(),
+		disabled ? { disabled: true } : null,
+	);
+	refreshTrackMeterMapFromStore(context);
+}
+
+/**
+ * Clears any local user override on the active track, restoring the server
+ * admin pin (if present) or audio-detected Beat This! bars.
  */
 export function resetTrackMeterMap(context: AppContext): void {
 	storeTrackMeterMapOverride(getCurrentTrackId(), null);
 	refreshTrackMeterMapFromStore(context);
+}
+
+/**
+ * Pins the current meter map for this job on the server (admin-only) so it
+ * auto-activates for all listeners.
+ */
+export async function saveAdminMeterMapForCurrentTrack(
+	context: AppContext,
+	payload: { name?: string | null; sections: MeterSection[] },
+): Promise<void> {
+	const jobId = useAppStore.getState().lastJobId;
+	const adminKey = getAdminKey();
+	if (!jobId || !adminKey) {
+		showToast(i18n.t("tuning.meterMapAdminKeyMissing"), { tone: "error" });
+		return;
+	}
+	const clean = normalizeMeterSections(payload.sections);
+	if (clean.length === 0) {
+		return;
+	}
+	useAppStore.setState({ meterMapAdminSaving: true });
+	try {
+		const saved = await saveAdminMeterMap(
+			jobId,
+			{
+				name: payload.name ?? null,
+				sections: clean,
+			},
+			adminKey,
+		);
+		const pin: ServerMeterMapPin = {
+			name: saved.name ?? null,
+			note: saved.note ?? null,
+			recommendedAlignment: saved.recommendedAlignment ?? null,
+			sections: normalizeMeterSections(saved.sections),
+			updatedAt: saved.updated_at ?? null,
+		};
+		// Clear local draft so the active state immediately reflects the canonical server pin.
+		storeTrackMeterMapOverride(getCurrentTrackId(), null);
+		useAppStore.setState({ meterMapAdminPin: pin });
+		refreshTrackMeterMapFromStore(context);
+		showToast(i18n.t("tuning.meterMapAdminSaved"));
+	} catch (err) {
+		showToast(
+			formatErrorForDisplay(err, { fallback: i18n.t("errors.generic") }),
+			{
+				tone: "error",
+			},
+		);
+	} finally {
+		useAppStore.setState({ meterMapAdminSaving: false });
+	}
+}
+
+/**
+ * Clears the server-side admin meter-map pin for the active job.
+ */
+export async function clearAdminMeterMapForCurrentTrack(
+	context: AppContext,
+): Promise<void> {
+	const jobId = useAppStore.getState().lastJobId;
+	const adminKey = getAdminKey();
+	if (!jobId || !adminKey) {
+		showToast(i18n.t("tuning.meterMapAdminKeyMissing"), { tone: "error" });
+		return;
+	}
+	useAppStore.setState({ meterMapAdminSaving: true });
+	try {
+		await clearAdminMeterMap(jobId, adminKey);
+		storeTrackMeterMapOverride(getCurrentTrackId(), null);
+		useAppStore.setState({ meterMapAdminPin: null });
+		refreshTrackMeterMapFromStore(context);
+		showToast(i18n.t("tuning.meterMapAdminCleared"));
+	} catch (err) {
+		showToast(
+			formatErrorForDisplay(err, { fallback: i18n.t("errors.generic") }),
+			{
+				tone: "error",
+			},
+		);
+	} finally {
+		useAppStore.setState({ meterMapAdminSaving: false });
+	}
+}
+
+/**
+ * Saves a reusable custom odd-meter preset (persisted on server when admin
+ * mode is active, and cached in localStorage).
+ */
+export async function saveCustomMeterPresetForEditor(preset: {
+	name: string;
+	dsl?: string;
+	sections: MeterSection[];
+}): Promise<void> {
+	const cleanSections = normalizeMeterSections(preset.sections);
+	if (cleanSections.length === 0) {
+		return;
+	}
+	const adminKey = isAdminMode() ? getAdminKey() : null;
+	if (adminKey) {
+		try {
+			const res = await saveAdminMeterPreset(
+				{
+					name: preset.name,
+					dsl: preset.dsl ?? null,
+					sections: cleanSections,
+				},
+				adminKey,
+			);
+			const stored = storeCustomMeterPresets(res.items);
+			useAppStore.setState({ meterMapCustomPresets: stored });
+			showToast(i18n.t("tuning.meterMapPresetSaved", { name: preset.name }));
+			return;
+		} catch (err) {
+			showToast(formatErrorForDisplay(err, { fallback: i18n.t("errors.generic") }), {
+				tone: "error",
+			});
+			return;
+		}
+	}
+	const next = upsertStoredCustomMeterPreset({
+		...preset,
+		sections: cleanSections,
+	});
+	useAppStore.setState({ meterMapCustomPresets: next });
+	showToast(i18n.t("tuning.meterMapPresetSaved", { name: preset.name }));
+}
+
+/**
+ * Deletes a reusable custom odd-meter preset (on server when admin mode is
+ * active, plus localStorage).
+ */
+export async function deleteCustomMeterPresetForEditor(
+	presetId: string,
+): Promise<void> {
+	const adminKey = isAdminMode() ? getAdminKey() : null;
+	if (adminKey) {
+		try {
+			const remaining = await deleteAdminMeterPreset(presetId, adminKey);
+			const stored = storeCustomMeterPresets(remaining);
+			useAppStore.setState({ meterMapCustomPresets: stored });
+			return;
+		} catch (err) {
+			// If the preset only existed locally (404 on server), fall through and remove locally.
+			const status = (err as { status?: number } | null)?.status;
+			if (status !== 404) {
+				showToast(formatErrorForDisplay(err, { fallback: i18n.t("errors.generic") }), {
+					tone: "error",
+				});
+				return;
+			}
+		}
+	}
+	const next = deleteStoredCustomMeterPreset(presetId);
+	useAppStore.setState({ meterMapCustomPresets: next });
 }
 
 /**

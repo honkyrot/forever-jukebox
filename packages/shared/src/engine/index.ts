@@ -6,6 +6,8 @@ export * from "./edges";
 export * from "./graph";
 export * from "./JukeboxEngine";
 export * from "./meterMap";
+export * from "./meterPatterns";
+export * from "./scoreImport";
 export * from "./multiTrack";
 export * from "./random";
 export * from "./resetDefaults";

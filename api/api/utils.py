@@ -54,6 +54,16 @@ def lyrics_path_for(storage_root: Path, job_id: str) -> Path:
     return storage_root / "lyrics" / f"{job_id}.json.gz"
 
 
+def meter_map_path_for(storage_root: Path, job_id: str) -> Path:
+    """Deterministic admin-pinned meter-map path: meter_maps/<id>.json.gz."""
+    return storage_root / "meter_maps" / f"{job_id}.json.gz"
+
+
+def meter_presets_path(storage_root: Path) -> Path:
+    """Deterministic saved custom meter-presets registry path."""
+    return storage_root / "meter_maps" / "_presets.json"
+
+
 def resolve_analysis_path(storage_root: Path, job_id: str) -> Path:
     """On-disk analysis file for a job: .json.gz preferred, legacy .json fallback."""
     plain = analysis_path_for(storage_root, job_id)
